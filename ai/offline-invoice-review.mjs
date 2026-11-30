@@ -131,7 +131,11 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
       ? printed.value == null && printed.text ? ` (printed: ${printed.text.replace(/\n/g,'; ')})` : ' (printed)'
       : ` (printed: ${printed.value == null && printed.text ? printed.text.replace(/\n/g,'; ') : display(printed.value)})` : '';
     if (action.unresolvedFields?.includes(field) && !corrected && printed?.text) provenance += `; unresolved printed evidence: ${printed.text.replace(/\n/g,'; ')}`;
-    if (corrected) provenance += field === 'dueDate' && action.dueDateSource === 'owner caption' ? ' (owner caption)' : ' (owner supplied)';
+    if (corrected) {
+      const fromCaption = field === 'dueDate' && action.dueDateSource === 'owner caption'
+        && corrected.sourceMessageId === action.sourceMessageId;
+      provenance += fromCaption ? ' (owner caption)' : ' (owner supplied)';
+    }
     if (printed?.candidates?.length > 1) provenance += `; conflicting printed values: ${printed.candidates.join(', ')}`;
     if (field === 'currency' && printed?.value == null && printed?.text) provenance += `; printed evidence: ${printed.text.replace(/\n/g,'; ')}`;
     lines.push(`${labels[field]}: ${display(action.invoice?.[key])}${provenance}.`);
@@ -205,8 +209,6 @@ export function correctOfflineReview(action, message, {parseCorrection, clock, m
   }
   if (changes.total != null && !action.printedEvidence?.outstandingAmount && !ownerProvidedFacts.outstandingAmount) invoice.outstanding = changes.total;
   return resolveOfflineReview({...action, invoice, ownerProvidedFacts,
-    currencySource:changes.currency ? 'user' : action.currencySource,
-    dueDateSource:changes.dueDate ? 'user' : action.dueDateSource,
-    dueDateCaptionContext:changes.dueDate ? undefined : action.dueDateCaptionContext});
+    currencySource:changes.currency ? 'user' : action.currencySource});
 }
 
