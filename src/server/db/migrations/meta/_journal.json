@@ -162,6 +162,13 @@
       "when": 1795528447993,
       "tag": "0022_uneven_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796066988560,
+      "tag": "0023_pin_invoice_revision_search_path",
+      "breakpoints": true
     }
   ]
 }
