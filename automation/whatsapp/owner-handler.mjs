@@ -4,7 +4,7 @@ import {invoiceReadQuestion, retainedInvoiceRowsAnswer} from './private-invoice-
 import {createPrivateChatMemory} from '../../ai/private-chat-memory.mjs';
 import {ownerInvoiceReadAnalysis} from './owner-invoice-read-analysis.mjs';
 import {createPrivateChatProvider, localReviewTurn, privateChatSpans, privateChatModelSettings, privateChatTopic, CHAT_UNAVAILABLE_REPLY} from '../../ai/private-chat.mjs';
-import {offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY} from '../../ai/offline-invoice-review.mjs';
+import {offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_REVIEW_HEADER} from '../../ai/offline-invoice-review.mjs';
 import {ownerWriteConfirmation} from './owner-write-confirmation.mjs';
 import {receivableBalanceLabel} from '../../invoice/receivables.mjs';
 import {answerDebtorPhone, createWhatsAppBoundMessageHandler, parseInvoiceCorrection} from './assistant-handler.mjs';
@@ -341,7 +341,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
           result = await tools.execute('workspaceData',{operation:'confirm'},{signal});
         else if (correctOfflineReview(reviewAction,message,{parseCorrection:parseInvoiceCorrection,clock,messageId}))
           result = await tools.execute('workspaceData',{operation:'reviewAttachment',table:'invoices',values:{notes:message}},{signal});
-        else return {offlineReview:true,answer:offlineReviewClarification(reviewAction)};
+        else return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:offlineReviewClarification(reviewAction)};
       } else {
         const handler = createWhatsAppBoundMessageHandler({supabase,env,fetchImpl,providerFactory,
           pendingActionStoreFactory:()=>pending,invoiceStoreFactory:invoiceStore,authorizeScope:reauthorize,audience:'owner',clock,logger});
@@ -356,7 +356,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
       if (row?.action?.extractionRoute !== 'offline') return {offlineReview:true,answer:result?.message || 'No invoice was saved.'};
       const buttons = offlineReviewClarification(row.action,{buttonsAvailable:true}).length <= 1024
         ? createOwnerActionButtons({scope:{workspaceId,phone},action:row,env,clock}) : [];
-      return {offlineReview:true,answer:offlineReviewClarification(row.action,{buttonsAvailable:buttons.length > 0}),
+      return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:offlineReviewClarification(row.action,{buttonsAvailable:buttons.length > 0}),
         ...(buttons.length ? {buttons,ownerActionRef:{pendingId:row.id,pendingVersion:row.version}} : {})};
     }
     if(isOwnerNextButton(scope.interactionId)){
@@ -674,6 +674,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
             const saved=await replyStore.find(boundedScope);
             if(saved?.answer&&await authorizeRequest(boundedScope))return {...saved,answer:env.EXTRACTION_ROUTE==='offline'&&saved.answer.startsWith('Local invoice review.')
               ?saved.answer:ownerFailureGuidance(saved.answer,{code:saved.plannerFailure?.code}),replayed:true,
+              ...(env.EXTRACTION_ROUTE==='offline' && saved.answer.startsWith(OFFLINE_REVIEW_HEADER+'\n') ? {renderedOfflineInvoiceReview:true} : {}),
               agentDiagnostics:{rounds:0,toolRounds:0,cacheHits:0,safetyRejects:[]}};
           }catch{logger?.warn?.('WhatsApp owner reply receipt lookup failed',{code:'OWNER_REPLY_STORE_FAILED'});}
         }
@@ -710,7 +711,14 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
         if(result?.answer&&!result.offlineReview)result.answer=ownerFailureGuidance(result.answer,{code:result.plannerFailure?.code,
           writeAttempted:activeTools?.getWriteAttempted?.()===true});
         if(result?.answer&&!result.offlineReview)result.answer=result.answer.replace(/\bworkspace\b/gi,'business');
-        if(conversation&&result?.answer&&!result?.deferred)await conversation.append({key:`wa:${scope.messageId}:assistant`,role:'assistant',content:(result.offlineReview?'[cetld:offline-intake]\n':'')+result.answer.slice(0,3970)});
+        if(!conversation&&result?.renderedOfflineInvoiceReview)delete result.renderedOfflineInvoiceReview;
+        if(conversation&&result?.answer&&!result?.deferred){
+          const renderedReview=result.renderedOfflineInvoiceReview&&result.answer.startsWith(OFFLINE_REVIEW_HEADER+'\n');
+          await conversation.append({key:`wa:${scope.messageId}:assistant`,role:'assistant',
+            content:(result.offlineReview?'[cetld:offline-intake]\n':'')+result.answer.slice(0,3970),
+            ...(renderedReview?{pendingAction:{renderedOfflineInvoiceReview:true}}:{})});
+          if(!renderedReview && result.renderedOfflineInvoiceReview)delete result.renderedOfflineInvoiceReview;
+        }
         if(result?.checkpoint)latestCheckpoint=result.checkpoint;
         if(replyStore&&result?.answer&&!result?.deferred&&await authorizeRequest(boundedScope)){
           try{return await replyStore.save(boundedScope,result);}

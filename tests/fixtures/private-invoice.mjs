@@ -50,11 +50,12 @@ export async function fixture({recording=false,providerFactory:providedFactory,n
       imageExtractor:imageExtractor(printed),pdfTextExtractor:async()=>pdfText})})});
   let handler=makeHandler();
   let sequence=0;
-  const turn=async(message,{media,interactionId,checkpoint}={})=>{
-    const messageId='offline-'+(++sequence);
-    await f.db.query("insert into whatsapp_inbound_events(provider_message_id,phone_number_id,sender_phone,message_type,message_text,status) values($1,'123456',$2,$3,$4,'processing')",[messageId,phone,media?'image':'text',message]);
-    await f.db.query("insert into whatsapp_messages(workspace_id,customer_id,phone,direction,audience,body,kind,status,provider_message_id,idempotency_key) values($1,$2,$3,'inbound','owner',$4,'normal','received',$5,$5)",[workspaceId,scope.customerId,phone,message,messageId]);
-    return handler({...scope,message,messageId,media,interactionId,checkpoint});
+  const turn=async(message,{media,interactionId,checkpoint,messageTimestamp,messageId='offline-'+(++sequence),replay=false}={})=>{
+    if (!replay) {
+      await f.db.query("insert into whatsapp_inbound_events(provider_message_id,phone_number_id,sender_phone,message_type,message_text,status) values($1,'123456',$2,$3,$4,'processing')",[messageId,phone,media?'image':'text',message]);
+      await f.db.query("insert into whatsapp_messages(workspace_id,customer_id,phone,direction,audience,body,kind,status,provider_message_id,idempotency_key) values($1,$2,$3,'inbound','owner',$4,'normal','received',$5,$5)",[workspaceId,scope.customerId,phone,message,messageId]);
+    }
+    return handler({...scope,message,messageId,media,interactionId,checkpoint,messageTimestamp});
   };
   const count=async()=>Number((await f.db.query('select count(*) n from invoices')).rows[0].n);
   return {...f,scope,pending,turn,count,providerRecord,routeEnv,restart:()=>{handler=makeHandler();},setPrinted:value=>{printed=value;},setPdfText:value=>{pdfText=value;}};

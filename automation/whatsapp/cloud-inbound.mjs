@@ -566,7 +566,9 @@ export function createInboundRuntime({ env = process.env, fetchImpl = globalThis
           lastInboundAt: event.provider_timestamp || event.received_at, kind: 'normal', audience:owner?'owner':'customer', messageId: event.provider_message_id,
           businessName: await businessName(binding.workspaceId) });
         if(sent?.status!=='accepted')throw Object.assign(new Error('Reply was not accepted for delivery.'),{code:owner?'OWNER_REPLY_NOT_ACCEPTED':'CUSTOMER_REPLY_NOT_ACCEPTED'});
-        if (sent?.status === 'accepted') {
+        // The owner handler already persisted this structured review to
+        // shared owner history. Do not relearn its prose in a second store.
+        if (sent?.status === 'accepted' && !(owner && response?.renderedOfflineInvoiceReview)) {
           try {
             await writeConversationTurn({supabase, workspaceId: binding.workspaceId,
               customerId: owner?null:binding.customerId, phone: event.sender_phone, role: 'assistant', content: answer,audience:owner?'owner':'customer'});

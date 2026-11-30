@@ -276,7 +276,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
   clock = () => new Date(), logger = console, authorizeScope, audience='customer'} = {}) {
   if (!supabase?.from) throw new TypeError('A server-side Supabase client is required');
 
-  return async ({workspaceId, customerId, phone, message, messageId, media, mediaError, contactCard, signal, deadlineAt}) => {
+  return async ({workspaceId, customerId, phone, message, messageId, messageTimestamp, ownerAttachmentCaption, media, mediaError, contactCard, signal, deadlineAt}) => {
     const active = () => {
       if (signal?.aborted || (Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)) throw Object.assign(new Error('Inbound processing deadline expired'), {name: 'AbortError'});
     };
@@ -341,7 +341,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
       let extracted = null;
       let review = null;
       try {
-        const {data: workspace, error: workspaceError} = await supabase.from('workspace_settings').select('business_name,default_currency')
+        const {data: workspace, error: workspaceError} = await supabase.from('workspace_settings').select('business_name,default_currency,default_timezone')
           .eq('workspace_id', workspaceId).maybeSingle();
         if (workspaceError) throw workspaceError;
         // Reserve invocation time for validation, pending-action persistence,
@@ -351,7 +351,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
           businessName: workspace?.business_name || '', signal, deadlineAt: extractionDeadlineAt, logger});
         active();
         review = extracted?.extractionRoute === 'offline' || env?.EXTRACTION_ROUTE === 'offline'
-          ? offlineReviewDraft(extracted, messageId, {ownerMessage:audience === 'owner' ? message : ''}) : reviewDraft(extracted, messageId);
+          ? offlineReviewDraft(extracted, messageId, {ownerMessage:audience === 'owner' ? ownerAttachmentCaption ?? message : '',messageTimestamp,timezone:workspace?.default_timezone || 'Asia/Kolkata'}) : reviewDraft(extracted, messageId);
         // A normalized local reader must pass the same strict invoice checks.
         // The production reader always supplies offline provenance and evidence.
         if (review.extractionRoute !== 'offline') {

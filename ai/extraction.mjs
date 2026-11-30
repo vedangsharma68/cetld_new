@@ -1,7 +1,7 @@
 import {SUPPORTED_TWO_DECIMAL_CURRENCIES} from '../currency-contract.mjs';
 import {extractPdfText} from './pdf-text.mjs';
 import {parsePdfInvoiceText, parsePrintedInvoicePaymentStatus, printedInvoiceNumber, isPlaceholderInvoiceNumber} from './pdf-invoice-parser.mjs';
-import {extractInvoiceFromImage, parseOfflineInvoiceText} from './image-text.mjs';
+import {extractInvoiceFromImage, parseOfflineInvoiceText, isOfflineItemHeader, offlineSummaryLine} from './image-text.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const CONFIDENCE_THRESHOLD = 0.75;
@@ -368,7 +368,7 @@ export function validateInvoiceExtractionResponse(raw, {verifiedPrintedAdjustmen
 }
 
 /** Explicit local-only extraction. No provider is accepted or constructed here. */
-export async function extractInvoiceOffline({bytes, mimeType, businessName, signal, deadlineAt,
+export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt,
   imageExtractor = extractInvoiceFromImage, pdfTextExtractor = extractPdfText} = {}) {
   const active = () => {
     if (signal?.aborted || Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)
@@ -376,20 +376,33 @@ export async function extractInvoiceOffline({bytes, mimeType, businessName, sign
   };
   active();
   const source = detectFormat(bytes, mimeType);
-  let result, text, usedPdfParser=false;
+  let result, text, localFacts, usedPdfParser=false;
   if (source.detected === 'application/pdf') {
     text = await pdfTextExtractor(source.bytes, {signal, deadlineAt});
     active();
     if (!text?.trim()) throw Object.assign(new Error('This PDF has no readable text. Send a photo of the invoice instead.'), {code:'OFFLINE_PDF_NO_TEXT'});
-    const parsed = parsePdfInvoiceText(text, {businessName});
+    localFacts = parseOfflineInvoiceText(text);
+    // GST table totals and printable field observations use the same bounded
+    // parser as OCR. Keep the legacy reconciled PDF path for its other layouts.
+    const hasTaxSummary = /^(?:(?:tax|gst) summary|HSN\s*\/\s*SAC\b[^\n]*\btaxable)\b/im.test(text);
+    // Keep the billed party in its printed role, even when its name is
+    // identical to the workspace name. Issuance is a separate owner fact.
+    const parsed = hasTaxSummary ? null : parsePdfInvoiceText(text);
+    if (parsed && localFacts.customerName.value != null) parsed.customerName = localFacts.customerName;
+    if (parsed && parsed.invoiceDate.value == null) parsed.invoiceDate = localFacts.invoiceDate;
     usedPdfParser = Boolean(parsed);
     result = parsed ? validateInvoiceExtractionResponse(parsed, {verifiedPrintedAdjustments:true})
-      : parseOfflineInvoiceText(text);
+      : localFacts;
   } else {
     result = await imageExtractor({bytes:source.bytes, mimeType:source.detected, signal, deadlineAt});
     text = result?.ocr?.text || '';
   }
   active();
+  localFacts ||= parseOfflineInvoiceText(text);
+  if (source.detected === 'application/pdf' && result.invoiceNumber?.value == null) {
+    const number = printedInvoiceNumber(text);
+    if (number) result = {...result,invoiceNumber:{value:number,confidence:.99}};
+  }
   if (!usedPdfParser) {
     const facts = Object.fromEntries([...FIELD_NAMES,'lineItems'].filter(field=>result?.[field]).map(field=>[field,result[field]]));
     const validated = validateInvoiceExtractionResponse(facts);
@@ -403,9 +416,9 @@ export async function extractInvoiceOffline({bytes, mimeType, businessName, sign
   const payment = parsePrintedInvoicePaymentStatus(text);
   // Keep relevant source lines with each field; do not duplicate an entire
   // 100k-character OCR transcript for every candidate in the pending action.
-  const evidenceLabels = {invoiceNumber:/invoice\s*(?:no|number|#)/i, customerName:/(?:bill(?:ed)?\s+to|customer|client|to)\s*:/i,
+  const evidenceLabels = {invoiceNumber:/invoice\s*(?:no|number|#)/i, customerName:/^\s*(?:(?:bill(?:ed)?|sold|invoice)\s+to|customer|client|recipient|buyer|to)\b/i,
     invoiceDate:/invoice\s+date|(?<!due\s+)date\s*:/i, dueDate:/^\s*due(?:\s+date)?\b/i,
-    subtotal:/subtotal|taxable/i, tax:/\b(?:tax|GST|CGST|SGST|IGST|VAT)\b/i,
+    subtotal:/sub\s*total|^\s*(?:total )?taxable/i, tax:/^\s*(?:total )?(?:tax|GST|CGST|SGST|IGST|VAT)\b/i,
     total:/\b(?:grand\s+total|total(?:\s+due)?|amount\s+due)\b/i,
     outstandingAmount:/balance|amount\s+due|outstanding|total\s+due/i,
     currency:/\b(?:currency|INR|Rs|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF)\b|[₹$€£]/i};
@@ -422,16 +435,17 @@ export async function extractInvoiceOffline({bytes, mimeType, businessName, sign
   }
   // Repeated labelled facts with different values must not become a single
   // apparently resolved candidate. Parse each source line independently.
-  const observations = {};
+  const observations = {customerName:new Set((localFacts.customerNameCandidates || []).map(value => JSON.stringify(value)))};
   const failedMonetaryFields = new Set();
+  for (const [field,evidence] of Object.entries(localFacts.monetaryEvidence || {})) {
+    observations[field] = new Set(evidence.candidates.map(value => JSON.stringify(value)));
+    if (evidence.rejected.length) failedMonetaryFields.add(field);
+  }
   for (const line of text.split(/\r?\n/)) {
     const facts = parseOfflineInvoiceText(line);
-    for (const field of ['invoiceNumber','customerName','invoiceDate','dueDate','subtotal','tax','total','outstandingAmount','currency']) {
+    for (const field of ['invoiceNumber','invoiceDate','dueDate','currency']) {
       const value = facts[field]?.value;
-      const evidence = facts.monetaryEvidence?.[field];
-      for (const candidate of evidence?.candidates ?? (value != null ? [value] : []))
-        (observations[field] ||= new Set()).add(JSON.stringify(candidate));
-      if (evidence?.rejected.length) failedMonetaryFields.add(field);
+      if (value != null) (observations[field] ||= new Set()).add(JSON.stringify(value));
     }
   }
   if (explicitCurrencies.size > 1) observations.currency=new Set([...explicitCurrencies].map(code=>JSON.stringify(code)));
@@ -445,19 +459,24 @@ export async function extractInvoiceOffline({bytes, mimeType, businessName, sign
   if (sourceLines.some(line=>evidenceLabels.dueDate.test(line) && parseOfflineInvoiceText(line).dueDate.value == null)
     && !unresolvedFields.includes('dueDate')) unresolvedFields.push('dueDate');
   if (!usedPdfParser) {
-    const header = sourceLines.findIndex(line=>/\b(?:item|description)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line)
-      && /\b(?:unit\s*price|rate)\b/i.test(line) && /\b(?:amount|total)\b/i.test(line));
+    const header = sourceLines.findIndex(isOfflineItemHeader);
     if (header >= 0) {
       const items = result.lineItems?.value || [];
+      const rows = [];
       for (const line of sourceLines.slice(header+1).map(line=>line.trim().replace(/[ \t]+/g,' ')).filter(Boolean)) {
-        if (/^(?:subtotal|taxable|tax|[ICS]?GST|VAT|grand\s+total|total|balance|amount\s+due)\b/i.test(line)) break;
-        if (!items.some(item=>line.startsWith(item.description) || line.replace(/^\d+[.)]?\s+/,'').startsWith(item.description))) {
-          unresolvedFields.push('lineItems'); printedEvidence.lineItems=sourceLines.slice(header).join('\n'); break;
-        }
+        if (offlineSummaryLine.test(line) && !(/^total +\d/i.test(line) && items[rows.length]?.description.toLowerCase()==='total')) break;
+        rows.push(line);
+      }
+      if (rows.length !== items.length || rows.some((line,index) => {
+        const description = items[index]?.description;
+        return !description || !(line.startsWith(description + ' ') || line.replace(/^\d+[.)]?\s+/,'').startsWith(description + ' '));
+      })) {
+        unresolvedFields.push('lineItems'); printedEvidence.lineItems=sourceLines.slice(header).join('\n');
       }
     }
   }
   const conflictingFields = Object.keys(observations).filter(field => observations[field].size > 1);
+  for (const field of conflictingFields) result[field] = {value:null,confidence:0};
   const conflictingValues = Object.fromEntries(conflictingFields.map(field=>[field,[...observations[field]].map(value=>JSON.parse(value))]));
   return {...result, extractionRoute:'offline', direction:{value:'uncertain',confidence:0}, printedEvidence, conflictingFields, conflictingValues, unresolvedFields,
     ...(payment ? {paymentStatus:{value:payment.status,confidence:payment.confidence},

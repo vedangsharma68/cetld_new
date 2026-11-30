@@ -1,4 +1,5 @@
 import {validateAssistantInvoice} from './invoice-ops.mjs';
+import {ownerCalendar} from '../automation/whatsapp/workspace-records.mjs';
 import {isSupportedCurrency} from '../currency-contract.mjs';
 
 const keys = {invoiceNumber:'invoiceNumber', customerName:'clientName', invoiceDate:'invoiceDate', dueDate:'dueDate',
@@ -9,6 +10,7 @@ const labels = {invoiceNumber:'invoice number', customerName:'customer', invoice
   clientEmail:'email', clientPhone:'phone', clientPhoneRaw:'local phone', notes:'notes', lineItems:'line items'};
 const mandatory = ['invoiceNumber','customerName','invoiceDate','total','currency','direction'];
 export const OFFLINE_CONFIRMATION_REPLY = /^\s*(?:yes|y|ok|okay|confirm|confirmed|do it|go ahead|proceed|approve|send it|create it)\s*[.!]?\s*$/i;
+export const OFFLINE_REVIEW_HEADER = 'Local invoice review. Check every value against the original:';
 export const OFFLINE_CANCEL_REPLY = /^\s*(?:no|cancel|never mind|nevermind|discard|stop)\s*[.!]?\s*$/i;
 
 // Deliberately narrower than conversational inference. A question, negation or
@@ -58,18 +60,42 @@ export function resolveOfflineReview(action) {
   return next;
 }
 
-export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage} = {}) {
+// Match a complete caption instruction. Extra prose, negation, or a second
+// date cannot silently override a printed due date.
+function captionDueDate(message, {messageTimestamp, timezone}) {
+  const match = String(message ?? '').trim().match(/^(?:(?:please )?(?:log|save|record) (?:it|(?:(?:this|the) )?invoice)(?:[,.] ?(?:and )?| (?:and |with )?))?(?:(?:set |setting )?(?:the |its )?due date (?:set )?(?:to |as )?|due )(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten) days? from (?:today|now)[.!]?$/i);
+  if (!match) return null;
+  const days = /^\d/.test(match[1]) ? Number(match[1]) : ['one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(match[1].toLowerCase()) + 1;
+  // Cloud inbound supplies a stored, offset-bearing provider or receipt timestamp.
+  if (!timezone || typeof messageTimestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(messageTimestamp)) return {unresolved:true};
+  const instant = new Date(messageTimestamp);
+  if (!Number.isFinite(instant.valueOf())) return {unresolved:true};
+  try {
+    const {currentDate} = ownerCalendar(() => instant, timezone);
+    const date = new Date(currentDate + 'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate() + days);
+    return {value:date.toISOString().slice(0,10),messageTimestamp,timezone};
+  } catch { return {unresolved:true}; }
+}
+
+export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, messageTimestamp, timezone} = {}) {
   const invoice = Object.fromEntries(Object.entries(keys).map(([field,key]) => [key, extracted?.[field]?.value ?? null]));
   invoice.lineItems ||= [];
   invoice.alreadyPaid = false;
   // Printed seller names do not establish the owner's relationship to it.
   invoice.direction = offlineDirectionEvidence(ownerMessage || '') ? 'receivable' : 'uncertain';
+  const dueDateFact = captionDueDate(ownerMessage, {messageTimestamp,timezone});
+  const ownerProvidedFacts = invoice.direction === 'receivable' ? {direction:{value:'receivable',sourceMessageId}} : {};
+  if (dueDateFact?.value) {
+    invoice.dueDate = dueDateFact.value;
+    ownerProvidedFacts.dueDate = {value:dueDateFact.value,sourceMessageId};
+  }
   const assumptions = [];
   if (invoice.outstanding == null && !extracted?.unresolvedFields?.includes('outstandingAmount')) {
     invoice.outstanding = invoice.total;
     assumptions.push('balance was not shown, so the total is used as outstanding');
   }
-  if (invoice.dueDate == null && !extracted?.unresolvedFields?.includes('dueDate')) assumptions.push('due date was not shown; no due date is set');
+  if (!dueDateFact && invoice.dueDate == null && !extracted?.unresolvedFields?.includes('dueDate')) assumptions.push('due date was not shown; no due date is set');
   if (!invoice.lineItems.length && !extracted?.unresolvedFields?.includes('lineItems')) assumptions.push('no readable line items; the line item list is empty');
   const printedEvidence = Object.fromEntries(Object.entries(keys).filter(([field]) => (extracted?.[field]?.value != null || extracted?.printedEvidence?.[field])
     && field !== 'direction' && (field !== 'lineItems' || extracted[field].value.length || extracted?.printedEvidence?.lineItems)).map(([field]) => [field,
@@ -78,10 +104,12 @@ export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage} = 
       ...(extracted.conflictingValues?.[field] ? {candidates:extracted.conflictingValues[field]} : {})}]));
   return resolveOfflineReview({type:'invoice_review_draft', extractionRoute:'offline', sourceMessageId, invoice,
     printedEvidence, confirmationFields:Object.keys(keys).filter(field => (extracted?.[field]?.confidence ?? 0) < .75),
-    conflictingFields:extracted?.conflictingFields || [], unresolvedFields:extracted?.unresolvedFields || [],
-    ownerProvidedFacts:invoice.direction === 'receivable' ? {direction:{value:'receivable',sourceMessageId}} : {}, assumptions,
+    conflictingFields:extracted?.conflictingFields || [],
+    unresolvedFields:[...new Set([...(extracted?.unresolvedFields || []), ...(dueDateFact?.unresolved ? ['dueDate'] : [])])],
+    ownerProvidedFacts, assumptions,
     warnings:extracted?.warnings || [], currencySource:isSupportedCurrency(invoice.currency) ? 'photo' : null,
-    dueDateSource:invoice.dueDate ? 'printed' : extracted?.unresolvedFields?.includes('dueDate') ? 'unresolved printed' : 'not shown',
+    ...(dueDateFact?.value ? {dueDateCaptionContext:{messageTimestamp:dueDateFact.messageTimestamp,timezone:dueDateFact.timezone}} : {}),
+    dueDateSource:ownerProvidedFacts.dueDate ? 'owner caption' : dueDateFact?.unresolved ? 'unresolved caption' : invoice.dueDate ? 'printed' : extracted?.unresolvedFields?.includes('dueDate') ? 'unresolved printed' : 'not shown',
     ...(extracted?.paymentStatus?.value ? {paymentEvidence:{status:extracted.paymentStatus.value,
       text:extracted.paymentStatusEvidence?.value ?? null, confidence:extracted.paymentStatus.confidence}} : {})});
 }
@@ -94,7 +122,7 @@ function display(value) {
 export function offlineReviewClarification(action, {buttonsAvailable=false,maxLength=3790} = {}) {
   if (action.stage === 'saved') return `Invoice ${action.invoice?.invoiceNumber} was already saved. Send a new photo to start another review.`;
   if (action.stage === 'canceled') return 'That review was canceled. Send a new photo to start again.';
-  const lines = ['Local invoice review. Check every value against the original:'];
+  const lines = [OFFLINE_REVIEW_HEADER];
   for (const [field,key] of Object.entries(keys)) {
     if (action.invoice?.[key] == null && !action.printedEvidence?.[field] && !mandatory.includes(field) && field !== 'dueDate') continue;
     const printed = action.printedEvidence?.[field];
@@ -103,7 +131,7 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
       ? printed.value == null && printed.text ? ` (printed: ${printed.text.replace(/\n/g,'; ')})` : ' (printed)'
       : ` (printed: ${printed.value == null && printed.text ? printed.text.replace(/\n/g,'; ') : display(printed.value)})` : '';
     if (action.unresolvedFields?.includes(field) && !corrected && printed?.text) provenance += `; unresolved printed evidence: ${printed.text.replace(/\n/g,'; ')}`;
-    if (corrected) provenance += ' (owner supplied)';
+    if (corrected) provenance += field === 'dueDate' && action.dueDateSource === 'owner caption' ? ' (owner caption)' : ' (owner supplied)';
     if (printed?.candidates?.length > 1) provenance += `; conflicting printed values: ${printed.candidates.join(', ')}`;
     if (field === 'currency' && printed?.value == null && printed?.text) provenance += `; printed evidence: ${printed.text.replace(/\n/g,'; ')}`;
     lines.push(`${labels[field]}: ${display(action.invoice?.[key])}${provenance}.`);
@@ -177,6 +205,8 @@ export function correctOfflineReview(action, message, {parseCorrection, clock, m
   }
   if (changes.total != null && !action.printedEvidence?.outstandingAmount && !ownerProvidedFacts.outstandingAmount) invoice.outstanding = changes.total;
   return resolveOfflineReview({...action, invoice, ownerProvidedFacts,
-    currencySource:changes.currency ? 'user' : action.currencySource});
+    currencySource:changes.currency ? 'user' : action.currencySource,
+    dueDateSource:changes.dueDate ? 'user' : action.dueDateSource,
+    dueDateCaptionContext:changes.dueDate ? undefined : action.dueDateCaptionContext});
 }
 
