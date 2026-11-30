@@ -1,5 +1,8 @@
 import { it, expect } from "vitest";
-import { planLegacyFiles } from "../../scripts/migration/plan-legacy-files";
+import {
+  planLegacyFiles,
+  verifyLegacyFileCopy,
+} from "../../scripts/migration/plan-legacy-files";
 const business = "11111111-1111-4111-8111-111111111111",
   invoice = "22222222-2222-4222-8222-222222222222",
   owner = "33333333-3333-4333-8333-333333333333",
@@ -69,7 +72,7 @@ it.each([
   ).toThrow(/Unsafe/);
 });
 it.each([
-  { mime_type: "image/png" },
+  { mime_type: "image/svg+xml" },
   { size_bytes: null },
   { size_bytes: "0" },
   { size_bytes: "10485761" },
@@ -87,3 +90,36 @@ it("rejects unknown source columns", () => {
     ),
   ).toThrow();
 });
+
+it.each([
+  ["image/jpeg", ".jpg", [255, 216, 255, 238, 1, 2, 3, 4]],
+  ["image/png", ".png", [137, 80, 78, 71, 13, 10, 26, 10, 1]],
+] as const)(
+  "preserves %s originals and verifies the copy",
+  (mimeType, extension, prefix) => {
+    const source = Buffer.from(prefix);
+    const file = {
+      ...row(),
+      mime_type: mimeType,
+      size_bytes: String(source.length),
+    };
+    const [plan] = planLegacyFiles({ invoice_files: [file] }, scope());
+    expect(plan).toMatchObject({
+      destinationPath: owner + "/" + invoice + extension,
+      original: file,
+      requiresByteVerification: true,
+    });
+    expect(
+      verifyLegacyFileCopy(plan!, source, Buffer.from(source)).sha256,
+    ).toMatch(/^[0-9a-f]{64}$/);
+    expect(() =>
+      verifyLegacyFileCopy(plan!, source, Buffer.alloc(source.length)),
+    ).toThrow(/differs/);
+    expect(() =>
+      verifyLegacyFileCopy(plan!, Buffer.alloc(source.length), source),
+    ).toThrow(/media type/);
+    expect(() =>
+      verifyLegacyFileCopy(plan!, source, source.subarray(1)),
+    ).toThrow(/size/);
+  },
+);

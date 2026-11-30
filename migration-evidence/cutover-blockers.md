@@ -52,3 +52,9 @@ PR217 remains draft and unmerged. Actual Next and DashboardCI green onb654dbb; O
 
 ### Trusted client address deployment gate
 Before any shared/deployed auth validation or cutover, AUTH_CLIENT_IP_HEADER must identify a platform-controlled header whose client-supplied value the platform removes or overwrites. Merely configuring an arbitrary header is not sufficient. The x-fixture-client-ip header exists only in a loopback proof driver and must never be deployed as a trusted header. Hosted fixture credentials are per-run ephemeral and fixture rows must be removed immediately; source-tooling review is not permission to seed a deployed/shared environment.
+
+## December 1 cutover preflight
+
+Production still serves the legacy backend. A read-only aggregate check matched all 18 invoice file rows to storage objects. They include five PDFs, six JPEGs and seven PNGs. No file bytes or customer rows were exported. The revised planner retains the original image type and filename, derives the destination path and requires a matching signature, size and SHA-256 hash. The target schema and scoped download route support verified imported images. New uploads still require PDF.
+
+The separate app-dev database is the schema rehearsal target. The production importer still only supports inspection. Original file transfer, hosted auth and storage verification, and preserving the legacy WhatsApp, reminder, accounting and queue behavior remain cutover gates. The private app-dev storage bucket is still PDF-only. Update and test the destination bucket allowlist with synthetic files before any copy of real originals.

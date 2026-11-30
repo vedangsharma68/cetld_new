@@ -204,7 +204,9 @@ function InvoiceBusiness({
                             }
                           }}
                         >
-                          Download PDF
+                          {row.mimeType === "application/pdf"
+                            ? "Download PDF"
+                            : "Download original"}
                         </button>
                       ) : (
                         <label className="relative cursor-pointer underline">

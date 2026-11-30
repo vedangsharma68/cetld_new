@@ -8,6 +8,7 @@ import {
 import { sweepInvoiceFiles } from "./storage-cleanup.service";
 import * as storage from "@/server/lib/storage";
 import { invoiceRepository } from "./invoices.repository";
+import { invoiceFileExtension } from "@/shared/invoice-file-types";
 import { canReadInvoice } from "./invoices.policy";
 import type {
   CreateInvoiceInput,
@@ -96,9 +97,11 @@ export function createInvoiceService(
       if (row.status !== "uploaded")
         throw new ConflictError(
           "UPLOAD_REQUIRED",
-          "Invoice has no completed PDF",
+          "Invoice has no completed file",
         );
-      return files.createDownloadUrl(`${row.ownerId}/${row.id}.pdf`);
+      const extension = invoiceFileExtension(row.mimeType);
+      if (!extension) throw new UnsupportedMediaError();
+      return files.createDownloadUrl(`${row.ownerId}/${row.id}${extension}`);
     },
     async remove(_userId: string, _id: string, _requestId: string) {
       void _userId;

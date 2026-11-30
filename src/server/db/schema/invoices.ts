@@ -116,11 +116,12 @@ export const invoices = pgTable(
     ),
     check(
       "invoices_path_check",
-      sql`${t.filePath} is null or ${t.filePath}=${t.ownerId}::text||'/'||${t.id}::text||'.pdf'`,
+      sql`${t.filePath} is null or ${t.filePath}=${t.ownerId}::text||'/'||${t.id}::text||
+        case ${t.mimeType} when 'image/jpeg' then '.jpg' when 'image/png' then '.png' else '.pdf' end`,
     ),
     check(
       "invoices_uploaded_check",
-      sql`${t.status}<>'uploaded' or (${t.filePath} is not null and ${t.fileSize} is not null and ${t.mimeType}='application/pdf' and ${t.uploadedAt} is not null)`,
+      sql`${t.status}<>'uploaded' or (${t.filePath} is not null and ${t.fileSize} is not null and ${t.mimeType} is not null and ${t.uploadedAt} is not null)`,
     ),
     check(
       "invoices_amount_check",
@@ -136,8 +137,9 @@ export const invoices = pgTable(
     ),
     uniqueIndex("invoices_workspace_id_pair").on(t.workspaceId, t.id),
     check(
-      "invoices_pdf_check",
-      sql`${t.mimeType} is null or ${t.mimeType}='application/pdf'`,
+      "invoices_file_type_check",
+      sql`${t.mimeType} is null or ${t.mimeType}='application/pdf' or
+        (${t.status}='uploaded' and ${t.mimeType} in ('image/jpeg','image/png'))`,
     ),
     check(
       "invoices_size_check",

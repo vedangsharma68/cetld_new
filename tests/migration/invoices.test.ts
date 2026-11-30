@@ -189,12 +189,32 @@ describe("invoice membership and file lifecycle", () => {
       ...row,
       status: "uploaded",
       filePath: "attacker-path",
+      mimeType: "application/pdf",
     });
     await service.download("member", "invoice");
     expect(files.createDownloadUrl).toHaveBeenCalledWith(
       "stored-owner/invoice.pdf",
     );
   });
+  it.each([
+    ["image/jpeg", ".jpg"],
+    ["image/png", ".png"],
+  ])(
+    "signs the scoped imported original for %s",
+    async (mimeType, extension) => {
+      const { service, repo, files } = setup();
+      repo.find.mockResolvedValue({
+        ...row,
+        status: "uploaded",
+        mimeType,
+        filePath: "foreign/file" + extension,
+      });
+      await service.download("member", "invoice");
+      expect(files.createDownloadUrl).toHaveBeenCalledWith(
+        "stored-owner/invoice" + extension,
+      );
+    },
+  );
   it("legacy removal entry point fails closed without deleting storage or DB rows", async () => {
     const { service, files, repo } = setup();
     await expect(

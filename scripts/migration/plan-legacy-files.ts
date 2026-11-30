@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
+import { invoiceFileExtension } from "../../src/shared/invoice-file-types";
 const instant = z.string().datetime({ offset: true });
 const file = z
   .object({
@@ -31,7 +33,7 @@ export function planLegacyFiles(
     if (!invoice || invoice.workspaceId !== f.workspace_id || ids.has(f.id))
       throw Error("Duplicate or orphan invoice file");
     ids.add(f.id);
-    // Candidate supports one PDF per invoice. Never choose a primary file or
+    // Candidate supports one stored original per invoice. Never choose a primary file or
     // silently drop extra originals to fit that model.
     if (invoiceIds.has(f.invoice_id))
       throw Error(
@@ -50,8 +52,9 @@ export function planLegacyFiles(
       /[\u0000-\u001f\u007f:%?#]/.test(f.storage_path)
     )
       throw Error("Unsafe or ambiguous original storage path");
+    const extension = invoiceFileExtension(f.mime_type);
     if (
-      f.mime_type !== "application/pdf" ||
+      extension === null ||
       f.size_bytes === null ||
       BigInt(f.size_bytes) <= 0n ||
       BigInt(f.size_bytes) > 10485760n
@@ -62,10 +65,40 @@ export function planLegacyFiles(
     return {
       original: { ...f },
       sourcePath: f.storage_path,
-      destinationPath: invoice.ownerId + "/" + f.invoice_id + ".pdf",
+      destinationPath: invoice.ownerId + "/" + f.invoice_id + extension,
       sizeBytes: BigInt(f.size_bytes),
       originalFileName: f.file_name,
       requiresByteVerification: true as const,
     };
   });
+}
+
+// A future copy operator must call this with the respective object bytes.
+// Compare bytes independently of filename, declared type and storage metadata.
+export function verifyLegacyFileCopy(
+  plan: ReturnType<typeof planLegacyFiles>[number],
+  source: Buffer,
+  destination: Buffer,
+) {
+  if (
+    BigInt(source.length) !== plan.sizeBytes ||
+    BigInt(destination.length) !== plan.sizeBytes
+  )
+    throw Error("Original or copied object size does not match the plan");
+  const mime = plan.original.mime_type;
+  const validSignature =
+    mime === "application/pdf"
+      ? source.subarray(0, 5).equals(Buffer.from("%PDF-"))
+      : mime === "image/jpeg"
+        ? source.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+        : mime === "image/png" &&
+          source
+            .subarray(0, 8)
+            .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (!validSignature)
+    throw Error("Original bytes do not match the declared media type");
+  const sha256 = createHash("sha256").update(source).digest("hex");
+  if (sha256 !== createHash("sha256").update(destination).digest("hex"))
+    throw Error("Copied object differs from the original");
+  return { sha256 };
 }
