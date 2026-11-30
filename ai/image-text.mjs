@@ -105,11 +105,13 @@ function parseLineItems(lines, confidence) {
   const numbered = /\b(?:sr|s\.?\s*no|sl\.?\s*no)\b/i.test(header);
   const hsn = /\b(?:HSN|SAC)\b.*\b(?:qty|quantity)\b/i.test(header) ? String.raw` +\d{4,8}` : '';
   const itemPattern = new RegExp(String.raw`^(?<description>[\p{L}\p{N}][\p{L}\p{N} &'().,/+-]{0,119}?)${hsn} +(?<quantity>\d+(?:\.\d{1,4})?)(?: +(?:pcs?|nos?\.?|units?|kg))? +(?:${moneyPrefix} *)?(?<unitPrice>${amountDigits}) +(?:${moneyPrefix} *)?(?<amount>${amountDigits})$`, 'iu');
+  const sectionTotal = /^(?:labou?r|parts?|consumables?)\s+total\b/i;
   const output = [];
   for (const line of lines.slice(headerIndex + 1)) {
     if (offlineSummaryLine.test(line) && !/^total +\d/i.test(line)) break;
     const row = numbered ? line.replace(/^\d+[.)]? /, '') : line;
     const match = row.match(itemPattern);
+    if (sectionTotal.test(row)) continue;
     if (!match) {
       if (offlineSummaryLine.test(line)) break;
       continue;
@@ -119,7 +121,6 @@ function parseLineItems(lines, confidence) {
     const amount = Number(match.groups.amount.replaceAll(',', ''));
     if (![quantity, unitPrice, amount].every(Number.isFinite) || quantity <= 0) continue;
     if (![unitPrice, amount].every(value => Number.isSafeInteger(Math.round(value * 100)))) continue;
-    if (Math.abs(Math.round(quantity * Math.round(unitPrice * 100)) - Math.round(amount * 100)) > 1) continue;
     output.push({description: match.groups.description.trim(), quantity, unitPrice, amount, confidence: confidence === null ? 0 : Math.min(FIELD_CONFIDENCE_CAP, confidence / 100)});
     if (output.length >= 100) break;
   }

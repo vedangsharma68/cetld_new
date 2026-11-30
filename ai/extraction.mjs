@@ -418,7 +418,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
   // 100k-character OCR transcript for every candidate in the pending action.
   const evidenceLabels = {invoiceNumber:/invoice\s*(?:no|number|#)/i, customerName:/^\s*(?:(?:bill(?:ed)?|sold|invoice)\s+to|customer|client|recipient|buyer|to)\b/i,
     invoiceDate:/invoice\s+date|(?<!due\s+)date\s*:/i, dueDate:/^\s*due(?:\s+date)?\b/i,
-    subtotal:/sub\s*total|^\s*(?:total )?taxable/i, tax:/^\s*(?:total )?(?:tax|GST|CGST|SGST|IGST|VAT)\b/i,
+    subtotal:/sub\s*total|^\s*(?:total )?taxable/i, tax:/\b(?:tax|GST|CGST|SGST|IGST|VAT)\b/i,
     total:/\b(?:grand\s+total|total(?:\s+due)?|amount\s+due)\b/i,
     outstandingAmount:/balance|amount\s+due|outstanding|total\s+due/i,
     currency:/\b(?:currency|INR|Rs|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF)\b|[₹$€£]/i};

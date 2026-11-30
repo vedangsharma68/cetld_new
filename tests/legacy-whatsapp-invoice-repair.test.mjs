@@ -5,6 +5,7 @@ import {documentWithText} from './fixtures/invoice-document.mjs';
 import {fixture,imageExtractor,png,pdf} from './fixtures/private-invoice.mjs';
 import {extractInvoiceOffline} from '../ai/extraction.mjs';
 import {offlineReviewDraft,offlineReviewClarification} from '../ai/offline-invoice-review.mjs';
+import {whatsappPrivateAliasAuditSQL} from '../scripts/audit-whatsapp-private-aliases.mjs';
 import {dispatchWhatsApp} from '../automation/whatsapp/private-dispatch.mjs';
 
 const gst = `TAX INVOICE
@@ -144,6 +145,29 @@ test('GST intake saves pending review and history before admitting the rendered 
     const admit=body=>dispatchWhatsApp({supabase:f.supabase,workspaceId:f.scope.workspaceId,audience:'owner',url:'https://graph.facebook.com/v24.0/fixture/messages',
       init:{method:'POST',body:JSON.stringify({to:f.scope.phone.slice(1),type:'text',text:{body}})},
       fetchImpl:async(_url,init)=>{assert.equal(JSON.parse(init.body).text.body,response.answer);sends++;return new Response();}});
+    // Reproduce stale learning in an isolated database. The audit cannot
+    // remove anything and shows an independent typed witness for Rose.
+    const stale='identifier:review';
+    const staleHash=(await f.db.query(`insert into whatsapp_private_invoice_terms(workspace_id,term_hash,term)
+      values($1,encode(sha256(convert_to($2,'UTF8')),'hex'),$2) returning term_hash`,[other,stale])).rows[0].term_hash;
+    await f.db.query("insert into customers(workspace_id,name) values($1,'Rose')",[other]);
+    await assert.rejects(admit(response.answer),{code:'PRIVATE_PAYLOAD_BLOCKED'});
+    assert.equal(sends,0);
+    const audit=async(workspaceId)=>(await f.db.query(whatsappPrivateAliasAuditSQL({workspaceId,aliases:[stale,'party:rose']}))).rows[0].audit;
+    assert.deepEqual(await audit(f.scope.workspaceId),[]);
+    const findings=await audit(other);
+    assert.deepEqual(findings.find(row=>row.termHash===staleHash),{
+      workspaceId:other,termHash:staleHash,matchedAliases:[stale],otherProjectedKeys:0,typedWitnesses:[],
+    });
+    assert.ok(findings.some(row=>row.matchedAliases.includes('party:rose') && row.typedWitnesses.includes('customer')));
+    await assert.rejects(admit(response.answer),{code:'PRIVATE_PAYLOAD_BLOCKED'});
+
+    // Emulate the separately reviewed manifest on this disposable fixture.
+    // The exact source is removed through the real index maintenance trigger.
+    const removed=await f.db.query('delete from whatsapp_private_invoice_terms where workspace_id=$1 and term_hash=$2 returning term_hash',[other,staleHash]);
+    assert.deepEqual(removed.rows,[{term_hash:staleHash}]);
+    assert.ok(!(await audit(other)).some(row=>row.termHash===staleHash));
+
     await admit(response.answer);
     for(const leaked of ['Customer: Rose','Invoice number: CLOVER-2842','Total: 8432.76','Invoice date: 2026-07-19'])
       await assert.rejects(admit(response.answer+'\n'+leaked),{code:'PRIVATE_PAYLOAD_BLOCKED'});
