@@ -29,7 +29,9 @@ export async function offlineSqlMigrationSources(excludeMigrations=[]){
   if(excludeMigrations.includes('20261120132445_dispatch_privacy_performance.sql'))
     excludeMigrations=[...excludeMigrations,'20261201090000_whatsapp_dispatch_term_scope.sql'];
   if(excludeMigrations.includes('20261201090000_whatsapp_dispatch_term_scope.sql'))
-    excludeMigrations=[...excludeMigrations,'20261201120000_whatsapp_offline_invoice_admission_revision.sql'];
+    excludeMigrations=[...excludeMigrations,'20261201120000_whatsapp_offline_invoice_admission_revision.sql','20261201122000_whatsapp_smart_invoice_admission_revision.sql'];
+  if(excludeMigrations.includes('20261028030825_offline_invoice_review_corrections.sql'))
+    excludeMigrations=[...excludeMigrations,'20261201121000_whatsapp_offline_invoice_direction_reply.sql'];
   const files=(await readdir(new URL('../../supabase/migrations/',import.meta.url))).filter(file=>file.endsWith('.sql') && !['20261023164251_exact_reminder_approval_artifact.sql','20261023083356_per_message_reminder_review.sql','20261005070000_approved_whatsapp_reminders.sql','20261018060000_customer_reminder_tone.sql','20261018060100_invoice_details_templates.sql','20261018090021_remove_stop_footer.sql','20261020105604_invoice_reminder_full_customer_name.sql','20261022221930_default_payment_reminder_draft.sql'].includes(file) && !excludeMigrations.includes(file)).sort();
   const migrations=await Promise.all(files.map(async file=>[file,await readFile(new URL(`../../supabase/migrations/${file}`,import.meta.url),'utf8')]));
   return migrations;

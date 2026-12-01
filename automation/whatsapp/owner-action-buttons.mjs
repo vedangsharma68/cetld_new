@@ -16,7 +16,7 @@ function isConfirmableReview(action) {
 
 function offlineReviewChoices(action) {
   if (isConfirmableReview(action)) return confirmableChoices;
-  if (action.stage !== 'incomplete' || action.validationIssues?.includes('OFFLINE_REVIEW_TOO_LONG')) return [];
+  if (action.stage !== 'incomplete') return [];
   return action.missingFields?.includes('direction') ? directionChoices : editChoices;
 }
 const PHONE = /^\+[1-9]\d{6,14}$/;

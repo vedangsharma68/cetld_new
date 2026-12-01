@@ -399,7 +399,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     text = result?.ocr?.text || '';
   }
   active();
-  localFacts ||= parseOfflineInvoiceText(text);
+  localFacts ||= result.invoiceDetails ? result : parseOfflineInvoiceText(text);
   if (source.detected === 'application/pdf' && result.invoiceNumber?.value == null) {
     const number = printedInvoiceNumber(text);
     if (number) result = {...result,invoiceNumber:{value:number,confidence:.99}};
@@ -450,6 +450,9 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     const facts = parseOfflineInvoiceText(line,currencyOptions);
     for (const field of ['invoiceNumber','invoiceDate','dueDate','currency']) {
       const value = facts[field]?.value;
+      // Layout passes already reconcile alternate observations, including
+      // fields that were split into adjacent columns in the raw OCR text.
+      if (result.invoiceDetails && field !== 'currency' && (field !== 'invoiceNumber' || result[field]?.value==null)) continue;
       if (value != null) (observations[field] ||= new Set()).add(JSON.stringify(value));
     }
   }
@@ -463,7 +466,8 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
   // A failed labelled occurrence is evidence even if another occurrence parsed.
   if (sourceLines.some(line=>evidenceLabels.dueDate.test(line) && parseOfflineInvoiceText(line).dueDate.value == null)
     && !unresolvedFields.includes('dueDate')) unresolvedFields.push('dueDate');
-  if (!usedPdfParser) {
+  if (result.invoiceDetails?.incompleteLineItems) unresolvedFields.push('lineItems');
+  if (!usedPdfParser && !result.invoiceDetails) {
     const header = sourceLines.findIndex(isOfflineItemHeader);
     if (header >= 0) {
       const items = result.lineItems?.value || [];

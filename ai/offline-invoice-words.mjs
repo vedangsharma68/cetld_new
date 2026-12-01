@@ -43,3 +43,14 @@ export function rupeeAmountInWords(text) {
   const minor = rupees * 100 + paise;
   return rupees !== null && paise !== null && paise < 100 && Number.isSafeInteger(minor) ? minor : null;
 }
+
+// Only a printed number can become the total. Compare minor units so binary
+// fractions cannot move an amount across the rounding threshold.
+export function corroboratedInvoiceTotal(printed, words, sums, {roundToRupee=false}={}) {
+  const matching = [...new Set(printed)].filter(value => {
+    const minor = Math.round(value*100);
+    return words.includes(minor) || sums.some(sum => minor===sum || Math.abs(minor-sum)===1
+      || roundToRupee && minor===Math.round(sum/100)*100);
+  });
+  return matching.length===1 ? matching[0] : null;
+}

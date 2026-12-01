@@ -205,10 +205,13 @@ test('OCR queue wait and preprocessing share the deadline and clean up on cancel
     workerFactory: async () => ({recognize: async () => new Promise(resolve => { releaseRecognition = resolve; markRecognitionStarted(); }), terminate: async () => {}}),
     timeoutMs: 5_000});
   await recognitionStarted;
-  let secondStarted = false;
-  await assert.rejects(extractInvoiceFromImage({bytes: tinyPng, mimeType: 'image/png', preprocessor: async bytes => bytes,
-    workerFactory: async () => { secondStarted = true; return {}; }, timeoutMs: 5}), /execution limit|deadline/);
-  assert.equal(secondStarted, false);
+  let queuedStarts = 0;
+  const queuedRead = () => extractInvoiceFromImage({bytes: tinyPng, mimeType: 'image/png', preprocessor: async bytes => bytes,
+    workerFactory: async () => { queuedStarts++; return {}; }, timeoutMs: 5});
+  await assert.rejects(queuedRead(), {code:'TIMEOUT'});
+  // Expiring the first waiter must not let a later request bypass the active one.
+  await assert.rejects(queuedRead(), {code:'TIMEOUT'});
+  assert.equal(queuedStarts, 0);
   releaseRecognition?.({data:{text:'Total 1.00',confidence:80}});
   await first;
 

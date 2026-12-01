@@ -2,7 +2,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {access} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {rupeeAmountInWords} from './offline-invoice-words.mjs';
+import {rupeeAmountInWords,corroboratedInvoiceTotal} from './offline-invoice-words.mjs';
+import {invoiceRows, layoutText, invoiceLayoutRegions, invoicePartyDetails, invoiceTable, invoiceTaxSummary, stripTradingPrefix} from './offline-invoice-layout.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PIXELS = 12_000_000;
@@ -10,14 +11,16 @@ const MAX_TEXT_CHARS = 100_000;
 const FIELD_CONFIDENCE_CAP = 0.69;
 const MODEL_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../vendor/tessdata');
 const require = createRequire(import.meta.url);
-const DEFAULT_OCR_TIMEOUT_MS = 8_000;
+const DEFAULT_OCR_TIMEOUT_MS = 16_000;
+const OCR_WORKER_IDLE_MS = 30_000;
 const UNCERTAIN_FIELDS = [
   'invoiceNumber', 'customerName', 'invoiceDate', 'dueDate', 'subtotal', 'tax', 'total',
   'outstandingAmount', 'currency', 'clientPhone', 'clientPhoneRaw', 'clientEmail', 'notes', 'direction', 'lineItems',
 ];
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD', 'CHF']);
 
-let workerPromise;
+let idleWorker;
+let idleWorkerTimer;
 let ocrQueue = Promise.resolve();
 
 async function assertOcrAssets() {
@@ -28,22 +31,26 @@ async function assertOcrAssets() {
   ]);
 }
 
-function boundedOcr(operation, timeoutMs, onTimeout, signal) {
-  if (signal?.aborted || timeoutMs <= 0) return Promise.reject(new Error('OCR execution deadline expired'));
+function ocrTimeout(message) {
+  return Object.assign(new Error(message), {code:'TIMEOUT'});
+}
+
+function boundedOcr(start, timeoutMs, onTimeout, signal) {
+  if (signal?.aborted || timeoutMs <= 0) return Promise.reject(ocrTimeout('OCR execution deadline expired'));
   let timer;
   let abort;
   return Promise.race([
-    Promise.resolve(operation),
     new Promise((_, reject) => {
       timer = setTimeout(() => {
-        try { onTimeout?.(); } catch { /* best-effort worker disposal */ }
-        reject(new Error(`OCR exceeded its ${timeoutMs}ms execution limit`));
+        onTimeout?.();
+        reject(ocrTimeout(`OCR exceeded its ${timeoutMs}ms execution limit`));
       }, timeoutMs);
     }),
     new Promise((_, reject) => {
-      abort = () => { try { onTimeout?.(); } catch {} reject(new Error('OCR execution aborted')); };
+      abort = () => { onTimeout?.(); reject(ocrTimeout('OCR execution aborted')); };
       signal?.addEventListener('abort', abort, {once: true});
     }),
+    Promise.resolve().then(start),
   ]).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); });
 }
 
@@ -180,7 +187,7 @@ export function parseOfflineInvoiceText(text, options) {
   return parseInvoiceText(text, options);
 }
 
-function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,allowRupeeSymbol=true} = {}, invoiceDateRead) {
+function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,allowRupeeSymbol=true, photoLayout=null} = {}, invoiceDateRead) {
   if (typeof text !== 'string') fail('OCR text must be a string');
   const cleanText = text.replace(/\r\n?/g, '\n').slice(0, MAX_TEXT_CHARS);
   // Collapse horizontal whitespace once, before matching. Keep raw OCR untouched.
@@ -204,7 +211,14 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
   }).filter(line => line.text);
   const confidence = safeConfidence(ocrConfidence);
   const itemTotalLines = new Set();
-  const lineItems = parseLineItems(lines,confidence,itemTotalLines);
+  const textItems = parseLineItems(lines,confidence,itemTotalLines);
+  const detailedItems = photoLayout?.table?.lineItems.map(item=>{
+    const textItem=textItems.find(candidate=>candidate.description===item.description);
+    return textItem ? {...item, quantity:item.quantity??textItem.quantity,
+      unitPrice:item.unitPrice??textItem.unitPrice, amount:item.amount??textItem.amount} : item;
+  });
+  const lineItems = detailedItems?.length
+    ? detailedItems.map(({hsn,unit,...item})=>({...item,confidence:field(1,confidence).confidence})) : textItems;
   const warnings = [
     'Offline OCR is a draft. Review every extracted value against the image before saving.',
     'Direction is uncertain; confirm whether your business issued this invoice.',
@@ -323,7 +337,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
         currencyEvidence.add('INR');
         wordsLines.push(...indices);
       }
-      wordsEvidence[/tax/i.test(words[1]) ? 'tax' : 'total'].push({minor,indices:minor===null ? [sourceIndex] : indices});
+      wordsEvidence[/tax/i.test(words[1]) ? 'tax' : 'total'].push({minor,value,indices:minor===null ? [sourceIndex] : indices});
       continue;
     }
     const labels = fieldLabels(line, starts);
@@ -339,7 +353,15 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       let payload = monetarySegment(line.slice(match.index + match[0].length, end))
         .trim().replace(/^[:|] */, '').replace(/(?: *[|;/] *)+$/, '').trim();
       const totalLabel = totalLabels.includes(label);
-      if (totalLabel) payload = payload.replace(quantity,'');
+      if (totalLabel && photoLayout && /₹/.test(payload) && allowRupeeSymbol) currencyEvidence.add('INR');
+      if (totalLabel) {
+        payload = payload.replace(quantity,'');
+        if (photoLayout && /^(?:₹|[^\p{L}\p{N}\s.,+-]) +\d/u.test(payload)) {
+          // The INR sign is often segmented as punctuation. The amount must
+          // still have its own complete digit token and independent support.
+          payload = payload.replace(/^[^\p{L}\p{N}\s.,+-] +/u,'');
+        }
+      }
       const indices = [sourceIndex];
       if (!payload && end === line.length && summaryLabels.includes(label)) {
         const next = fieldLines[lineIndex+1];
@@ -358,7 +380,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
         }
       }
       const value = printedAmount(payload.match(moneyPattern)?.[1]);
-      spans.push({label,value,indices,text:indices.length===1 ? line.slice(match.index,end).trim() : indices.map(i=>rawLines[i]).join('\n')});
+      spans.push({label,value,rate:photoLayout && Number(line.slice(match.index,end).match(/(\d+(?:[.,]\d+)?) *%/)?.[1]?.replace(',','.')) || null,indices,text:indices.length===1 ? line.slice(match.index,end).trim() : indices.map(i=>rawLines[i]).join('\n')});
       if (summaryLabels.includes(label) || dueLabels.includes(label) || label==='balance due' || label.startsWith('currency')) {
         for (const code of offlineCurrencyCodes(payload,{allowRupeeSymbol})) currencyEvidence.add(code);
       }
@@ -396,9 +418,20 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     return null;
   };
   tax = checkWords('tax',tax);
-  total = checkWords('total',total);
+  if (!photoLayout) total = checkWords('total',total);
   const taxMinor = tax !== null ? Math.round(tax*100) : !hasAggregateTax && !crossCheckFailures.tax ? componentMinor : null;
-  if (!verifiedPrintedAdjustments && total !== null) {
+  if (photoLayout) {
+    const printed = new Set(spans.filter(span=>printedTotalLabels.includes(span.label) && span.value!==null && span.value>0).map(span=>span.value));
+    if (photoLayout.totalRow?.value != null) printed.add(photoLayout.totalRow.value);
+    const completeItems = photoLayout.table?.complete !== false && lineItems.length && lineItems.every(item=>item.amount!==null);
+    const itemSum = completeItems ? lineItems.reduce((sum,item)=>sum+Math.round(item.amount*100),0) : null;
+    const taxable = subtotal === null ? null : Math.round(subtotal*100);
+    const sums = [taxable !== null && taxMinor !== null ? taxable+taxMinor : null,
+      taxMinor > 0 ? null : itemSum, itemSum !== null && taxMinor !== null ? itemSum+taxMinor : null].filter(value=>value!==null);
+    const words = wordsEvidence.total.map(row=>row.minor).filter(value=>value!==null);
+    total = corroboratedInvoiceTotal(printed,words,sums,{roundToRupee:hasGstTaxableSummary && taxMinor!==null});
+    if (total===null && printed.size) reject('total','The printed total has no unique corroborating amount.');
+  } else if (!verifiedPrintedAdjustments && total !== null) {
     if (hasGstTaxableSummary && (subtotal === null || taxMinor === null)) {
       total = null;
       reject('total','Printed total could not be checked against taxable value plus tax.');
@@ -439,6 +472,9 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     outstandingAmount:hasBalance ? ['balance due',...dueLabels] : dueLabels,
   })) {
     const occurrences = spans.filter(span => labels.includes(span.label));
+    if (fieldName==='total' && photoLayout?.totalRow?.value != null) occurrences.push({
+      label:'total',value:photoLayout.totalRow.value,indices:[],text:photoLayout.totalRow.text,
+    });
     const words = wordsEvidence[fieldName] || [];
     if (!occurrences.length && !words.length) continue;
     const rejected = occurrences.filter(span => span.value === null || span.value < 0).map(span => span.text).concat(crossCheckFailures[fieldName] || []);
@@ -457,7 +493,10 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       }
     }
     const indices = [...new Set(occurrences.flatMap(span=>span.indices).concat(words.flatMap(row=>row.indices)))].sort((a,b)=>a-b);
-    monetaryEvidence[fieldName] = {candidates,rejected,text:indices.map(index=>rawLines[index]).join('\n')};
+    const evidenceText = indices.map(index=>rawLines[index]).concat(fieldName==='total' && photoLayout?.totalRow?.value != null ? [photoLayout.totalRow.text] : []).join('\n');
+    monetaryEvidence[fieldName] = fieldName==='total' && photoLayout && total!==null
+      ? {candidates:[total],rejected:[],text:evidenceText,corroborated:true}
+      : {candidates,rejected,text:evidenceText};
   }
   const unresolvedFields = Object.keys(monetaryEvidence).filter(field => monetaryEvidence[field].rejected.length);
   const conflictingFields = Object.keys(monetaryEvidence).filter(field => monetaryEvidence[field].candidates.length > 1);
@@ -499,7 +538,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
         continue;
       }
       const boundary = next?.index;
-      const value = printed?.slice(0, boundary).split(/[|;/]/)[0].trim();
+      const value = printed ? stripTradingPrefix(printed.slice(0,boundary)).split(/[|;/]/)[0].trim() : null;
       if (value && value.length <= 160 && /\p{L}/u.test(value) && !/[:@]/.test(value)
         && !/^(?:supplier|seller|vendor|ship to|gstin|tax invoice)(?:$|\s*:)/i.test(value)
         && !(bareTo && (/^\d/.test(value) || /\b(?:road|street|warehouse|gate)\b/i.test(value)))) values.add(value);
@@ -507,9 +546,10 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     return [...values];
   };
   // Explicit billing labels anywhere take precedence over an anchored bare To.
-  const labelledCustomers = readCustomer(/^(?:(?:bill(?:ed)?|sold|invoice) to|buyer|recipient|customer|client)(?: details)?(?: *: *|$)(.*)/i)
+  const labelledCustomers = readCustomer(/^(?:(?:bill(?:ed)?|sold|invoice) to|buyer|recipient|customer|client)(?: details?)?(?: *: *|$)(.*)/i)
   const customerNames = labelledCustomers.length ? labelledCustomers : readCustomer(/^to ?: ?(.*)/i, true);
-  const customerName = customerNames.length === 1 ? customerNames[0] : null;
+  const parties = photoLayout?.parties;
+  const customerName = parties?.hasBillingBox ? parties.customer.name : customerNames.length === 1 ? customerNames[0] : null;
   // Header vocabulary is the explicit exception for unseparated business text.
   // Preserve the established acronym headers, but do not infer business identity
   // from arbitrary uppercase words: BANK Date and ACME Date share that syntax.
@@ -612,8 +652,8 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     outstandingAmount: field(outstandingAmount, confidence),
     currency: field(currency, confidence),
     clientPhone: field(null, confidence),
-    clientPhoneRaw: field(null, confidence),
-    clientEmail: field(null, confidence),
+    clientPhoneRaw: field(parties?.customer.phone, confidence),
+    clientEmail: field(parties?.customer.email, confidence),
     notes: field(null, confidence),
     direction: {value: 'uncertain', confidence: 0},
     lineItems: {
@@ -626,48 +666,98 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     monetaryEvidence, unresolvedFields, conflictingFields, conflictingValues,
     currencyCodes:[...currencyEvidence],
     currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line,{allowRupeeSymbol}).length || wordsLines.includes(index)).join('\n'),
-    customerNameCandidates:customerNames,
+    customerNameCandidates:parties?.hasBillingBox ? [customerName].filter(Boolean) : customerNames,
+    ...(photoLayout ? {invoiceDetails: {
+      supplier:parties.supplier, customer:{...parties.customer,name:customerName},
+      challanNumber:invoiceReference(lines,/^challan\s*(?:no\.?|number|#)?/i),
+      eWayBillNumber:invoiceReference(lines,/^e[- ]?way\s+bill\s*(?:no\.?|number|#)?/i),
+      placeOfSupply:invoiceReference(lines,/^place of supply\b/i, /^[\p{L}\d ()-]+$/u),
+      lineItems:detailedItems?.length ? detailedItems : textItems.map(({confidence,...item})=>({...item,hsn:null,unit:null})),
+      taxes:[...new Set(spans.map(span=>span.label).filter(label=>gstComponents.includes(label) || aggregateTaxLabels.includes(label)))]
+        .map(label => {
+          const entries=spans.filter(span=>span.label===label);
+          const rates=[...new Set(entries.map(span=>span.rate).filter(rate=>rate!==null))];
+          return {type:label.toUpperCase(),rate:rates.length===1?rates[0]:null,
+            amount:amountFromLine(entries,[label],[],label)};
+        }),
+      taxSummary:photoLayout.taxSummary,
+      totalInWords:uniqueWords(wordsEvidence.total),
+      totalTaxInWords:uniqueWords(wordsEvidence.tax),
+      bank:{
+        name:invoiceReference(lines,/^bank(?: name)?\s*:/i,/^[\p{L}\d .&'/-]+$/u),
+        branch:invoiceReference(lines,/^(?:bank )?branch\s*:/i,/^[\p{L}\d .&'/-]+$/u),
+        accountName:invoiceReference(lines,/^(?:bank )?(?:account|a\/c) (?:holder(?: name)?|name)\s*:/i,/^[\p{L}\d .&'/-]+$/u),
+        accountNumber:invoiceReference(lines,/^(?:bank )?(?:account|a\/c)\s*(?:no\.?|number)\b/i,/^\d{6,20}$/),
+        ifsc:invoiceReference(lines,/^IFSC(?: code)?\b/i,/^[A-Z]{4}0[A-Z0-9]{6}$/i),
+        upiId:invoiceReference(lines,/^UPI(?: ID)?\b/i,/^[\w.+-]+@[a-z0-9.-]+$/i),
+      },
+      incompleteLineItems:photoLayout.table ? !photoLayout.table.complete : null,
+    }} : {}),
     ocr: {text: cleanText, confidence},
     model: 'tesseract.js-eng-offline',
     usedFallback: true,
   };
 }
 
+function invoiceReference(lines, label, pattern=/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,79}$/) {
+  const values = new Set(lines.filter(line=>label.test(line)).map(line=>line.replace(label,'').replace(/^\s*[:=#-]?\s*/,''))
+    .filter(value=>pattern.test(value)));
+  return values.size===1 ? [...values][0] : null;
+}
+
+function uniqueWords(rows) {
+  const values=new Map(rows.filter(row=>row.minor!==null).map(row=>[row.minor,row.value]));
+  return values.size===1 ? {text:[...values.values()][0],amount:[...values.keys()][0]/100} : null;
+}
+
+function terminateWorker(worker) {
+  try { Promise.resolve(worker.terminate?.()).catch(() => {}); }
+  catch { /* Worker disposal is best effort. */ }
+}
+
+function cacheWorker(worker) {
+  idleWorker = worker;
+  worker.worker.unref();
+  idleWorkerTimer = setTimeout(() => {
+    idleWorker = null;
+    terminateWorker(worker);
+  }, OCR_WORKER_IDLE_MS);
+  idleWorkerTimer.unref();
+}
+
 async function getWorker(workerFactory, timeoutMs, signal) {
-  if (workerFactory) {
-    const startingWorker = Promise.resolve().then(workerFactory);
-    return boundedOcr(startingWorker, timeoutMs, () => {
-      startingWorker.then(worker => worker?.terminate?.()).catch(() => {});
-    }, signal);
+  if (!workerFactory && idleWorker) {
+    clearTimeout(idleWorkerTimer);
+    const worker = idleWorker;
+    idleWorker = null;
+    worker.worker.ref();
+    return worker;
   }
-  if (!workerPromise) {
-    workerPromise = assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
+  let startingWorker;
+  return boundedOcr(() => {
+    startingWorker = workerFactory ? Promise.resolve().then(workerFactory)
+      : assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
         langPath: MODEL_PATH,
         gzip: false,
         cacheMethod: 'none',
+        errorHandler: () => {}, // recognize() reports failures to the awaiting job.
       }));
-    const startingWorker = workerPromise;
-    workerPromise = boundedOcr(startingWorker, timeoutMs, () => {
-      workerPromise = null;
-      // A worker that finishes starting after the deadline must not remain alive.
-      startingWorker.then(worker => worker?.terminate?.()).catch(() => {});
-    }, signal).catch(error => {
-      if (workerPromise) workerPromise = null;
-      throw error;
-    });
-  }
-  return workerPromise;
+    return startingWorker;
+  }, timeoutMs, () => {
+    // A worker that finishes starting after the deadline must not remain alive.
+    startingWorker?.then(terminateWorker).catch(() => {});
+  }, signal);
 }
 
 async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeoutMs}) {
   const remaining = timeLeft(deadlineAt, timeoutMs);
-  if (signal?.aborted || remaining <= 0) throw new Error('Image preprocessing deadline expired');
-  if (preprocessor) return boundedOcr(Promise.resolve().then(() => preprocessor(bytes, {signal, deadlineAt})), remaining, null, signal);
+  if (signal?.aborted || remaining <= 0) throw ocrTimeout('Image preprocessing deadline expired');
+  if (preprocessor) return {bitmap:await boundedOcr(() => preprocessor(bytes, {signal, deadlineAt}), remaining, null, signal)};
   const sharpModule = await import('sharp');
   const sharp = sharpModule.default;
   const image = sharp(bytes, {failOn: 'error', limitInputPixels: MAX_PIXELS});
   const destroy = () => image.destroy();
-  const metadata = await boundedOcr(image.metadata(), timeLeft(deadlineAt, timeoutMs), destroy, signal);
+  const metadata = await boundedOcr(() => image.metadata(), timeLeft(deadlineAt, timeoutMs), destroy, signal);
   if (!Number.isSafeInteger(metadata.width) || !Number.isSafeInteger(metadata.height) || metadata.width < 1 || metadata.height < 1 || metadata.width * metadata.height > MAX_PIXELS) {
     fail('image dimensions exceed the 12 megapixel OCR limit');
   }
@@ -675,45 +765,238 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
   const scale = Math.min(3, Math.sqrt(MAX_PIXELS/(width*height)),
     Math.max(1,2200/Math.max(width,height),1500/Math.min(width,height)));
   try {
-    return await boundedOcr(image.autoOrient().resize(Math.floor(width*scale), Math.floor(height*scale), {kernel:'lanczos3'})
-      .flatten({background:'#fff'}).grayscale().normalize().sharpen().png().toBuffer(), timeLeft(deadlineAt, timeoutMs), destroy, signal);
+    const {data,info} = await boundedOcr(() => image.autoOrient().resize(Math.floor(width*scale),Math.floor(height*scale),{kernel:'lanczos3'})
+      .flatten({background:'#fff'}).grayscale().normalize().sharpen().toColourspace('b-w').raw().toBuffer({resolveWithObject:true}),
+    timeLeft(deadlineAt,timeoutMs),destroy,signal);
+    const pixels=stripRulingLines(data,info.width,info.height);
+    const bitmap = await boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
+      timeLeft(deadlineAt,timeoutMs),null,signal);
+    return {bitmap,dimensions:info};
   } finally { image.destroy(); }
+}
+
+// Long straight rules can cause page segmentation to skip an entire header.
+// Remove only sustained dark runs, leaving short character strokes intact.
+function stripRulingLines(data,width,height) {
+  // A full-width rule distinguishes a ruled table from large typography.
+  // Do not touch vertical strokes on unruled letters or invoice numbers.
+  let ruled=false;
+  const horizontalRule=Math.floor(width*.35);
+  for (let y=0; y<height && !ruled; y++) {
+    let run=0;
+    for (let x=0; x<width; x++) {
+      run=data[y*width+x]<150 ? run+1 : 0;
+      if (run>=horizontalRule) { ruled=true; break; }
+    }
+  }
+  if (!ruled) return data;
+  const clean=Buffer.from(data);
+  for (const vertical of [false,true]) {
+    const length=vertical?height:width;
+    const lines=vertical?width:height;
+    const cutoff=Math.max(64,Math.floor(length*(vertical ? .034 : .059)));
+    for (let line=0;line<lines;line++) {
+      let start=0;
+      const step=vertical?width:1, offset=vertical?line:line*width;
+      for (let index=0;index<=length;index++) {
+        if (index<length && data[offset+index*step]<150) continue;
+        if (index-start>=cutoff) for (let position=start;position<index;position++) clean[offset+position*step]=255;
+        start=index+1;
+      }
+    }
+  }
+  return clean;
+}
+
+function readLayoutTotal(text) {
+  if (!text) return null;
+  const match=text.match(/^(?:grand total|invoice total|net (?:total|payable)|total) *[:|]? */i);
+  if (!match) return null;
+  const tail=text.slice(match[0].length).replace(quantity,'')
+    .replace(/^\?{3} *(?:nos?|pcs?|units?)\.? +/i,'')
+    .replace(/^[^\p{L}\p{N}\s.,+-] +/u,'');
+  const value=printedAmount(tail.match(moneyPattern)?.[1]);
+  return value!==null ? {text,value} : null;
+}
+
+function readPhotoPass(data, dimensions) {
+  const rows = invoiceRows(data.tsv);
+  if (!rows.length) return null;
+  const text = layoutText(rows);
+  const readMoney = text=>printedAmount(text.match(moneyPattern)?.[1]);
+  const table = invoiceTable(rows,readMoney);
+  const taxSummary = invoiceTaxSummary(rows,readMoney);
+  const regions=invoiceLayoutRegions(rows,dimensions);
+  return {text,table,taxSummary,parties:invoicePartyDetails(text),regions,
+    totalRow:readLayoutTotal(regions.totalText?.replace(/ +/g,' ')),confidence:data.confidence};
+}
+
+function agreeingValue(primary, alternate) {
+  if (primary == null || alternate == null) return primary ?? alternate ?? null;
+  return JSON.stringify(primary)===JSON.stringify(alternate) ? primary : null;
+}
+
+function mergePhotoPasses(primary, alternate) {
+  if (!alternate) return primary;
+  const result = {...primary};
+  for (const key of UNCERTAIN_FIELDS.filter(key=>!['direction','lineItems'].includes(key))) {
+    const first=primary[key], second=alternate[key];
+    const value=agreeingValue(first.value,second.value);
+    result[key]=value===null ? field(null,null) : first.value===value ? first : second;
+    const evidence = [primary.monetaryEvidence[key],alternate.monetaryEvidence[key]];
+    if (evidence.some(Boolean)) {
+      const text=[...new Set(evidence.flatMap(read=>read?.text?[read.text]:[]))].join('\n');
+      const candidates=[...new Set(evidence.flatMap(read=>read?.candidates||[]))];
+      const corroborated=key==='total' && value!==null;
+      const rejected=value===null ? [...new Set(evidence.flatMap(read=>read?.rejected||[]))] : [];
+      result.monetaryEvidence[key]={text,candidates:corroborated?[value]:candidates,rejected,...(corroborated?{corroborated}: {})};
+      if (value===null && candidates.length>1) {
+        result.conflictingFields=[...new Set([...result.conflictingFields,key])];
+        result.conflictingValues[key]=candidates;
+      }
+    }
+  }
+
+  const first=primary.invoiceDetails;
+  const second=alternate.invoiceDetails;
+  const mergeRecord = (a,b) => Object.fromEntries(Object.keys(a).map(key=>[key,agreeingValue(a[key],b[key])]));
+  const firstItems=first.lineItems, secondItems=second.lineItems;
+  const [baseItems,otherItems] = firstItems.length>=secondItems.length ? [firstItems,secondItems] : [secondItems,firstItems];
+  const itemKey = item => item.description.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const items = baseItems.map(item => {
+    const matches=otherItems.filter(candidate=>itemKey(candidate)===itemKey(item));
+    if (matches.length!==1) return item;
+    const other=matches[0];
+    const merged={...mergeRecord(item,other),description:item.description};
+    if (merged.unitPrice===null && merged.quantity>0 && merged.amount!==null) {
+      const prices=[item.unitPrice,other.unitPrice].filter(price=>price!==null
+        && Math.round(price*merged.quantity*100)===Math.round(merged.amount*100));
+      if (prices.length===1) merged.unitPrice=prices[0];
+    }
+    return merged;
+  });
+  const taxes=[...new Set([...first.taxes,...second.taxes].map(tax=>tax.type))].map(type=>{
+    const a=first.taxes.find(tax=>tax.type===type), b=second.taxes.find(tax=>tax.type===type);
+    return a && b ? mergeRecord(a,b) : a ?? b;
+  });
+  result.invoiceDetails={
+    ...mergeRecord(first,second),
+    supplier:mergeRecord(first.supplier,second.supplier),
+    customer:{...mergeRecord(first.customer,second.customer),name:result.customerName.value},
+    bank:mergeRecord(first.bank,second.bank),
+    taxes,lineItems:items,
+    taxSummary:first.taxSummary.length >= second.taxSummary.length ? first.taxSummary : second.taxSummary,
+    incompleteLineItems:first.incompleteLineItems===true && second.incompleteLineItems===true
+      || Boolean(firstItems.length && secondItems.length && (items.some(item=>item.amount===null))),
+  };
+  result.lineItems={value:items.map(({hsn,unit,...item})=>({...item,confidence:primary.lineItems.confidence||alternate.lineItems.confidence})),
+    confidence:primary.lineItems.confidence||alternate.lineItems.confidence};
+  result.customerNameCandidates=[...new Set([...primary.customerNameCandidates,...alternate.customerNameCandidates])];
+  result.currencyCodes=[...new Set([...primary.currencyCodes,...alternate.currencyCodes])];
+  result.currencyEvidenceText=[...new Set([primary.currencyEvidenceText,alternate.currencyEvidenceText].filter(Boolean))].join('\n');
+  return result;
+}
+
+function isCorroboratedPhoto(pass, parsed) {
+  const {invoiceNumber,customerName,invoiceDate,currency,subtotal,tax,total,invoiceDetails} = parsed;
+  if (pass.confidence < 88 || !pass.parties.hasBillingBox || !pass.table?.complete
+    || [invoiceNumber,customerName,invoiceDate,currency,subtotal,tax,total].some(field=>field.value===null)
+    || parsed.unresolvedFields.length || parsed.conflictingFields.length
+    || invoiceDetails.totalInWords?.amount!==total.value || invoiceDetails.totalTaxInWords?.amount!==tax.value) return false;
+
+  const minor = value => Math.round(value*100);
+  const items = invoiceDetails.lineItems;
+  const taxablePlusTax = minor(subtotal.value)+minor(tax.value);
+  return items.length > 0 && items.every(({quantity,unitPrice,amount}) =>
+    quantity > 0 && unitPrice!==null && amount!==null && minor(quantity*unitPrice)===minor(amount))
+    && items.reduce((sum,item)=>sum+minor(item.amount),0)===minor(subtotal.value)
+    && (taxablePlusTax===minor(total.value) || Math.round(taxablePlusTax/100)===total.value);
+}
+
+async function readPhoto(first, dimensions, recognize) {
+  const parsePass = (pass, totalRow = pass.totalRow) =>
+    parseInvoiceText(pass.text,{ocrConfidence:pass.confidence,photoLayout:{...pass,totalRow}});
+  const primary = readPhotoPass(first,dimensions);
+  if (primary) {
+    const parsed = parsePass(primary);
+    // Require printed words AND independently reconciled item and tax
+    // arithmetic before skipping the second segmentation.
+    if (isCorroboratedPhoto(primary,parsed)) return parsed;
+  }
+  const alternateData = await recognize({tessedit_pageseg_mode:'4',rotateAuto:true});
+  const alternate = readPhotoPass(alternateData,dimensions);
+  if (!primary && !alternate) return null;
+  const passes=[primary,alternate].filter(Boolean);
+  const regionSource=primary ?? alternate;
+  const rotateRadians = primary ? 0 : alternateData.rotateRadians;
+  const box = regionSource.regions.customer;
+  if (box && passes.some(pass=>!pass.parties.hasBillingBox || !pass.parties.customer.name)) {
+    const reread = await recognize({rectangle:box,tessedit_pageseg_mode:'6',rotateRadians});
+    const rows=invoiceRows(reread?.tsv);
+    const customer=invoicePartyDetails(layoutText(rows));
+    if (customer.hasBillingBox && customer.customer.name) {
+      for (const pass of passes) {
+        if (!pass.parties.hasBillingBox || !pass.parties.customer.name) {
+          pass.parties.customer={...customer.customer,...Object.fromEntries(Object.entries(pass.parties.customer).filter(([,value])=>value!=null))};
+          pass.parties.hasBillingBox=true;
+        }
+      }
+    }
+  }
+  const parsed=passes.map(pass=>parsePass(pass));
+  const total = regionSource.regions.total;
+  if (total && parsed.every(pass=>pass.total.value===null)) {
+    const reread=await recognize({rectangle:total,tessedit_pageseg_mode:'7',rotateRadians});
+    const totalRow=readLayoutTotal(layoutText(invoiceRows(reread?.tsv)).trim().replace(/\s+/g,' '));
+    if (totalRow) return mergePhotoPasses(...passes.map(pass=>parsePass(pass,totalRow)));
+  }
+  return mergePhotoPasses(...parsed);
 }
 
 /** Run fully local English OCR and return conservative, always-reviewable invoice fields. */
 export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, preprocessor,
   timeoutMs = DEFAULT_OCR_TIMEOUT_MS, signal, deadlineAt} = {}) {
   const {data, detected} = checkedImage(bytes, mimeType);
-  const effectiveDeadline = Number.isFinite(deadlineAt) ? deadlineAt : Date.now() + timeoutMs;
-  const processed = await preprocessImage(data, preprocessor, {signal, deadlineAt: effectiveDeadline, timeoutMs});
+  const effectiveDeadline = Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, Date.now()+timeoutMs);
+  const remaining = () => timeLeft(effectiveDeadline,timeoutMs);
   const run = async () => {
+    const {bitmap,dimensions} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs});
     let worker;
+    const disposeWorker = () => {
+      if (worker) terminateWorker(worker);
+      worker = null;
+    };
     try {
-      const remaining = timeLeft(effectiveDeadline, timeoutMs);
-      worker = await getWorker(workerFactory, remaining, signal);
-      if (signal?.aborted || timeLeft(effectiveDeadline, timeoutMs) <= 0) throw new Error('OCR execution deadline expired');
-      const disposeWorker = () => {
-        workerPromise = null;
-        Promise.resolve(worker.terminate?.()).catch(() => {});
+      worker = await getWorker(workerFactory,remaining(),signal);
+      const recognize = async (options,limit=Infinity) => {
+        const result = await boundedOcr(() => worker.recognize(bitmap,options,{text:true,tsv:true}),
+          Math.min(limit,remaining()),disposeWorker,signal);
+        return result?.data ?? {};
       };
-      const first = await boundedOcr(worker.recognize(processed),
-        timeLeft(effectiveDeadline, timeoutMs), disposeWorker, signal);
+      const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:'6'});
+      if (!workerFactory) {
+        const size = dimensions ?? await (await import('sharp')).default(bitmap).metadata();
+        const photo = await readPhoto(first,size,recognize);
+        if (signal?.aborted || remaining()<=0) throw ocrTimeout('OCR execution deadline expired');
+        cacheWorker(worker);
+        worker = null;
+        return photo ?? parseInvoiceText('',{ocrConfidence:first.confidence});
+      }
       const dateRead = {};
-      const parsed = parseInvoiceText(first?.data?.text || '', {ocrConfidence:first?.data?.confidence}, dateRead);
-      const retryMs = Math.min(2_500, timeLeft(effectiveDeadline, timeoutMs) - 250);
+      const parsed = parseInvoiceText(first.text || '', {ocrConfidence:first.confidence}, dateRead);
+      const retryMs = Math.min(2_500, remaining() - 250);
       if (dateRead.candidates.length && retryMs > 0) {
         // Alternate page segmentation can clarify the labelled date. Only
         // accept a date that also fits every ambiguous reading in the first pass.
         let reread;
         try {
-          reread = await boundedOcr(worker.recognize(processed, {tessedit_pageseg_mode:'3'}),
-            retryMs, disposeWorker, signal);
+          reread = await recognize({tessedit_pageseg_mode:'3'},retryMs);
         } catch (error) {
           if (signal?.aborted) throw error;
         }
-        if (reread?.data?.text) {
+        if (reread?.text) {
           const alternateRead = {};
-          const alternate = parseInvoiceText(reread.data.text, {ocrConfidence:reread.data.confidence}, alternateRead);
+          const alternate = parseInvoiceText(reread.text, {ocrConfidence:reread.confidence}, alternateRead);
           if (alternateRead.evidence && dateRead.candidates.every(options => options.includes(alternate.invoiceDate.value))) {
             parsed.invoiceDate = alternate.invoiceDate;
             parsed.ocr.invoiceDateEvidence = alternateRead.evidence;
@@ -723,15 +1006,15 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
       }
       return parsed;
     } finally {
-      if (worker) {
-        workerPromise = null;
-        await boundedOcr(Promise.resolve(worker.terminate?.()), Math.min(timeLeft(effectiveDeadline, timeoutMs), 1_000)).catch(() => {});
-      }
+      disposeWorker();
     }
   };
-  const queueWait = boundedOcr(ocrQueue, timeLeft(effectiveDeadline, timeoutMs), null, signal);
+  const previous = ocrQueue;
+  const queueWait = boundedOcr(() => previous,remaining(),null,signal);
   const task = queueWait.then(run);
-  ocrQueue = task.then(() => undefined, () => undefined);
+  const completed = task.then(() => undefined, () => undefined);
+  // A queued request can time out before the active job releases the worker.
+  ocrQueue = previous.then(() => completed);
   const parsed = await task;
   parsed.ocr.mimeType = detected;
   return parsed;
