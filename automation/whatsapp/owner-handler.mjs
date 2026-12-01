@@ -615,7 +615,8 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
     // Regular attachment routing also uses local OCR. Promote only the draft
     // retained for this exact message, leaving read-only duplicate lookups and
     // earlier reviews alone.
-    if (media && typeof pending.loadInvoiceReview==='function') {
+    if (media && (response?.attachmentReviewReply || response?.attachmentAnalysisReply || response?.attachmentReviewFallback)
+      && typeof pending.loadInvoiceReview==='function') {
       const row = await pending.loadInvoiceReview(scope);
       if (!await authorizeTurn(scope)) return '';
       if (['incomplete','proposal'].includes(row?.action?.stage)) {
