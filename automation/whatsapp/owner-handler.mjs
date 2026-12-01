@@ -5,6 +5,7 @@ import {createPrivateChatMemory} from '../../ai/private-chat-memory.mjs';
 import {ownerInvoiceReadAnalysis} from './owner-invoice-read-analysis.mjs';
 import {createPrivateChatProvider, localReviewTurn, privateChatSpans, privateChatModelSettings, privateChatTopic, CHAT_UNAVAILABLE_REPLY} from '../../ai/private-chat.mjs';
 import {offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_REVIEW_HEADER} from '../../ai/offline-invoice-review.mjs';
+import {OFFLINE_EDIT_PROMPTS,offlineReviewTextFallback} from './public-reply-copy.mjs';
 import {ownerWriteConfirmation} from './owner-write-confirmation.mjs';
 import {receivableBalanceLabel} from '../../invoice/receivables.mjs';
 import {answerDebtorPhone, createWhatsAppBoundMessageHandler, parseInvoiceCorrection} from './assistant-handler.mjs';
@@ -325,12 +326,19 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
     }
     if (offlineTurn) {
       const reviewAction = pendingAtStart?.action;
-      const inputIssue=reviewAction?.extractionRoute==='offline' && offlineCorrectionInputIssue(message,{parseCorrection:parseInvoiceCorrection,clock});
+      const inputIssue=!scope.interactionId && reviewAction?.extractionRoute==='offline' && offlineCorrectionInputIssue(message,{parseCorrection:parseInvoiceCorrection,clock});
       if(inputIssue)return {offlineReview:true,answer:inputIssue};
       let result;
       if (scope.interactionId) {
         const choice = verifyOwnerActionButton({id:scope.interactionId,scope:{workspaceId,phone},action:pendingAtStart,env,clock});
         if (!choice.valid) return {offlineReview:true,answer:'That choice has expired or changed. Review the current invoice.'};
+        if (Object.hasOwn(OFFLINE_EDIT_PROMPTS,choice.decision)) {
+          const current = await pending.loadInvoiceReview(scope);
+          if (!await authorizeTurn(scope)) return '';
+          if (!verifyOwnerActionButton({id:scope.interactionId,scope:{workspaceId,phone},action:current,env,clock}).valid)
+            return {offlineReview:true,answer:'That choice has expired or changed. Review the current invoice.'};
+          return {offlineReview:true,answer:OFFLINE_EDIT_PROMPTS[choice.decision]};
+        }
         result = await tools.decideButton({interactionId:scope.interactionId,decision:choice.decision,pending:pendingAtStart});
       } else if (media || mediaError) {
         result = await tools.execute('workspaceData',{operation:'analyzeAttachment'},{signal});
@@ -354,9 +362,10 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
       if (result?.ok === false) return {offlineReview:true,answer:result.message || 'The invoice could not be reviewed. Nothing was saved.'};
       const row = await pending.loadInvoiceReview(scope);
       if (row?.action?.extractionRoute !== 'offline') return {offlineReview:true,answer:result?.message || 'No invoice was saved.'};
-      const buttons = offlineReviewClarification(row.action,{buttonsAvailable:true}).length <= 1024
+      const summary = offlineReviewClarification(row.action,{buttonsAvailable:true});
+      const buttons = Array.from(summary).length<=1024
         ? createOwnerActionButtons({scope:{workspaceId,phone},action:row,env,clock}) : [];
-      return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:offlineReviewClarification(row.action,{buttonsAvailable:buttons.length > 0}),
+      return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:buttons.length?summary:offlineReviewTextFallback(summary),
         ...(buttons.length ? {buttons,ownerActionRef:{pendingId:row.id,pendingVersion:row.version}} : {})};
     }
     if(isOwnerNextButton(scope.interactionId)){
@@ -688,7 +697,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
           // Persist before processing. Missing schema/storage blocks all owner
           // work; customer handlers never construct this owner repository.
           await conversation.append({key:`wa:${scope.messageId}:user`,role:'user',content:String(scope.message||`[${scope.messageType||(scope.media?.mimeType==='application/pdf'?'document':'image')} attachment]`).slice(0,4000)});
-          const choice=ownerActionDecision(scope.message);
+          const choice=scope.interactionId?null:ownerActionDecision(scope.message);
           if(choice!==null){
             const pending=await conversation.pending();
             if(pending){

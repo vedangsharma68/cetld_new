@@ -880,3 +880,13 @@ test('owner worker forwards a durable contact card',async()=>{
   assert.deepEqual(received.contactCard,{name:'Buyer',phone:'+14155550244'});
 
 });
+
+test('list replies require the matching interactive subtype and preserve a signed row id without a title',()=>{
+ const selected={id:'wamid.list',from:'12025550101',type:'interactive',
+   interactive:{type:'list_reply',list_reply:{id:'oab1.edit.signature'}}};
+ const parse=message=>parseMetaMessages(meta([message]),env.WHATSAPP_PHONE_NUMBER_ID,env.WHATSAPP_WABA_ID);
+ assert.equal(parse(selected)[0].interactionId,'oab1.edit.signature');
+ assert.equal(parse(selected)[0].message_text,'');
+ assert.deepEqual(parse({...selected,interactive:{...selected.interactive,type:'button_reply'}}),[]);
+ assert.deepEqual(parse({...selected,interactive:{type:'list_reply',list_reply:{id:'',title:'Confirm'}}}),[]);
+});

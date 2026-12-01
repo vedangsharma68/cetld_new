@@ -43,6 +43,25 @@ test('native snapshot preserves admission sets, memo isolation and live data whi
   const timings=[];for(const phase of ['cold','warm']){const start=performance.now();const snapshot=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;const ms=performance.now()-start;timings.push({phase,ms});assert.ok(snapshot.terms.includes('number:1250'));assert.ok(ms<1000,JSON.stringify(timings));}
   t.diagnostic(JSON.stringify({invoices:1001,timings}));await db.query("set statement_timeout='5s'");
  });
+ await t.test('scoped snapshot preserves all terms and stays within the same cold/warm budget',async()=>{
+  assert.equal((await db.query('select count(*)::int n from invoices where workspace_id=$1',[ws])).rows[0].n,1001);
+  const before=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;
+  const scopeMigration='20261201090000_whatsapp_dispatch_term_scope.sql';
+  await db.query(await readFile(new URL('../supabase/migrations/'+scopeMigration,import.meta.url),'utf8'));
+  await db.query('truncate app.private_dispatch_alias_cache');
+  const timings=[];
+  for(const phase of ['cold','warm']){
+   const start=performance.now();
+   const {localTerms,...snapshot}=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;
+   const ms=performance.now()-start;
+   timings.push({phase,ms});
+   assert.deepEqual(canonical(snapshot),canonical(before));
+   assert.ok(localTerms.includes('number:1250'));
+   assert.ok(!localTerms.includes('number:833917'));
+   assert.ok(ms<1000,JSON.stringify(timings));
+  }
+  t.diagnostic(JSON.stringify({invoices:1001,timings}));
+ });
  await t.test('memo does not cache ownership, private membership, readiness or the semantic revision',async()=>{
   await db.query("update invoices set total_amount=729123 where id=$1",[foreign]);assert.equal((await db.query("select total_amount::text amount from invoices where id=$1",[foreign])).rows[0].amount,'729123');let snap=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;assert.ok(snap.terms.includes('number:729123'),JSON.stringify({matching:snap.terms.filter(k=>k.includes('729')),allowed:snap.values.filter(k=>k.includes('729')),stored:(await db.query("select term from whatsapp_private_invoice_terms where term like '%729%'")).rows}));
   await db.query("update invoices set customer_id=$2 where id=$1",[foreign,c]);snap=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;assert.ok(!snap.terms.includes('number:729123'));assert.ok(snap.values.includes('number:729123'));
