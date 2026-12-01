@@ -58,6 +58,17 @@ export function invoiceReviewClarification(action) {
     'Nothing was saved.'].filter(Boolean).join(' ');
 }
 
+export function invoiceReviewFailure(error, {review, extracted, messageId, offline, workspaceId, logger}) {
+  const failureCode = error?.code === 'OFFLINE_PDF_NO_TEXT' || Object.hasOwn(INVOICE_IMAGE_REPLIES, error?.code || '') ? error.code
+    : extracted ? 'INVOICE_REVIEW_UNAVAILABLE' : 'EXTRACTION_UNAVAILABLE';
+  const failureReason = error?.code === 'TIMEOUT' || error?.name === 'AbortError' ? 'TIMEOUT' : 'UNAVAILABLE';
+  const failureStatus = failureReason === 'TIMEOUT' ? 504
+    : Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
+  logger?.error?.('WhatsApp invoice review failed', {workspaceId, code: failureCode, reason: failureReason, status: failureStatus});
+  return {...(review || reviewDraft(extracted, messageId)), ...(offline ? {extractionRoute:'offline'} : {}),
+    stage:'canceled', failureCode, failureReason, failureStatus};
+}
+
 function extractionValidationIssues(extracted) {
   const uncertain = new Set([...(extracted?.uncertainFields || []), ...(extracted?.missingFields || [])]);
   const issues = [];
@@ -372,15 +383,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
         return stored ? review.stage === 'proposal' ? proposalSummary(review.invoice) : invoiceReviewClarification(review) : 'A newer photo replaced this review. Nothing from this photo was saved.';
 
       } catch (error) {
-        const failureCode = error?.code === 'OFFLINE_PDF_NO_TEXT' || Object.hasOwn(INVOICE_IMAGE_REPLIES, error?.code || '') ? error.code
-          : extracted ? 'INVOICE_REVIEW_UNAVAILABLE' : 'EXTRACTION_UNAVAILABLE';
-        const failureReason = error?.code === 'TIMEOUT' || error?.name === 'AbortError' ? 'TIMEOUT' : 'UNAVAILABLE';
-        const failureStatus = failureReason === 'TIMEOUT' ? 504
-          : Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
-        const failedReview = {...(review || reviewDraft(extracted, messageId)), ...(offline ? {extractionRoute:'offline'} : {}), stage: 'canceled', failureCode,
-          failureReason, failureStatus};
-        logger?.error?.('WhatsApp invoice review failed', {workspaceId, code: failureCode,
-          reason: failureReason, status: failureStatus});
+        const failedReview = invoiceReviewFailure(error, {review, extracted, messageId, offline, workspaceId, logger});
         await pending.transitionInvoiceReview({...token, workspaceId, customerId, phone, fromStage: 'extracting',
           action: failedReview}).catch(() => null);
         return invoiceReviewClarification(failedReview);

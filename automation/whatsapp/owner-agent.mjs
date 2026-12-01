@@ -24,7 +24,7 @@ import {normalizeOwnerPhone,PHONE_FORMAT_GUIDANCE} from './owner-phone.mjs';
 import {createWhatsAppPendingActionStore} from './pending-actions.mjs';
 import {businessNameReminderNotice} from '../../business-name-reminders.mjs';
 import {createOwnerSettingsStore, describeSettingsChange} from './owner-settings.mjs';
-import {createWhatsAppBoundMessageHandler,parseInvoiceCorrection,reviewDraft,invoiceReviewClarification,proposalSummary,persistContactQuestion} from './assistant-handler.mjs';
+import {createWhatsAppBoundMessageHandler,parseInvoiceCorrection,reviewDraft,invoiceReviewClarification,invoiceReviewFailure,proposalSummary,persistContactQuestion} from './assistant-handler.mjs';
 import {extractInvoice, extractInvoiceOffline, INVOICE_IMAGE_REPLIES} from '../../ai/extraction.mjs';
 import {invoiceReviewUnpaidResolution} from './invoice-review-payment-resolution.mjs';
 import {verifyOwnerActionButton} from './owner-action-buttons.mjs';
@@ -1382,12 +1382,13 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
         try{extracted=await extractOfflineAttachment({...media,businessName:settings?.data?.business_name||'',signal,deadlineAt,logger});}
         catch(error){
           const offline=localInvoiceReview;
-          if(token?.id!=null&&(offline||Object.hasOwn(INVOICE_IMAGE_REPLIES,error?.code||'')))
+          if(!offline&&!Object.hasOwn(INVOICE_IMAGE_REPLIES,error?.code||''))throw error;
+          const failedReview=invoiceReviewFailure(error,{messageId,offline,workspaceId:scope.workspaceId,logger});
+          if(token?.id!=null)
             await pending.transitionInvoiceReview({...token,...scope,fromStage:'extracting',
-              action:{...reviewDraft(null,messageId),...(offline?{extractionRoute:'offline'}:{}),stage:'canceled',
-                failureCode:error.code||'EXTRACTION_UNAVAILABLE'}});
-          if(offline&&error?.code!=='OFFLINE_PDF_NO_TEXT')return {ok:false,code:'UNAVAILABLE',
-            message:'Local invoice reading is unavailable right now. Nothing was saved. Send a clearer photo or try again later.'};
+              action:failedReview});
+          if(offline&&error?.code!=='OFFLINE_PDF_NO_TEXT')return {ok:false,code:'UNAVAILABLE',outcome:'not_saved',
+            review:{stage:failedReview.stage},message:invoiceReviewClarification(failedReview)};
           throw error;
         }
         await active();

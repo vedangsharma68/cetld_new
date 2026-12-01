@@ -11,14 +11,16 @@ const MAX_TEXT_CHARS = 100_000;
 const FIELD_CONFIDENCE_CAP = 0.69;
 const MODEL_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../vendor/tessdata');
 const require = createRequire(import.meta.url);
-const DEFAULT_OCR_TIMEOUT_MS = 12_000;
+const DEFAULT_OCR_TIMEOUT_MS = 16_000;
+const OCR_WORKER_IDLE_MS = 30_000;
 const UNCERTAIN_FIELDS = [
   'invoiceNumber', 'customerName', 'invoiceDate', 'dueDate', 'subtotal', 'tax', 'total',
   'outstandingAmount', 'currency', 'clientPhone', 'clientPhoneRaw', 'clientEmail', 'notes', 'direction', 'lineItems',
 ];
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD', 'CHF']);
 
-let workerPromise;
+let idleWorker;
+let idleWorkerTimer;
 let ocrQueue = Promise.resolve();
 
 async function assertOcrAssets() {
@@ -29,22 +31,26 @@ async function assertOcrAssets() {
   ]);
 }
 
-function boundedOcr(operation, timeoutMs, onTimeout, signal) {
-  if (signal?.aborted || timeoutMs <= 0) return Promise.reject(new Error('OCR execution deadline expired'));
+function ocrTimeout(message) {
+  return Object.assign(new Error(message), {code:'TIMEOUT'});
+}
+
+function boundedOcr(start, timeoutMs, onTimeout, signal) {
+  if (signal?.aborted || timeoutMs <= 0) return Promise.reject(ocrTimeout('OCR execution deadline expired'));
   let timer;
   let abort;
   return Promise.race([
-    Promise.resolve(operation),
     new Promise((_, reject) => {
       timer = setTimeout(() => {
-        try { onTimeout?.(); } catch { /* best-effort worker disposal */ }
-        reject(new Error(`OCR exceeded its ${timeoutMs}ms execution limit`));
+        onTimeout?.();
+        reject(ocrTimeout(`OCR exceeded its ${timeoutMs}ms execution limit`));
       }, timeoutMs);
     }),
     new Promise((_, reject) => {
-      abort = () => { try { onTimeout?.(); } catch {} reject(new Error('OCR execution aborted')); };
+      abort = () => { onTimeout?.(); reject(ocrTimeout('OCR execution aborted')); };
       signal?.addEventListener('abort', abort, {once: true});
     }),
+    Promise.resolve().then(start),
   ]).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); });
 }
 
@@ -704,41 +710,54 @@ function uniqueWords(rows) {
   return values.size===1 ? {text:[...values.values()][0],amount:[...values.keys()][0]/100} : null;
 }
 
+function terminateWorker(worker) {
+  try { Promise.resolve(worker.terminate?.()).catch(() => {}); }
+  catch { /* Worker disposal is best effort. */ }
+}
+
+function cacheWorker(worker) {
+  idleWorker = worker;
+  worker.worker.unref();
+  idleWorkerTimer = setTimeout(() => {
+    idleWorker = null;
+    terminateWorker(worker);
+  }, OCR_WORKER_IDLE_MS);
+  idleWorkerTimer.unref();
+}
+
 async function getWorker(workerFactory, timeoutMs, signal) {
-  if (workerFactory) {
-    const startingWorker = Promise.resolve().then(workerFactory);
-    return boundedOcr(startingWorker, timeoutMs, () => {
-      startingWorker.then(worker => worker?.terminate?.()).catch(() => {});
-    }, signal);
+  if (!workerFactory && idleWorker) {
+    clearTimeout(idleWorkerTimer);
+    const worker = idleWorker;
+    idleWorker = null;
+    worker.worker.ref();
+    return worker;
   }
-  if (!workerPromise) {
-    workerPromise = assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
+  let startingWorker;
+  return boundedOcr(() => {
+    startingWorker = workerFactory ? Promise.resolve().then(workerFactory)
+      : assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
         langPath: MODEL_PATH,
         gzip: false,
         cacheMethod: 'none',
+        errorHandler: () => {}, // recognize() reports failures to the awaiting job.
       }));
-    const startingWorker = workerPromise;
-    workerPromise = boundedOcr(startingWorker, timeoutMs, () => {
-      workerPromise = null;
-      // A worker that finishes starting after the deadline must not remain alive.
-      startingWorker.then(worker => worker?.terminate?.()).catch(() => {});
-    }, signal).catch(error => {
-      if (workerPromise) workerPromise = null;
-      throw error;
-    });
-  }
-  return workerPromise;
+    return startingWorker;
+  }, timeoutMs, () => {
+    // A worker that finishes starting after the deadline must not remain alive.
+    startingWorker?.then(terminateWorker).catch(() => {});
+  }, signal);
 }
 
 async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeoutMs}) {
   const remaining = timeLeft(deadlineAt, timeoutMs);
-  if (signal?.aborted || remaining <= 0) throw new Error('Image preprocessing deadline expired');
-  if (preprocessor) return boundedOcr(Promise.resolve().then(() => preprocessor(bytes, {signal, deadlineAt})), remaining, null, signal);
+  if (signal?.aborted || remaining <= 0) throw ocrTimeout('Image preprocessing deadline expired');
+  if (preprocessor) return {bitmap:await boundedOcr(() => preprocessor(bytes, {signal, deadlineAt}), remaining, null, signal)};
   const sharpModule = await import('sharp');
   const sharp = sharpModule.default;
   const image = sharp(bytes, {failOn: 'error', limitInputPixels: MAX_PIXELS});
   const destroy = () => image.destroy();
-  const metadata = await boundedOcr(image.metadata(), timeLeft(deadlineAt, timeoutMs), destroy, signal);
+  const metadata = await boundedOcr(() => image.metadata(), timeLeft(deadlineAt, timeoutMs), destroy, signal);
   if (!Number.isSafeInteger(metadata.width) || !Number.isSafeInteger(metadata.height) || metadata.width < 1 || metadata.height < 1 || metadata.width * metadata.height > MAX_PIXELS) {
     fail('image dimensions exceed the 12 megapixel OCR limit');
   }
@@ -746,12 +765,13 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
   const scale = Math.min(3, Math.sqrt(MAX_PIXELS/(width*height)),
     Math.max(1,2200/Math.max(width,height),1500/Math.min(width,height)));
   try {
-    const {data,info} = await boundedOcr(image.autoOrient().resize(Math.floor(width*scale),Math.floor(height*scale),{kernel:'lanczos3'})
+    const {data,info} = await boundedOcr(() => image.autoOrient().resize(Math.floor(width*scale),Math.floor(height*scale),{kernel:'lanczos3'})
       .flatten({background:'#fff'}).grayscale().normalize().sharpen().toColourspace('b-w').raw().toBuffer({resolveWithObject:true}),
     timeLeft(deadlineAt,timeoutMs),destroy,signal);
     const pixels=stripRulingLines(data,info.width,info.height);
-    return await boundedOcr(sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
+    const bitmap = await boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
       timeLeft(deadlineAt,timeoutMs),null,signal);
+    return {bitmap,dimensions:info};
   } finally { image.destroy(); }
 }
 
@@ -877,20 +897,41 @@ function mergePhotoPasses(primary, alternate) {
   return result;
 }
 
-async function readPhoto(processed, first, recognizeOptional) {
-  // Metadata belongs to the already oriented and scaled bitmap, the same
-  // coordinate space Tesseract uses for rectangles.
-  const {default:sharp} = await import('sharp');
-  const dimensions = await sharp(processed).metadata();
+function isCorroboratedPhoto(pass, parsed) {
+  const {invoiceNumber,customerName,invoiceDate,currency,subtotal,tax,total,invoiceDetails} = parsed;
+  if (pass.confidence < 88 || !pass.parties.hasBillingBox || !pass.table?.complete
+    || [invoiceNumber,customerName,invoiceDate,currency,subtotal,tax,total].some(field=>field.value===null)
+    || parsed.unresolvedFields.length || parsed.conflictingFields.length
+    || invoiceDetails.totalInWords?.amount!==total.value || invoiceDetails.totalTaxInWords?.amount!==tax.value) return false;
+
+  const minor = value => Math.round(value*100);
+  const items = invoiceDetails.lineItems;
+  const taxablePlusTax = minor(subtotal.value)+minor(tax.value);
+  return items.length > 0 && items.every(({quantity,unitPrice,amount}) =>
+    quantity > 0 && unitPrice!==null && amount!==null && minor(quantity*unitPrice)===minor(amount))
+    && items.reduce((sum,item)=>sum+minor(item.amount),0)===minor(subtotal.value)
+    && (taxablePlusTax===minor(total.value) || Math.round(taxablePlusTax/100)===total.value);
+}
+
+async function readPhoto(first, dimensions, recognize) {
+  const parsePass = (pass, totalRow = pass.totalRow) =>
+    parseInvoiceText(pass.text,{ocrConfidence:pass.confidence,photoLayout:{...pass,totalRow}});
   const primary = readPhotoPass(first,dimensions);
-  const alternateData = await recognizeOptional({tessedit_pageseg_mode:'4',rotateAuto:true}, 4_000);
-  const alternate = alternateData && readPhotoPass(alternateData,dimensions);
+  if (primary) {
+    const parsed = parsePass(primary);
+    // Require printed words AND independently reconciled item and tax
+    // arithmetic before skipping the second segmentation.
+    if (isCorroboratedPhoto(primary,parsed)) return parsed;
+  }
+  const alternateData = await recognize({tessedit_pageseg_mode:'4',rotateAuto:true});
+  const alternate = readPhotoPass(alternateData,dimensions);
   if (!primary && !alternate) return null;
   const passes=[primary,alternate].filter(Boolean);
   const regionSource=primary ?? alternate;
+  const rotateRadians = primary ? 0 : alternateData.rotateRadians;
   const box = regionSource.regions.customer;
-  if (box && (!regionSource.parties.customer.name || primary?.parties.customer.name !== alternate?.parties.customer.name)) {
-    const reread = await recognizeOptional({rectangle:box,tessedit_pageseg_mode:'6'},1_300);
+  if (box && passes.some(pass=>!pass.parties.hasBillingBox || !pass.parties.customer.name)) {
+    const reread = await recognize({rectangle:box,tessedit_pageseg_mode:'6',rotateRadians});
     const rows=invoiceRows(reread?.tsv);
     const customer=invoicePartyDetails(layoutText(rows));
     if (customer.hasBillingBox && customer.customer.name) {
@@ -902,14 +943,12 @@ async function readPhoto(processed, first, recognizeOptional) {
       }
     }
   }
-  const parsed=passes.map(pass=>parseInvoiceText(pass.text,{ocrConfidence:pass.confidence,photoLayout:pass}));
+  const parsed=passes.map(pass=>parsePass(pass));
   const total = regionSource.regions.total;
   if (total && parsed.every(pass=>pass.total.value===null)) {
-    const reread=await recognizeOptional({rectangle:total,tessedit_pageseg_mode:'7'},1_300);
+    const reread=await recognize({rectangle:total,tessedit_pageseg_mode:'7',rotateRadians});
     const totalRow=readLayoutTotal(layoutText(invoiceRows(reread?.tsv)).trim().replace(/\s+/g,' '));
-    if (totalRow) return mergePhotoPasses(...passes.map(pass=>parseInvoiceText(pass.text,{
-      ocrConfidence:pass.confidence,photoLayout:{...pass,totalRow},
-    })));
+    if (totalRow) return mergePhotoPasses(...passes.map(pass=>parsePass(pass,totalRow)));
   }
   return mergePhotoPasses(...parsed);
 }
@@ -918,57 +957,46 @@ async function readPhoto(processed, first, recognizeOptional) {
 export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, preprocessor,
   timeoutMs = DEFAULT_OCR_TIMEOUT_MS, signal, deadlineAt} = {}) {
   const {data, detected} = checkedImage(bytes, mimeType);
-  const effectiveDeadline = Number.isFinite(deadlineAt) ? deadlineAt : Date.now() + timeoutMs;
-  const processed = await preprocessImage(data, preprocessor, {signal, deadlineAt: effectiveDeadline, timeoutMs});
+  const effectiveDeadline = Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, Date.now()+timeoutMs);
+  const remaining = () => timeLeft(effectiveDeadline,timeoutMs);
   const run = async () => {
+    const {bitmap,dimensions} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs});
     let worker;
+    const disposeWorker = () => {
+      if (worker) terminateWorker(worker);
+      worker = null;
+    };
     try {
-      const remaining = timeLeft(effectiveDeadline, timeoutMs);
-      worker = await getWorker(workerFactory, remaining, signal);
-      if (signal?.aborted || timeLeft(effectiveDeadline, timeoutMs) <= 0) throw new Error('OCR execution deadline expired');
-      const disposeWorker = () => {
-        workerPromise = null;
-        Promise.resolve(worker.terminate?.()).catch(() => {});
+      worker = await getWorker(workerFactory,remaining(),signal);
+      const recognize = async (options,limit=Infinity) => {
+        const result = await boundedOcr(() => worker.recognize(bitmap,options,{text:true,tsv:true}),
+          Math.min(limit,remaining()),disposeWorker,signal);
+        return result?.data ?? {};
       };
-      const output = {text:true,tsv:true};
-      const first = await boundedOcr(worker.recognize(processed,workerFactory ? undefined : {
-        tessedit_pageseg_mode:'6',
-      },output), timeLeft(effectiveDeadline, timeoutMs), disposeWorker, signal);
-      let usableWorker = true;
-      const recognizeOptional = async (options,limit) => {
-        const remaining=Math.min(limit,timeLeft(effectiveDeadline,timeoutMs)-350);
-        if (!usableWorker || remaining<=0) return null;
-        try {
-          const result=await boundedOcr(worker.recognize(processed,options,output),remaining,disposeWorker,signal);
-          return result?.data;
-        } catch (error) {
-          usableWorker=false;
-          if (signal?.aborted) throw error;
-          return null;
-        }
-      };
-      if (first?.data?.tsv && !workerFactory) {
-        const photo = await readPhoto(processed,first.data,recognizeOptional);
-        if (photo) return photo;
-        // There were no readable word boxes.
-        return parseInvoiceText('',{ocrConfidence:first.data.confidence});
+      const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:'6'});
+      if (!workerFactory) {
+        const size = dimensions ?? await (await import('sharp')).default(bitmap).metadata();
+        const photo = await readPhoto(first,size,recognize);
+        if (signal?.aborted || remaining()<=0) throw ocrTimeout('OCR execution deadline expired');
+        cacheWorker(worker);
+        worker = null;
+        return photo ?? parseInvoiceText('',{ocrConfidence:first.confidence});
       }
       const dateRead = {};
-      const parsed = parseInvoiceText(first?.data?.text || '', {ocrConfidence:first?.data?.confidence}, dateRead);
-      const retryMs = Math.min(2_500, timeLeft(effectiveDeadline, timeoutMs) - 250);
+      const parsed = parseInvoiceText(first.text || '', {ocrConfidence:first.confidence}, dateRead);
+      const retryMs = Math.min(2_500, remaining() - 250);
       if (dateRead.candidates.length && retryMs > 0) {
         // Alternate page segmentation can clarify the labelled date. Only
         // accept a date that also fits every ambiguous reading in the first pass.
         let reread;
         try {
-          reread = await boundedOcr(worker.recognize(processed, {tessedit_pageseg_mode:'3'}),
-            retryMs, disposeWorker, signal);
+          reread = await recognize({tessedit_pageseg_mode:'3'},retryMs);
         } catch (error) {
           if (signal?.aborted) throw error;
         }
-        if (reread?.data?.text) {
+        if (reread?.text) {
           const alternateRead = {};
-          const alternate = parseInvoiceText(reread.data.text, {ocrConfidence:reread.data.confidence}, alternateRead);
+          const alternate = parseInvoiceText(reread.text, {ocrConfidence:reread.confidence}, alternateRead);
           if (alternateRead.evidence && dateRead.candidates.every(options => options.includes(alternate.invoiceDate.value))) {
             parsed.invoiceDate = alternate.invoiceDate;
             parsed.ocr.invoiceDateEvidence = alternateRead.evidence;
@@ -978,15 +1006,15 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
       }
       return parsed;
     } finally {
-      if (worker) {
-        workerPromise = null;
-        await boundedOcr(Promise.resolve(worker.terminate?.()), Math.min(timeLeft(effectiveDeadline, timeoutMs), 1_000)).catch(() => {});
-      }
+      disposeWorker();
     }
   };
-  const queueWait = boundedOcr(ocrQueue, timeLeft(effectiveDeadline, timeoutMs), null, signal);
+  const previous = ocrQueue;
+  const queueWait = boundedOcr(() => previous,remaining(),null,signal);
   const task = queueWait.then(run);
-  ocrQueue = task.then(() => undefined, () => undefined);
+  const completed = task.then(() => undefined, () => undefined);
+  // A queued request can time out before the active job releases the worker.
+  ocrQueue = previous.then(() => completed);
   const parsed = await task;
   parsed.ocr.mimeType = detected;
   return parsed;
