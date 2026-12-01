@@ -130,7 +130,7 @@ export function createWhatsAppWebhookHandler({ env = process.env, fetchImpl = gl
       const inserted = await inbound.enqueue(messages);
       // An opt-out is persisted before Meta receives 200. The inbox holds a
       // durable retry if the handler is interrupted after insertion.
-      for (const event of inserted) if (isOptOut(event.message_text)) await inbound.revokeOptOut(event);
+      for (const event of inserted) if (event.message_type!=='interactive' && isOptOut(event.message_text)) await inbound.revokeOptOut(event);
       if (inserted.length && waitUntil) {
         waitUntil(inbound.processPending().catch(error => {
           logger.error('WhatsApp inbox continuation failed', { name: error?.name || 'Error' });

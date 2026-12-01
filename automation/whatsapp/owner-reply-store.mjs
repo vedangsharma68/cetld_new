@@ -7,7 +7,8 @@ import {normalizeOwnerReceiptRef} from './owner-receipt-ref.mjs';
 
 const data=result=>{if(result?.error)throw result.error;return result?.data;};
 const epoch=clock=>{const value=clock();return value instanceof Date?value.getTime():Number(value);};
-export const OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY='I couldn’t restore those approval choices. Please send the change again and I’ll check the current details.';
+import {offlineReviewTextFallback,OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY} from './public-reply-copy.mjs';
+export {OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY};
 export function normalizeOwnerActionRef(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['pendingId','pendingVersion'].includes(key)))return null;
   const pendingId=Number(value.pendingId),pendingVersion=Number(value.pendingVersion);
@@ -28,7 +29,7 @@ export function createOwnerReplyStore({supabase,clock=()=>new Date(),env=process
     if(!media?.bytes?.length||media.id!==ref.fileId)throw Error('Stored invoice file is unavailable');
     return media;
   };
-  const replayButtons=async(scope,reference)=>{
+  const replayButtons=async(scope,reference,body)=>{
     const ref=normalizeOwnerActionRef(reference);
     if(!ref)return [];
     try{
@@ -38,6 +39,7 @@ export function createOwnerReplyStore({supabase,clock=()=>new Date(),env=process
       if(!action||action.workspace_id!==scope.workspaceId||action.phone!==scope.phone
         ||Number(action.id)!==ref.pendingId||Number(action.version)!==ref.pendingVersion||action.consumed_at)return [];
       return createOwnerActionButtons({scope:{workspaceId:scope.workspaceId,phone:scope.phone},action,env,clock,
+        includeInvoiceEdits:offlineReviewTextFallback(body)!==body,
         ...(/delete/.test(action.action?.type||'')?{confirmTitle:'Delete',cancelTitle:'Keep invoice'}:{})});
     }catch{return [];}
   };
@@ -56,7 +58,7 @@ export function createOwnerReplyStore({supabase,clock=()=>new Date(),env=process
       const buttons=Array.from(row.body).length<=1024?createOwnerNextButtons({scope,reference:row.owner_next_action_ref,env,clock}):[];
       return buttons.length?{...result,buttons}:result;
     }
-    const buttons=await replayButtons(scope,row.owner_action_ref);
+    const buttons=await replayButtons(scope,row.owner_action_ref,row.body);
     if(buttons.length)return {...result,buttons};
     if(row.owner_action_ref==null)return result;
     const reference=normalizeOwnerActionRef(row.owner_action_ref);
@@ -91,7 +93,7 @@ export function createOwnerReplyStore({supabase,clock=()=>new Date(),env=process
         const buttons=Array.from(stored.body).length<=1024?createOwnerNextButtons({scope,reference:stored.owner_next_action_ref,env,clock}):[];
         return buttons.length?{...output,buttons}:output;
       }
-      const buttons=await replayButtons(scope,stored.owner_action_ref);
+      const buttons=await replayButtons(scope,stored.owner_action_ref,stored.body);
       if(buttons.length)return {...output,buttons};
       if(!choicesExpected)return output;
       const reference=normalizeOwnerActionRef(stored.owner_action_ref);

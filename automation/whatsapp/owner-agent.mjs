@@ -1514,7 +1514,7 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
     setServedModel(model){servedModel=typeof model==='string'?model:null;},
     async decideReviewButton({interactionId,decision,pending:reference}) {
       const choice=verifyOwnerActionButton({id:interactionId,scope,action:pendingAtStart,env,clock});
-      if(!choice.valid||choice.decision!==decision||reference?.id!==pendingAtStart?.id||reference?.version!==pendingAtStart?.version
+      if(!choice.valid||!['confirm','cancel'].includes(decision)||choice.decision!==decision||reference?.id!==pendingAtStart?.id||reference?.version!==pendingAtStart?.version
         ||pendingAtStart?.action?.type!=='invoice_review_draft'||writeAttempted)
         return {ok:false,code:'STALE',message:'That invoice choice has expired, changed, or already been resolved. Review the current proposal.'};
       await active();

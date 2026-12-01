@@ -62,3 +62,15 @@ test('a complete but empty snapshot stays valid without failing open on later da
  admission(frame('Your request is being reviewed.'));
  assert.throws(()=>admission({...frame('Safe reply'),to:'12025550902'}),{privacyCategory:'recipient_mismatch'});
 });
+
+test('foreign-only aliases can match fixed fallback copy without relaxing local or field admission',async()=>{
+ const body='I couldn’t restore those approval choices. Please send the change again and I’ll check the current details.';
+ const terms=['identifier:approvalchoices','party:rose','number:26','date:2025-07-23'];
+ const snapshot={terms,localTerms:[],identifiers:[],values:[],files:[]};
+ const screen=await prepareWhatsAppDispatch({supabase:client(snapshot),phone});
+ screen(frame(body),{audience:'owner'});
+ for(const quote of ['Customer: Rose','Amount: INR 26','Due date: 2025-07-23','Ref: approval choices'])
+  assert.throws(()=>screen(frame(quote)),{code:'PRIVATE_PAYLOAD_BLOCKED'});
+ const local=await prepareWhatsAppDispatch({supabase:client({...snapshot,localTerms:[terms[0]]}),phone});
+ assert.throws(()=>local(frame(body),{audience:'owner'}),{code:'PRIVATE_PAYLOAD_BLOCKED'});
+});

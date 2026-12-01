@@ -1,4 +1,5 @@
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
+import {OFFLINE_REVIEW_CHOICE_TITLES} from './public-reply-copy.mjs';
 
 const PREFIX = 'oab1';
 const MAX_BUTTONS = 3;
@@ -78,9 +79,10 @@ function title(value) {
   return clean;
 }
 
-export function normalizeOwnerActionButtons(buttons) {
+export function normalizeOwnerActionButtons(buttons, {list=false} = {}) {
   if (buttons === undefined || buttons === null) return [];
-  if (!Array.isArray(buttons) || buttons.length > MAX_BUTTONS) throw new TypeError('owner buttons must contain at most three replies');
+  if (!Array.isArray(buttons) || (!list && buttons.length>MAX_BUTTONS)
+      || (list && !isOfflineReviewChoiceList(buttons))) throw new TypeError('invalid owner reply choices');
   const ids = new Set();
   return buttons.map(button => {
     const id = button?.id;
@@ -92,6 +94,12 @@ export function normalizeOwnerActionButtons(buttons) {
     ids.add(id);
     return {id, title: cleanTitle};
   });
+}
+
+export function isOfflineReviewChoiceList(choices) {
+  const titles=Object.values(OFFLINE_REVIEW_CHOICE_TITLES);
+  return Array.isArray(choices) && choices.length===titles.length
+    && titles.every((title,index)=>choices[index]?.title===title);
 }
 
 function referenceFor({scope, action, decision, env, clock}) {
@@ -108,7 +116,12 @@ function referenceFor({scope, action, decision, env, clock}) {
 }
 
 export function createOwnerActionButtons({scope, action, env = process.env, clock = () => new Date(),
-  confirmTitle = 'Confirm', cancelTitle = 'Cancel'} = {}) {
+  confirmTitle = 'Confirm', cancelTitle = 'Cancel', includeInvoiceEdits = true} = {}) {
+  if (includeInvoiceEdits && action?.action?.type==='invoice_review_draft' && action.action.extractionRoute==='offline') {
+    const choices=Object.entries(OFFLINE_REVIEW_CHOICE_TITLES)
+      .map(([decision,title])=>({title,id:referenceFor({scope,action,decision,env,clock})}));
+    return choices.every(choice=>choice.id)?normalizeOwnerActionButtons(choices,{list:true}):[];
+  }
   const confirm = title(action?.action?.type==='owner_invoice_reopen'?'Reopen invoice':confirmTitle);
   const cancel = title(action?.action?.type==='owner_invoice_reopen'?'Keep payments':cancelTitle);
   if (!confirm || !cancel) return [];
@@ -138,7 +151,9 @@ export function verifyOwnerActionButton({id, scope, action, env = process.env, c
   let payload;
   try { payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); }
   catch { return invalid; }
-  if (payload?.v !== 1 || !['confirm', 'cancel'].includes(payload?.d)
+  const offlineReview=action.action.type==='invoice_review_draft'&&action.action.extractionRoute==='offline';
+  if (payload?.v !== 1 || !(['confirm','cancel'].includes(payload?.d)
+      || offlineReview && Object.hasOwn(OFFLINE_REVIEW_CHOICE_TITLES,payload?.d))
       || payload.f !== current.fingerprint || payload.e !== current.expiresAtMs
       || payload.e <= now) return invalid;
   return {decision: payload.d, valid: true};

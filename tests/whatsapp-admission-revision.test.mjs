@@ -7,7 +7,7 @@ test('forward admission generation preserves immutable capture and rejects captu
  try{
   await mkdir(path.join(root,'scripts'),{recursive:true});await mkdir(path.join(root,'supabase/migrations'),{recursive:true});await mkdir(path.join(root,'automation/whatsapp'),{recursive:true});
   await cp('ai',path.join(root,'ai'),{recursive:true});await symlink(path.resolve('node_modules'),path.join(root,'node_modules'),'dir');
-  for(const file of [original,previous,forward,'package-lock.json','scripts/generate-private-value-sql.mjs','scripts/private-capture-baseline.json','automation/whatsapp/admission-revision.mjs','automation/whatsapp/private-dispatch.mjs'])await copyFile(file,path.join(root,file));
+  for(const file of [original,previous,forward,'package-lock.json','scripts/generate-private-value-sql.mjs','scripts/private-capture-baseline.json','automation/whatsapp/admission-revision.mjs','automation/whatsapp/private-dispatch.mjs','automation/whatsapp/public-reply-copy.mjs'])await copyFile(file,path.join(root,file));
   const run=(...args)=>execFileSync(process.execPath,['scripts/generate-private-value-sql.mjs',...args],{cwd:root,timeout:5000,env:{PATH:process.env.PATH,TMPDIR:tmpdir()},stdio:'pipe'});
   const historical=await readFile(path.join(root,original)),previousBytes=await readFile(path.join(root,previous)),forwardBytes=await readFile(path.join(root,forward)),matcherPath=path.join(root,'ai/private-value-matcher.mjs'),matcher=await readFile(matcherPath,'utf8');
   await t.test('current source and both revision contracts check clean',()=>assert.doesNotThrow(()=>run('--check')));

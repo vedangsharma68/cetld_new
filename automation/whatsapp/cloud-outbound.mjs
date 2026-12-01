@@ -5,17 +5,18 @@ import {createConversationStore,conversationCallbackToken} from './conversation-
 import {getSendEligibility} from './consent.mjs';
 import {getCommercialRecipientEligibility,commercialRecipientRestriction} from './commercial-recipient.mjs';
 import {getServiceReplyAuthority} from './service-reply-authority.mjs';
-import {normalizeOwnerActionButtons} from './owner-action-buttons.mjs';
+import {isOfflineReviewChoiceList,normalizeOwnerActionButtons} from './owner-action-buttons.mjs';
 import {ownerButtonClaimIssue} from './owner-grounding.mjs';
 import {readOwnerTestReview,readOwnerTestReceipt,claimOwnerTest} from './owner-test.mjs';
 import {OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY,normalizeOwnerActionRef} from './owner-reply-store.mjs';
 
+import {buildReminderTemplate,selectReminderTemplate} from './reminder-templates.mjs';
+import {OFFLINE_REVIEW_LIST_LABEL,offlineReviewTextFallback,SAFE_GUARD_REPLY} from './public-reply-copy.mjs';
+
 const APPROVED_QA_RECIPIENTS = new Set(['+919871367051', '+919818685252']);
 const E164 = /^\+[1-9]\d{6,14}$/;
-import {buildReminderTemplate,selectReminderTemplate} from './reminder-templates.mjs';
 const SERVICE_KINDS = new Set(['normal', 'verification', 'stop_confirmation', 'start_confirmation']);
 const CURRENT_INVOICE_STATUSES = new Set(['sent', 'paid']);
-const SAFE_GUARD_REPLY = "I couldn’t prepare a safe reply. Check cetld for details.";
 const NEUTRAL_CONTENT = /\b(?:overdue|past[ -]?due|debt|debtor|collect(?:ion)?|pay(?:ment)?\s+(?:now|today|immediately)|amount\s+due|outstanding|final\s+notice|late\s+fee)\b/i;
 const SESSION_PRESSURE_CONTENT = /\b(?:final\s+notice|pay\s+(?:now|immediately|today)|late\s+fee|legal\s+action)\b/i;
 
@@ -176,7 +177,7 @@ export function createWhatsAppOutbound({
     return block(logger,reason,{workspaceId,to,kind});
   }
 
-  async function postMessage({workspaceId,to,kind,payload,key,admission,audience,lastInboundAt,authorizeTransport}) {
+  async function postMessage({workspaceId,to,kind,payload,key,admission,audience,lastInboundAt,authorizeTransport,textFallback}) {
     const finish=async result=>{
       if(workspaceId&&conversationStore){
         for(let attempt=0;attempt<3;attempt++){
@@ -192,6 +193,27 @@ export function createWhatsAppOutbound({
     };
     const version = env.WHATSAPP_GRAPH_API_VERSION;
     const replyKey=/^(reply|ack):(.+)$/.exec(key||'');
+    const send=(frame,deliver)=>dispatchWhatsApp({
+      supabase,workspaceId,fetchImpl:deliver,admission,audience,
+      url:`https://graph.facebook.com/${version}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
+      init:{
+        method:'POST',
+        headers:{Authorization:`Bearer ${env.WHATSAPP_ACCESS_TOKEN}`,'Content-Type':'application/json'},
+        body:JSON.stringify({messaging_product:'whatsapp',recipient_type:'individual',to:to.slice(1),...frame}),
+        signal:AbortSignal.timeout(15000),
+      },
+    });
+    const verifyTransport=async()=>{
+      if(authorizeTransport){
+        const current=await authorizeTransport();
+        if(!current.allowed)throw Object.assign(Error(current.reason||'Reply authority changed'),
+          {code:current.reason==='service_window_closed'?'SERVICE_WINDOW_CLOSED':'REPLY_AUTHORITY_CHANGED',
+            reason:current.reason||'reply_authority_changed',retryable:current.retryable===true});
+      }
+    };
+    const assertWindow=()=>{
+      if(!withinServiceWindow(lastInboundAt,clock))throw Object.assign(Error('Service window closed'),{code:'SERVICE_WINDOW_CLOSED'});
+    };
     const transport=replyKey?async(url,init)=>{
       const nonce=randomUUID();let result;
       // No HTTP request has started yet. Reconcile one lost fence acknowledgement
@@ -203,9 +225,8 @@ export function createWhatsAppOutbound({
       if(result?.error)throw Object.assign(Error('Reply handoff acknowledgement unavailable'),{code:'REPLY_HANDOFF_UNAVAILABLE'});
       if(result?.data!==true)throw Object.assign(Error('Reply handoff already started or expired'),{code:'REPLY_HANDOFF_DENIED'});
       try{
-        if(authorizeTransport){const current=await authorizeTransport();if(!current.allowed)throw Object.assign(Error(current.reason||'Reply authority changed'),{code:current.reason==='service_window_closed'?'SERVICE_WINDOW_CLOSED':'REPLY_AUTHORITY_CHANGED',reason:current.reason||'reply_authority_changed',retryable:current.retryable===true});}
-        // No await or lookup follows this clock read before the HTTP handoff.
-        if(!withinServiceWindow(lastInboundAt,clock))throw Object.assign(Error('Service window closed'),{code:'SERVICE_WINDOW_CLOSED'});
+        await verifyTransport();
+        assertWindow();
       }catch(error){
         // This invocation has NOT called transport. Its nonce can release only
         // its own reservation; accepted/uncertain handoffs are never released.
@@ -213,16 +234,31 @@ export function createWhatsAppOutbound({
         if(!release?.error&&release?.data===true)error.knownUnsent=true;
         throw error;
       }
-      return fetchImpl(url,init);
+      const response=await fetchImpl(url,init);
+      // A definite Graph rejection permits one text send inside this invocation's
+      // handoff fence. A network error or uncertain response must never resend.
+      if(textFallback && response.status===400) {
+        return send(textFallback,async(fallbackUrl,fallbackInit)=>{
+          await verifyTransport();
+          assertWindow();
+          return fetchImpl(fallbackUrl,fallbackInit);
+        });
+      }
+      return response;
     }:fetchImpl;
     let response;
+    let transportStarted=false;
     try {
-      response = await dispatchWhatsApp({supabase,workspaceId,fetchImpl:transport,admission,audience,url:`https://graph.facebook.com/${version}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`,init:{
-        method: 'POST',
-        headers: {Authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}`, 'Content-Type': 'application/json'},
-        body: JSON.stringify({messaging_product: 'whatsapp', recipient_type: 'individual', to: to.slice(1), ...payload}),
-        signal: AbortSignal.timeout(15000),
-      }});
+      try {
+        response=await send(payload,(url,init)=>{transportStarted=true;return transport(url,init);});
+      } catch(error) {
+        if(!textFallback||transportStarted||error?.code!=='PRIVATE_PAYLOAD_BLOCKED'||error.retryable)throw error;
+        // A rejected list has reached neither the fence nor Graph. The plain
+        // variant must pass the same admission before attempting its handoff.
+        const fallback=textFallback;
+        textFallback=null;
+        response=await send(fallback,transport);
+      }
     } catch (error) {
       if(error?.knownUnsent&&error.code!=='SERVICE_WINDOW_CLOSED'&&(error.code!=='REPLY_AUTHORITY_CHANGED'||error.retryable))return {status:'pending',reason:'reply_retryable'};
       if(error?.code==='SERVICE_WINDOW_CLOSED')return finish({status:'blocked',reason:'service_window_closed'});
@@ -335,7 +371,9 @@ export function createWhatsAppOutbound({
     if (!withinServiceWindow(lastInboundAt, clock)) return block(logger, 'service_window_closed', {workspaceId, to, kind});
     if (typeof authorizeInboundReply !== 'function') return block(logger, 'missing_inbound_authorizer', {workspaceId, to, kind});
     const inboundId = nonempty(messageId, 'messageId');
-    const ownerButtons=normalizeOwnerActionButtons(buttons);
+    const reviewList=isOfflineReviewChoiceList(buttons)
+      && offlineReviewTextFallback(String(body??''))!==body;
+    const ownerButtons=normalizeOwnerActionButtons(buttons,{list:reviewList});
     if(audience==='owner'&&ownerButtonClaimIssue(body,{buttonsAvailable:ownerButtons.length>0}))throw new TypeError('owner reply advertises missing buttons');
     if(ownerButtons.length&&(audience!=='owner'||kind!=='normal'))throw new TypeError('interactive buttons are owner-only');
     const fallbackRef=ownerActionFallback==null?null:normalizeOwnerActionRef(ownerActionFallback);
@@ -388,11 +426,21 @@ export function createWhatsAppOutbound({
     }
     if(audience!=='owner')text=`${text}\n\n- ${owner}`;
     const key=`${phase==='ack'?'ack':'reply'}:${inboundId}`;
-    const replyPayload=ownerButtons.length?{type:'interactive',interactive:{type:'button',body:{text},
-      action:{buttons:ownerButtons.map(({id,title})=>({type:'reply',reply:{id,title}}))}}}
-      :{type:'text',text:{preview_url:false,body:text}};
+    let replyPayload={type:'text',text:{preview_url:false,body:text}};
+    if(reviewList){
+      replyPayload={type:'interactive',interactive:{type:'list',body:{text},
+        action:{button:OFFLINE_REVIEW_LIST_LABEL,sections:[{rows:ownerButtons}]}}};
+    }else if(ownerButtons.length){
+      replyPayload={type:'interactive',interactive:{type:'button',body:{text},
+        action:{buttons:ownerButtons.map(({id,title})=>({type:'reply',reply:{id,title}}))}}};
+    }
     const payload=await prepareMessage({workspaceId,to,kind,audience,customerId,key,payload:replyPayload,ownerActionFallback:fallbackRef});
-    if(audience==='owner'&&ownerButtonClaimIssue(payload.text?.body||payload.interactive?.body?.text,{buttonsAvailable:Boolean(payload.interactive?.action?.buttons?.length)}))throw new TypeError('stored owner reply advertises missing buttons');
+    if(audience==='owner'&&ownerButtonClaimIssue(payload.text?.body||payload.interactive?.body?.text,{buttonsAvailable:ownerButtons.length>0}))throw new TypeError('stored owner reply advertises missing buttons');
+    if(audience==='owner'&&kind==='normal'&&payload.type==='text')payload.text.body=offlineReviewTextFallback(payload.text.body);
+    const textFallback=reviewList?{
+      type:'text',text:{preview_url:false,body:offlineReviewTextFallback(payload.interactive.body.text)},
+      biz_opaque_callback_data:payload.biz_opaque_callback_data,
+    }:null;
     if(audience!=='owner'&&!payload.text.body.endsWith(`\n\n- ${owner}`))return denyPrepared({workspaceId,to,kind,key,reason:'business_name_changed'});
     const admission=await prepareWhatsAppDispatch({supabase,workspaceId,phone:to,snapshotDeadlineMs:dispatchDeadline?.()});
     const claimInput={workspaceId,phone:to,kind,messageId:inboundId,...(audience==='owner'?{audience,phase}:{})};
@@ -416,7 +464,7 @@ export function createWhatsAppOutbound({
       const finalAuthority=await serviceAuthority(authorityInput);
       if(!finalAuthority.allowed)return denyPrepared({workspaceId,to,kind,key,reason:finalAuthority.reason,claimed:true,retryable:finalAuthority.retryable===true});
     }
-    return postMessage({workspaceId,to,kind,key,payload,admission,audience,lastInboundAt,authorizeTransport:async()=>{
+    return postMessage({workspaceId,to,kind,key,payload,admission,audience,lastInboundAt,textFallback,authorizeTransport:async()=>{
       if(workspaceId&&!await verifiedBusinessName(supabase,workspaceId,owner))return {allowed:false,reason:'business_name_changed'};
       if(env.WHATSAPP_COMMERCIAL_OUTBOUND_ENABLED==='true')return serviceAuthority(authorityInput);
       if(kind==='normal'){const current=audience==='owner'?{allowed:await authorizeOwnerPhone({supabase,workspaceId,phone:to})}:await getSendEligibility({supabase,workspaceId,phone:to,category:'invoice_updates'});return {...current,allowed:current.allowed&&(audience!=='customer'||current.customer?.id===customerId)};}
