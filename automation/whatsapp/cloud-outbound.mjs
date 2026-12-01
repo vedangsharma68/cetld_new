@@ -234,17 +234,16 @@ export function createWhatsAppOutbound({
         if(!release?.error&&release?.data===true)error.knownUnsent=true;
         throw error;
       }
-      const response=await fetchImpl(url,init);
-      // A definite Graph rejection permits one text send inside this invocation's
-      // handoff fence. A network error or uncertain response must never resend.
-      if(textFallback && response.status===400) {
+      return Promise.resolve(fetchImpl(url,init)).then(response=>{
+        // A definite Graph rejection permits one text send inside the same
+        // handoff fence. A network error or uncertain response never resends.
+        if(!textFallback||response.status!==400)return response;
         return send(textFallback,async(fallbackUrl,fallbackInit)=>{
           await verifyTransport();
           assertWindow();
           return fetchImpl(fallbackUrl,fallbackInit);
         });
-      }
-      return response;
+      });
     }:fetchImpl;
     let response;
     let transportStarted=false;

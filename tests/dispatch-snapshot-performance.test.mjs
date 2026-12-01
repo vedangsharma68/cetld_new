@@ -44,6 +44,7 @@ test('native snapshot preserves admission sets, memo isolation and live data whi
   t.diagnostic(JSON.stringify({invoices:1001,timings}));await db.query("set statement_timeout='5s'");
  });
  await t.test('scoped snapshot preserves all terms and stays within the same cold/warm budget',async()=>{
+  assert.equal((await db.query('select count(*)::int n from invoices where workspace_id=$1',[ws])).rows[0].n,1001);
   const before=(await db.query('select whatsapp_dispatch_privacy_snapshot($1,$2) value',[ws,phone])).rows[0].value;
   const scopeMigration='20261201090000_whatsapp_dispatch_term_scope.sql';
   await db.query(await readFile(new URL('../supabase/migrations/'+scopeMigration,import.meta.url),'utf8'));

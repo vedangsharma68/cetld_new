@@ -52,8 +52,11 @@ test('round7 owner handler retains rejected competing totals and blocks confirma
           assert.ok(action.unresolvedFields.includes('total'),document);
           assert.ok(action.missingFields.includes('total'));
           assert.equal(reply.buttons,undefined);
-          for (const evidence of ['21370',continuation,'20060']) assert.ok(reply.answer.includes(evidence),reply.answer);
-          assert.match((await f.turn('yes')).answer,/If your business issued this invoice/);
+          for (const evidence of ['21370',continuation,'20060']) {
+            assert.ok(action.printedEvidence.total.text.includes(evidence),evidence);
+            assert.ok(!reply.answer.includes(evidence),reply.answer);
+          }
+          assert.match((await f.turn('yes')).answer,/Total: not found/);
           assert.equal(await f.count(),0);
         } finally {await f.close();}
       }
@@ -72,8 +75,8 @@ test('round7 owner handler retains rejected optional monetary occurrences alongs
       assert.ok(action.unresolvedFields.includes(field),label);
       assert.equal(action.stage,'incomplete');
       assert.equal(reply.buttons,undefined);
-      assert.match(reply.answer,/21370/);
-      assert.match(reply.answer,/₹7.25/);
+      assert.match(action.printedEvidence[field].text,/21370.*₹7\.25/);
+      assert.doesNotMatch(reply.answer,/21370|₹7\.25/);
       assert.equal(await f.count(),0);
     } finally {await f.close();}
   }
@@ -96,7 +99,8 @@ test('round7 owner handler retains all candidates in three-plus mixed-separator 
           assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,...amounts].sort((a,b)=>a-b));
           assert.equal(action.stage,'incomplete');
           assert.equal(reply.buttons,undefined);
-          for (const amount of [20060,...amounts]) assert.ok(reply.answer.includes(String(amount)),reply.answer);
+          assert.match(reply.answer,/Total: not found/);
+          for (const amount of [20060,...amounts]) assert.ok(!reply.answer.includes(String(amount)),reply.answer);
           assert.equal(await f.count(),0);
         } finally {await f.close();}
       }
@@ -130,15 +134,15 @@ for (const colon of [true, false]) {
         assert.ok(action.conflictingFields.includes('total'),buyerLine);
         assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,21000],buyerLine);
         assert.equal(reply.buttons,undefined,buyerLine);
-        assert.match(reply.answer,/21000/);
-        assert.match(reply.answer,/20060/);
+        assert.match(reply.answer,/Total: not found/);
+        assert.doesNotMatch(reply.answer,/21000|20060/);
         assert.equal(await f.count(),0);
       } finally {await f.close();}
     }
   });
 }
 
-test('round4 owner handler exposes separated total conflicts and blocks signed confirmation', async () => {
+test('round4 owner handler retains separated total conflicts and blocks signed confirmation', async () => {
   for (const separator of [' | ', ' ; ', ' / ']) {
     const f=await fixture();
     try {
@@ -150,8 +154,8 @@ test('round4 owner handler exposes separated total conflicts and blocks signed c
       assert.ok(action.conflictingFields.includes('total'));
       assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,21000]);
       assert.equal(reply.buttons,undefined);
-      assert.match(reply.answer,/21000/);
-      assert.match(reply.answer,/20060/);
+      assert.match(reply.answer,/Total: not found/);
+      assert.doesNotMatch(reply.answer,/21000|20060/);
       assert.equal(await f.count(),0);
     } finally {await f.close();}
   }
