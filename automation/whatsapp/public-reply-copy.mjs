@@ -22,7 +22,7 @@ export const OFFLINE_REVIEW_LABELS = {
 
 export const OFFLINE_SUMMARY_LABELS = {
   invoiceNumber:'🧾 Invoice no.: ', customerName:'👤 Customer: ', invoiceDate:'🗓️ Invoice date: ',
-  dueDate:'⏳ Due date: ', tax:'💰 Tax: ', total:'💰 Total: ',
+  dueDate:'⏳ Due date: ', tax:'💰 Tax: ', total:'💰 Total: ', lineItems:'Line items: ',
 };
 export const OFFLINE_CAPTION_NOTE = ' (from your caption)';
 export const OFFLINE_MISSING_VALUE = 'not found';
@@ -68,7 +68,7 @@ export function offlineReviewTextFallback(body) {
 const wholeReviewLines = new Set([
   OFFLINE_REVIEW_HEADER, OFFLINE_LEGACY_REVIEW_HEADER, OFFLINE_DIRECTION_PROMPT, OFFLINE_LINE_ITEMS_PROMPT,
   OFFLINE_DIRECTION_TEXT_FALLBACK, 'If your business issued this invoice, reply “We issued this invoice”.',
-  OFFLINE_BLOCKED_PROMPT, OFFLINE_NOT_SAVED, OFFLINE_REVIEW_READY, OFFLINE_TYPED_CHOICES,
+  OFFLINE_BLOCKED_PROMPT, OFFLINE_NOT_SAVED, OFFLINE_REVIEW_READY, OFFLINE_TYPED_CHOICES, OFFLINE_REVIEW_TOO_LONG,
   ...Object.values(OFFLINE_DRAFT_DETAIL_PROMPTS), ...Object.values(OFFLINE_VALIDATION_PROMPTS),
   OFFLINE_CONFIRM_PROMPT+' Tap Confirm or Cancel.',
   OFFLINE_CONFIRM_PROMPT+' Reply yes to confirm, or cancel.',

@@ -1,0 +1,84 @@
+import {createCanvas} from '@napi-rs/canvas';
+import sharp from 'sharp';
+
+export function smartGstInvoice() {
+  const canvas = createCanvas(1000,1080);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle='white';
+  ctx.fillRect(0,0,1000,1080);
+  ctx.fillStyle='#161616';
+  ctx.strokeStyle='#333';
+  ctx.lineWidth=1.25;
+  const text=(value,x,y,size=21,bold=false)=>{
+    ctx.font=`${bold?'bold ':''}${size}px sans-serif`;
+    ctx.fillText(value,x,y);
+  };
+  const rule=(x,y,right,bottom)=>{ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(right,bottom);ctx.stroke();};
+  text('TAX INVOICE',392,62,33,true);
+  text('Gujarat Freight Tools',44,106,31,true);
+  text('Mumbai, Maharashtra',44,140);
+  text('PAN: 26CORPP3939N1',44,170);
+  ctx.strokeRect(36,194,928,210);
+  rule(557,194,557,404);
+  text('Customer Detail',48,226,23,true);
+  text('M/S Shiv Engineering',48,259,23,true);
+  text('Sumel Business Park 7, Kochi, Kerala - 380023',48,293,20);
+  text('Phone: 9878789878',48,325);
+  text('GSTIN: 32AABBA7890B1ZB',48,357);
+  text('Place of supply: Kerala (32)',48,389);
+  text('Invoice No. GST-3425-26',577,227,23,true);
+  text('Invoice Date: 23-Jul-2025',577,261);
+  text('Challan No. 33',577,294);
+  text('E-Way Bill: 78456378',577,327);
+  ctx.strokeRect(36,432,928,214);
+  for (const y of [470,524,565,606]) rule(36,y,964,y);
+  for (const x of [83,508,590,691,818]) rule(x,432,x,565);
+  text('Sr',49,459);
+  text('Description',94,459,22,true);
+  text('HSN',518,459);
+  text('Qty',602,459);
+  text('Rate',706,459);
+  text('Amount',850,459);
+  text('1',49,504);
+  text('Bosch All-in-One Metal Hand Tool Kit',94,504,20);
+  text('8302',518,504);
+  text('1 NOS',601,504);
+  text('2,535.00',707,504);
+  text('2,535.00',850,504);
+  text('2',49,551);
+  text('Taparia Universal Tool Kit',94,551,20);
+  text('8302',518,551);
+  text('1 NOS',601,551);
+  text('1,270.00',707,551);
+  text('1,270.00',850,551);
+  text('Taxable Value',49,592);
+  text('3,805.00',850,592);
+  text('IGST (18.00%)',49,632);
+  text('684.90',850,632);
+  ctx.strokeRect(36,646,928,44);
+  text('Total',49,678,26,true);
+  text('2 NOS',601,678);
+  text('₹ 4,490.00',820,678,24,true);
+  text('Total in words: FOUR THOUSAND FOUR HUNDRED AND NINETY RUPEES ONLY',44,726,19);
+  text('Tax Summary',44,772,22,true);
+  ctx.strokeRect(36,788,928,108);
+  for (const y of [825,860]) rule(36,y,964,y);
+  text('HSN / SAC',49,813);
+  text('Taxable Value',249,813);
+  text('IGST Rate',495,813);
+  text('IGST Amount',680,813);
+  text('8302',49,850);
+  text('3,805.00',249,850);
+  text('18.00%',495,850);
+  text('684.90',680,850);
+  text('Total',49,886);
+  text('684.90',680,886);
+  text('Total Tax in words: SIX HUNDRED AND EIGHTY-FOUR RUPEES AND NINETY PAISA ONLY',44,928,18);
+  text('Bank: ICICI Surate',44,984);
+  text('UPI: ifox@icici',44,1018);
+  return canvas.toBuffer('image/png');
+}
+
+export async function softSmartGstInvoice() {
+  return sharp(smartGstInvoice()).blur(1.6).linear(0.32,155).png().toBuffer();
+}

@@ -24,7 +24,7 @@ export const OFFLINE_CANCEL_REPLY = /^\s*(?:no|cancel|never mind|nevermind|disca
 export function offlineDirectionEvidence(message) {
   // Accept a complete closed assertion, optionally followed by a closed intake
   // request. Unconsumed prefix/interposed/suffix prose cannot authorize saving.
-  return /^\s*(?:(?:we|i|our business|my business)\s+(?:have\s+)?(?:issued|sent|created|made)\s+(?:it|(?:(?:this|that|the)\s+)?invoice)|issued by (?:us|me|our business))[.!]?\s*(?:(?:please )?(?:log|save|record) (?:it|this invoice)[.!]?)?\s*$/i.test(message);
+  return /^\s*(?:(?:we|i|our business|my business)\s+(?:have\s+)?(?:issued|sent|created|made)\s+(?:it|(?:(?:this|that|the)\s+)?invoice)|(?:i|we)\s+issued\s+this|issued by (?:us|me|our business))[.!]?\s*(?:(?:please )?(?:log|save|record) (?:it|this invoice)[.!]?)?\s*$/i.test(message);
 }
 
 function offlineDirectionWithdrawal(message) {
@@ -109,9 +109,10 @@ export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, me
     && field !== 'direction' && (field !== 'lineItems' || extracted[field].value.length || extracted?.printedEvidence?.lineItems)).map(([field]) => [field,
     {value:structuredClone(extracted[field].value), confidence:extracted[field].confidence,
       ...(extracted.printedEvidence?.[field] ? {text:extracted.printedEvidence[field]} : {}),
+      ...(extracted.monetaryEvidence?.[field]?.corroborated===true && extracted[field].value!=null ? {corroborated:true} : {}),
       ...(extracted.conflictingValues?.[field] ? {candidates:extracted.conflictingValues[field]} : {})}]));
   return resolveOfflineReview({type:'invoice_review_draft', extractionRoute:'offline', sourceMessageId, invoice,
-    printedEvidence, confirmationFields:Object.keys(keys).filter(field => (extracted?.[field]?.confidence ?? 0) < .75),
+    printedEvidence, ...(extracted?.invoiceDetails ? {invoiceDetails:structuredClone(extracted.invoiceDetails)} : {}), confirmationFields:Object.keys(keys).filter(field => (extracted?.[field]?.confidence ?? 0) < .75),
     conflictingFields:extracted?.conflictingFields || [],
     unresolvedFields:[...new Set([...(extracted?.unresolvedFields || []), ...(dueDateFact?.unresolved ? ['dueDate'] : [])])],
     ownerProvidedFacts, assumptions,
@@ -172,7 +173,7 @@ function displayedAmount(action, field) {
   const evidence = action.printedEvidence?.[field]?.text;
   // Older retained drafts can contain a sum of component taxes with no
   // printed aggregate. Recheck support across the whole row, including wraps.
-  if (evidence && !action.ownerProvidedFacts?.[field] && parseOfflineInvoiceText(evidence)[field]?.value!==value)
+  if (evidence && !action.ownerProvidedFacts?.[field] && !action.printedEvidence[field].corroborated && parseOfflineInvoiceText(evidence)[field]?.value!==value)
     return OFFLINE_MISSING_VALUE;
   const currency = action.invoice?.currency;
   return isSupportedCurrency(currency) ? `${currency} ${value}` : String(value);
@@ -197,10 +198,14 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
     OFFLINE_SUMMARY_LABELS.dueDate+shown(invoice.dueDate)+(fromCaption?OFFLINE_CAPTION_NOTE:''),
     OFFLINE_SUMMARY_LABELS.tax+displayedAmount(action,'tax'),
     OFFLINE_SUMMARY_LABELS.total+displayedAmount(action,'total'),
+    ...(invoice.lineItems?.length ? [OFFLINE_SUMMARY_LABELS.lineItems+invoice.lineItems.length] : []),
   ];
   const missing = action.missingFields || [];
   const issues = action.validationIssues || [];
-  if (issues.includes('OFFLINE_REVIEW_TOO_LONG')) return OFFLINE_REVIEW_TOO_LONG;
+  if (issues.includes('OFFLINE_REVIEW_TOO_LONG')) {
+    if (!buttonsAvailable) return OFFLINE_REVIEW_TOO_LONG;
+    lines.push(OFFLINE_REVIEW_TOO_LONG);
+  }
   if (missing.includes('direction')) lines.push(OFFLINE_DRAFT_DETAIL_PROMPTS.direction);
   if (missing.includes('lineItems')) lines.push(OFFLINE_LINE_ITEMS_PROMPT);
   if (missing.some(field=>field!=='direction'&&field!=='lineItems')) lines.push(OFFLINE_DRAFT_DETAIL_PROMPTS.details);

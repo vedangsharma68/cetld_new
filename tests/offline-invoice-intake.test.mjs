@@ -338,7 +338,7 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       f.setPrinted('Invoice No: INV-TOO-LONG\nBill To: Northwind\nInvoice Date: 2026-10-20\nTotal: INR 6000\nDescription Qty Rate Amount\n'+
         Array.from({length:60},(_,i)=>`Detailed service description number ${i} 1 100 100`).join('\n'));
       const reply=await f.turn('log invoice',{media:{bytes:png,mimeType:'image/png'}});
-      assert.match(reply.answer,/too much printed detail/);assert.equal(reply.buttons,undefined);
+      assert.match(reply.answer,/too much printed detail/);assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices);
       await f.turn('We issued this invoice');await f.turn('yes');
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(review.action.stage,'incomplete');assert.equal(review.action.invoice.lineItems.length,60);
