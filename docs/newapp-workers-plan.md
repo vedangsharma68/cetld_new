@@ -25,3 +25,30 @@ Sources also include `migration-evidence/{feature-parity,cutover-blockers,lifecy
 4. Expire due pending proposals under row locks using the database clock. Retain history and avoid unverified review-specific expiry.
 5. Sweep eligible terminal worker records with a bounded batch and preserve identity and protected evidence. Keep the existing invoice storage sweeper and other data retention paths gated as before.
 6. Run unit and isolated PostgreSQL integration tests, then full project checks. Keep the new branch and PR isolated from the migration and repair branches. Leave Vercel's empty cron list and automatic deployment setting intact.
+
+## Running the test workers
+
+The supported worker entry point is a single bounded CLI tick. Apply the candidate app migrations to a fresh local database named `cetld_workers_test`, then run the separate Drizzle fixture migration. The database URL must use literal IPv4 loopback and the dedicated database name. `APP_ENV` must be `test` and the application dispatch fence must remain off. The worker constructor never uses the main app's database URL.
+
+```sh
+export APP_ENV=test
+export DISPATCH_ENABLED=false
+export NEWAPP_WORKER_DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:55432/cetld_workers_test
+node --conditions=react-server --import tsx scripts/migration/setup-worker-fixture.ts
+node --conditions=react-server --import tsx scripts/migration/run-worker.ts outbound
+node --conditions=react-server --import tsx scripts/migration/run-worker.ts outbound --fake-send
+```
+
+Set the five independent flags to the exact value `true` as needed. They all default off.
+
+| Tick | Flag |
+| --- | --- |
+| `outbound` | `NEWAPP_WORKER_OUTBOUND` |
+| `inbound` | `NEWAPP_WORKER_INBOUND` |
+| `reminders` | `NEWAPP_WORKER_REMINDERS` |
+| `expiry` | `NEWAPP_WORKER_EXPIRY` |
+| `retention` | `NEWAPP_WORKER_RETENTION` |
+
+For CLI logging, supply the normal Next app environment with synthetic settings. `npm test` creates its own fresh PostgreSQL server and does not need a pre-existing test database. Its worker integration suite shows how to seed a synthetic recipient and approval occurrence, enqueue a reply or inbox event, and run the ticks. There is no HTTP producer or scheduler registration. The outbound tick defaults to read-only dry run. A fake send is a receipt row without a phone number or message body. An unknown failure rolls back its transaction so the queue entry is still available. Typed transient failures back off up to five attempts and exhausted or permanently rejected items stay visible. A settlement or cancellation committed before fake acceptance wins through the invoice lock and final check. Once a receipt commits it remains part of the test ledger.
+
+Use an authenticated Next session and `Authorization: Bearer <NEWAPP_WORKER_HEALTH_SECRET>` to read `GET /api/internal/workers/<tick>/health`. Use a separate local operator secret of at least 32 characters. Responses expose only status and aggregate counts. A failed worker dependency or retained review backlog returns HTTP 503. Queue counts refer to the fixture database. The retention worker soft-archives completed synthetic pings after 30 days and retains their event keys for replay.

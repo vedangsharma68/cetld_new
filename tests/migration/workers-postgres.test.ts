@@ -1,0 +1,534 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { resolve } from "node:path";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { eq, sql } from "drizzle-orm";
+import postgres from "postgres";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
+import {
+  customers,
+  invoices,
+  invoiceLifecycleProposals,
+  users,
+  workspaces,
+} from "@/server/db/schema";
+import { workerFlags, type WorkerEnv } from "@/server/modules/workers/config";
+import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
+import {
+  dispatchOne,
+  enqueueReply,
+  recordFakeReceipt,
+  TransportError,
+} from "@/server/modules/workers/dispatch";
+import { getWorkerHealth } from "@/server/modules/workers/health";
+import { enqueueInbound } from "@/server/modules/workers/inbound";
+import {
+  inbox,
+  outbox,
+  receipts,
+  recipients,
+  reminders,
+} from "@/server/modules/workers/schema";
+import { runWorker } from "@/server/modules/workers/runtime";
+
+let native: Awaited<ReturnType<typeof createNativePostgresFixture>> | undefined;
+let connection: ReturnType<typeof openWorkerDatabase> | undefined;
+let db: WorkerDb;
+let env: WorkerEnv;
+const past = new Date("2020-01-01T00:00:00Z");
+const future = new Date("2099-01-01T00:00:00Z");
+
+async function freeLoopbackPort() {
+  const server = createServer();
+  await new Promise<void>((ready, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", ready);
+  });
+  const address = server.address();
+  await new Promise<void>((done, reject) =>
+    server.close((error) => (error ? reject(error) : done())),
+  );
+  if (!address || typeof address === "string")
+    throw new Error("No loopback fixture port");
+  return address.port;
+}
+
+beforeAll(async () => {
+  const require = createRequire(import.meta.url);
+  const nativeEntry = require.resolve(
+    `@embedded-postgres/${process.platform}-${process.arch}`,
+  );
+  // This pinned dependency ships symlink metadata when npm ci ignores scripts.
+  execFileSync(process.execPath, [
+    resolve(nativeEntry, "../../scripts/hydrate-symlinks.js"),
+  ]);
+  const port = await freeLoopbackPort();
+  native = await createNativePostgresFixture({ port });
+  await native.initialise();
+  await native.start();
+  const baseUrl = `postgresql://postgres:local-fixture-only@127.0.0.1:${port}`;
+  const admin = postgres(`${baseUrl}/postgres`, { ssl: false });
+  try {
+    await admin`create database cetld_workers_test`;
+  } finally {
+    await admin.end();
+  }
+  env = {
+    APP_ENV: "test",
+    NEWAPP_WORKER_DATABASE_URL: `${baseUrl}/cetld_workers_test`,
+    NEWAPP_WORKER_HEALTH_SECRET: "local-worker-health-fixture-secret",
+    ...Object.fromEntries(
+      Object.values(workerFlags).map((flag) => [flag, "true"]),
+    ),
+  };
+  connection = openWorkerDatabase(env);
+  db = connection.db;
+  await migrate(db, { migrationsFolder: "src/server/db/migrations" });
+  await migrate(db, {
+    migrationsFolder: "src/server/modules/workers/migrations",
+    migrationsSchema: "worker_fixture_history",
+  });
+}, 45000);
+
+afterAll(async () => {
+  try {
+    await connection?.close();
+  } finally {
+    await native?.stop();
+  }
+});
+
+beforeEach(async () => {
+  await db.execute(sql`truncate table public.users cascade`);
+});
+
+async function seed() {
+  const [owner] = await db
+    .insert(users)
+    .values({ email: `${randomUUID()}@fixture.invalid` })
+    .returning();
+  const [workspace] = await db
+    .insert(workspaces)
+    .values({ name: "Fixture", ownerId: owner.id })
+    .returning();
+  const workspaceId = workspace.id;
+  const [customer] = await db
+    .insert(customers)
+    .values({ workspaceId, name: "Synthetic recipient" })
+    .returning();
+  const [recipient] = await db
+    .insert(recipients)
+    .values({ workspaceId, customerId: customer.id, consentedAt: past })
+    .returning();
+  const [invoice] = await db
+    .insert(invoices)
+    .values({
+      workspaceId,
+      ownerId: owner.id,
+      customerId: customer.id,
+      invoiceNumber: randomUUID(),
+      amount: "125.00",
+      currency: "INR",
+      dueDate: "2020-01-01",
+      financialStatus: "sent",
+      followupState: "scheduled",
+      nextFollowUpAt: past,
+      automationVersion: 1n,
+      lifecycleRiskVerified: true,
+      metadata: { invoice_direction: "receivable" },
+    })
+    .returning();
+  const [occurrence] = await db
+    .insert(reminders)
+    .values({
+      workspaceId,
+      recipientId: recipient.id,
+      invoiceId: invoice.id,
+      scheduledFor: past,
+      revision: invoice.revision,
+      epoch: invoice.automationVersion,
+    })
+    .returning();
+  return {
+    workspaceId,
+    recipientId: recipient.id,
+    ownerId: owner.id,
+    invoice,
+    occurrence,
+  };
+}
+
+it("reuses an outbound key, never mutates data during dry run, and claims only one send concurrently", async () => {
+  const { workspaceId, recipientId } = await seed();
+  const key = randomUUID();
+  const id = await db.transaction((tx) =>
+    enqueueReply(tx, { workspaceId, recipientId, key }),
+  );
+  expect(
+    await db.transaction((tx) =>
+      enqueueReply(tx, { workspaceId, recipientId, key }),
+    ),
+  ).toBe(id);
+  expect(await runWorker("outbound", env)).toEqual({
+    status: "ok",
+    mode: "dry-run",
+    candidates: 1,
+  });
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect((await db.select().from(outbox))[0]).toMatchObject({
+    state: "queued",
+    attempts: 0,
+  });
+  const outcomes = await Promise.all([
+    runWorker("outbound", env, { fakeSend: true }),
+    runWorker("outbound", env, { fakeSend: true }),
+  ]);
+  expect(outcomes).toContainEqual({ status: "ok", mode: "fake-send", sent: 1 });
+  expect(outcomes).toContainEqual({ status: "ok", mode: "fake-send" });
+  expect(await db.select().from(receipts)).toMatchObject([{ outboxId: id }]);
+  expect(await db.select().from(outbox)).toMatchObject([
+    { state: "sent", attempts: 1 },
+  ]);
+});
+
+it("rolls back a partial fake send and retries a typed failure with the same key", async () => {
+  const { workspaceId, recipientId } = await seed();
+  const key = randomUUID();
+  const id = await db.transaction((tx) =>
+    enqueueReply(tx, { workspaceId, recipientId, key }),
+  );
+  await expect(
+    dispatchOne(db, async (tx, job) => {
+      await recordFakeReceipt(tx, job);
+      throw new Error("simulated worker interruption");
+    }),
+  ).rejects.toThrow("simulated worker interruption");
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect(await db.select().from(outbox)).toMatchObject([
+    { state: "queued", attempts: 0, key },
+  ]);
+
+  expect(
+    await dispatchOne(db, async (tx, job) => {
+      await recordFakeReceipt(tx, job);
+      throw new TransportError("FAKE_TEMPORARY");
+    }),
+  ).toBe("retry");
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect(await db.select().from(outbox)).toMatchObject([
+    { state: "queued", attempts: 1, errorCode: "FAKE_TEMPORARY" },
+  ]);
+  expect(await dispatchOne(db)).toBe("idle");
+  await db.update(outbox).set({ availableAt: past }).where(eq(outbox.id, id));
+  expect(await dispatchOne(db)).toBe("sent");
+  expect(await dispatchOne(db)).toBe("idle");
+  expect(await db.select().from(receipts)).toMatchObject([{ outboxId: id }]);
+
+  await db.transaction((tx) =>
+    enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+  );
+  expect(
+    await dispatchOne(db, async () => {
+      throw new TransportError("FAKE_REJECTED");
+    }),
+  ).toBe("failed");
+  const auth = new Request("http://localhost", {
+    headers: { authorization: `Bearer ${env.NEWAPP_WORKER_HEALTH_SECRET}` },
+  });
+  const health = await getWorkerHealth(auth, "outbound", env);
+  expect(health.status).toBe(503);
+  expect(await health.json()).toEqual({
+    status: "degraded",
+    pending: 0,
+    review: 1,
+  });
+});
+
+it("deduplicates inbound events, persists STOP before acknowledgement, and retains unsupported work", async () => {
+  const { workspaceId, recipientId } = await seed();
+  const createReply = () =>
+    db.transaction((tx) =>
+      enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+    );
+  const accepted = await createReply();
+  expect(await dispatchOne(db)).toBe("sent");
+  const delivery = {
+    workspaceId,
+    recipientId,
+    key: randomUUID(),
+    kind: "delivery_observed",
+    outboxId: accepted,
+  } as const;
+  const observe = () => db.transaction((tx) => enqueueInbound(tx, delivery));
+  const ids = await Promise.all([observe(), observe()]);
+  expect(ids[0]).toBe(ids[1]);
+  await expect(
+    db.transaction((tx) =>
+      enqueueInbound(tx, {
+        workspaceId,
+        recipientId,
+        key: delivery.key,
+        kind: "unsupported",
+      }),
+    ),
+  ).rejects.toThrow("INBOUND_IDEMPOTENCY_CONFLICT");
+  await db.transaction((tx) =>
+    enqueueInbound(tx, {
+      workspaceId,
+      recipientId,
+      key: randomUUID(),
+      kind: "unsupported",
+    }),
+  );
+  const blocked = await createReply();
+  await db.transaction((tx) =>
+    enqueueInbound(tx, {
+      workspaceId,
+      recipientId,
+      key: randomUUID(),
+      kind: "opt_out",
+    }),
+  );
+  expect(await dispatchOne(db)).toBe("blocked");
+  expect(
+    await db.select().from(outbox).where(eq(outbox.id, blocked)),
+  ).toMatchObject([{ errorCode: "CONSENT_REVOKED" }]);
+  expect(await runWorker("inbound", env)).toEqual({
+    status: "ok",
+    done: 2,
+    review: 1,
+  });
+  expect(await runWorker("inbound", env)).toEqual({ status: "ok" });
+  expect(await db.select().from(receipts)).toMatchObject([
+    { outboxId: accepted, observedAt: expect.any(Date) },
+  ]);
+  expect(
+    await db.select().from(inbox).where(eq(inbox.state, "review")),
+  ).toMatchObject([{ errorCode: "UNSUPPORTED_EVENT" }]);
+});
+
+it("schedules and accepts an approved occurrence once without touching invoice fields", async () => {
+  const { occurrence, invoice } = await seed();
+  await Promise.all([runWorker("reminders", env), runWorker("reminders", env)]);
+  expect(await db.select().from(outbox)).toMatchObject([
+    { key: occurrence.id, state: "queued" },
+  ]);
+  await runWorker("outbound", env, { fakeSend: true });
+  await runWorker("reminders", env);
+  await runWorker("outbound", env, { fakeSend: true });
+  expect(await db.select().from(receipts)).toHaveLength(1);
+  expect(await db.select().from(reminders)).toMatchObject([{ state: "sent" }]);
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+});
+
+it.each([
+  ["cancelled", { followupState: "cancelled" }, "REMINDER_INELIGIBLE"],
+  [
+    "paid",
+    { financialStatus: "paid", amountPaid: "125.00" },
+    "REMINDER_INELIGIBLE",
+  ],
+  [
+    "fully settled with stale status",
+    { amountPaid: "125.00" },
+    "REMINDER_INELIGIBLE",
+  ],
+  ["another revision", { notes: "Updated fixture" }, "REMINDER_STALE"],
+  ["another epoch", { automationVersion: 2n }, "REMINDER_STALE"],
+  [
+    "external payment authority",
+    { externalProvider: "fixture" },
+    "REMINDER_INELIGIBLE",
+  ],
+] as const)(
+  "blocks a queued reminder after %s",
+  async (_name, update, code) => {
+    const { invoice } = await seed();
+    expect(await runWorker("reminders", env)).toMatchObject({ queued: 1 });
+    await db.update(invoices).set(update).where(eq(invoices.id, invoice.id));
+    expect(await runWorker("outbound", env, { fakeSend: true })).toMatchObject({
+      blocked: 1,
+    });
+    expect(await db.select().from(receipts)).toEqual([]);
+    expect(await db.select().from(reminders)).toMatchObject([
+      { state: "blocked", errorCode: code },
+    ]);
+  },
+);
+
+it("catches payment that commits while dispatch waits on the invoice lock", async () => {
+  const { invoice } = await seed();
+  await runWorker("reminders", env);
+  const updated = Promise.withResolvers<void>();
+  const allowCommit = Promise.withResolvers<void>();
+  const payment = db.transaction(async (tx) => {
+    await tx
+      .update(invoices)
+      .set({ financialStatus: "paid", amountPaid: "125.00" })
+      .where(eq(invoices.id, invoice.id));
+    updated.resolve();
+    await allowCommit.promise;
+  });
+  await updated.promise;
+  const dispatch = dispatchOne(db);
+  try {
+    await expect
+      .poll(
+        async () => {
+          const [row] = await db.execute<{ waiting: boolean }>(sql`
+        select exists (
+          select 1 from pg_stat_activity
+          where wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0
+          and query like '%for share'
+        ) as waiting`);
+          return row.waiting;
+        },
+        { interval: 20, timeout: 1400 },
+      )
+      .toBe(true);
+  } finally {
+    allowCommit.resolve();
+    await payment;
+    await dispatch;
+  }
+  expect(await dispatch).toBe("blocked");
+  expect(await db.select().from(receipts)).toEqual([]);
+});
+
+it("expires only due pending actions and retains their proof", async () => {
+  const { invoice, workspaceId, ownerId } = await seed();
+  const proposals = invoiceLifecycleProposals;
+  const common = {
+    workspaceId,
+    ownerId,
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    revision: "0",
+    hadPayment: false,
+    hadSentReminder: false,
+    snapshot: { fixture: true },
+  };
+  await db.insert(proposals).values([
+    { ...common, idempotencyKey: "due", expiresAt: past },
+    { ...common, idempotencyKey: "future", expiresAt: future },
+    {
+      ...common,
+      idempotencyKey: "cancelled",
+      expiresAt: past,
+      state: "cancelled",
+    },
+  ]);
+  expect(await runWorker("expiry", env)).toEqual({ status: "ok", expired: 1 });
+  expect(await runWorker("expiry", env)).toEqual({ status: "ok", expired: 0 });
+  expect(await db.select().from(proposals)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        idempotencyKey: "due",
+        state: "expired",
+        snapshot: { fixture: true },
+      }),
+      expect.objectContaining({ idempotencyKey: "future", state: "pending" }),
+      expect.objectContaining({
+        idempotencyKey: "cancelled",
+        state: "cancelled",
+      }),
+    ]),
+  );
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+});
+
+it("archives only old completed pings and retains event identity and protected evidence", async () => {
+  const { workspaceId, recipientId, invoice } = await seed();
+  const ping = {
+    workspaceId,
+    recipientId,
+    key: randomUUID(),
+    kind: "ping",
+  } as const;
+  const pingId = await db.transaction((tx) => enqueueInbound(tx, ping));
+  const freshId = await db.transaction((tx) =>
+    enqueueInbound(tx, { ...ping, key: randomUUID() }),
+  );
+  const proofId = await db.transaction((tx) =>
+    enqueueInbound(tx, { ...ping, key: randomUUID(), kind: "opt_out" }),
+  );
+  await runWorker("inbound", env);
+  await db.update(inbox).set({ finishedAt: past }).where(eq(inbox.id, pingId));
+  await db.update(inbox).set({ finishedAt: past }).where(eq(inbox.id, proofId));
+  expect(await runWorker("retention", env)).toEqual({
+    status: "ok",
+    archived: 1,
+  });
+  expect(await runWorker("retention", env)).toEqual({
+    status: "ok",
+    archived: 0,
+  });
+  expect(await db.transaction((tx) => enqueueInbound(tx, ping))).toBe(pingId);
+  expect(await db.select().from(inbox)).toHaveLength(3);
+  expect(await db.select().from(inbox)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: pingId, archivedAt: expect.any(Date) }),
+      expect.objectContaining({ id: freshId, archivedAt: null }),
+      expect.objectContaining({ id: proofId, archivedAt: null }),
+    ]),
+  );
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+});
+
+it("retains a blocked occurrence when payment commits before the scheduler", async () => {
+  const { invoice } = await seed();
+  await db
+    .update(invoices)
+    .set({ financialStatus: "paid", amountPaid: "125.00" })
+    .where(eq(invoices.id, invoice.id));
+  expect(await runWorker("reminders", env)).toEqual({
+    status: "ok",
+    blocked: 1,
+  });
+  expect(await runWorker("reminders", env)).toEqual({ status: "ok" });
+  expect(await db.select().from(outbox)).toEqual([]);
+  expect(await db.select().from(reminders)).toMatchObject([
+    { state: "blocked", errorCode: "REMINDER_INELIGIBLE" },
+  ]);
+});
+
+it("preserves a fixture cancellation made after queueing", async () => {
+  const { occurrence } = await seed();
+  await runWorker("reminders", env);
+  await db
+    .update(reminders)
+    .set({ state: "cancelled" })
+    .where(eq(reminders.id, occurrence.id));
+  expect(await runWorker("outbound", env, { fakeSend: true })).toMatchObject({
+    blocked: 1,
+  });
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect(await db.select().from(reminders)).toMatchObject([
+    { id: occurrence.id, state: "cancelled" },
+  ]);
+});
+
+it("reads every enabled worker health endpoint without mutating its queue", async () => {
+  await seed();
+  const request = new Request("http://localhost", {
+    headers: { authorization: `Bearer ${env.NEWAPP_WORKER_HEALTH_SECRET}` },
+  });
+  for (const [name, pending] of Object.entries({
+    outbound: 0,
+    inbound: 0,
+    reminders: 1,
+    expiry: 0,
+    retention: 0,
+  })) {
+    const response = await getWorkerHealth(request, name, env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok", pending, review: 0 });
+  }
+  expect(await db.select().from(reminders)).toMatchObject([
+    { state: "pending" },
+  ]);
+  expect(await db.select().from(outbox)).toEqual([]);
+});
