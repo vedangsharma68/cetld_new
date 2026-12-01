@@ -222,7 +222,7 @@ test('offline review displays exact amounts and keeps raw evidence out of the me
   const answer=offlineReviewClarification(review);
   assert.match(answer,/^🧾 Invoice no\.: AR-81$/m);
   assert.match(answer,/^👤 Customer: Arbor Finch Studio$/m);
-  assert.match(answer,/^📅 Invoice date: 2026-12-28$/m);
+  assert.match(answer,/^🗓️ Invoice date: 2026-12-28$/m);
   assert.match(answer,/^⏳ Due date: not found$/m);
   assert.match(answer,/^💰 Tax: INR 0$/m);
   assert.match(answer,/^💰 Total: INR 147536\.58$/m);
@@ -237,6 +237,36 @@ test('offline review displays exact amounts and keeps raw evidence out of the me
   },'tax-components');
   assert.equal(components.invoice.tax,18.15);
   assert.match(offlineReviewClarification(components),/^💰 Tax: not found$/m);
+});
+
+test('incomplete photo review offers signed edits and direction choices and replays the same list',async()=>{
+  const f=await fixture({navigation:true});
+  try {
+    const opts={media:{bytes:png,mimeType:'image/png'},messageId:'owner-photo-review'};
+    const review=await f.turn('Log this invoice',opts);
+    const titles=['Edit customer','Edit date','Edit amount','Issued by me','Received from a supplier'];
+    assert.deepEqual(review.buttons?.map(choice=>choice.title),titles);
+    assert.equal(review.answer.split('\n')[0],'Invoice review');
+    assert.match(review.answer,/^Did you issue this invoice or receive it from a supplier\?$/m);
+    assert.doesNotMatch(review.answer,/We issued this invoice|Reply yes/);
+    const first=await f.pending.loadInvoiceReview(f.scope);
+    assert.equal(first.action.stage,'incomplete');
+    f.restart();
+    const replay=await f.turn('Log this invoice',{...opts,replay:true});
+    assert.deepEqual(replay.buttons,review.buttons);
+    const receive=review.buttons.at(-1);
+    assert.match((await f.turn(receive.title,{interactionId:receive.id})).answer,/supplier invoice/i);
+    assert.equal(await f.count(),0);
+    const again=await f.turn('Log this invoice',{media:opts.media});
+    const issued=again.buttons.find(choice=>choice.title==='Issued by me');
+    assert.match((await f.turn(receive.title,{interactionId:receive.id})).answer,/expired or changed/);
+    const proposal=await f.turn(issued.title,{interactionId:issued.id});
+    assert.deepEqual(proposal.buttons?.map(choice=>choice.title),['Confirm','Edit customer','Edit date','Edit amount']);
+    const current=await f.pending.loadInvoiceReview(f.scope);
+    assert.equal(current.action.invoice.direction,'receivable');
+    assert.equal(current.action.stage,'proposal');
+    assert.equal(await f.count(),0);
+  } finally { await f.close(); }
 });
 
 test('signed list choices direct corrections and bind confirmation to the current pending version',async()=>{

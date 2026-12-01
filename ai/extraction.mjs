@@ -1,7 +1,7 @@
 import {SUPPORTED_TWO_DECIMAL_CURRENCIES} from '../currency-contract.mjs';
 import {extractPdfText} from './pdf-text.mjs';
 import {parsePdfInvoiceText, parsePrintedInvoicePaymentStatus, printedInvoiceNumber, isPlaceholderInvoiceNumber} from './pdf-invoice-parser.mjs';
-import {extractInvoiceFromImage, parseOfflineInvoiceText, isOfflineItemHeader, offlineSummaryLine} from './image-text.mjs';
+import {extractInvoiceFromImage, parseOfflineInvoiceText, offlineCurrencyCodes, isOfflineItemHeader, offlineSummaryLine} from './image-text.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const CONFIDENCE_THRESHOLD = 0.75;
@@ -408,10 +408,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     const validated = validateInvoiceExtractionResponse(facts);
     result = {...result,...validated,warnings:[...new Set([...(result.warnings||[]),...validated.warnings])]};
   }
-  const explicitCurrencies = new Set([...text.matchAll(/\b(INR|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|Rs\.?)\b/gi)]
-    .map(match=>/^RS\.?$/i.test(match[1]) ? 'INR' : match[1].toUpperCase()));
-  // The PDF parser can infer INR from a rupee symbol. The local review route
-  // requires an explicit currency code or Rs evidence, as the OCR parser does.
+  const explicitCurrencies = new Set([...offlineCurrencyCodes(text),...(localFacts.currencyCodes || [])]);
   if (result.currency?.value && !explicitCurrencies.has(result.currency.value)) result.currency={value:null,confidence:0};
   const payment = parsePrintedInvoicePaymentStatus(text);
   // Keep relevant source lines with each field; do not duplicate an entire
@@ -426,6 +423,12 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
   const printedEvidence = {};
   for (const [field, fact] of Object.entries(result)) {
     if (!fact || !Object.hasOwn(fact,'value')) continue;
+    const localEvidence = !usedPdfParser && (localFacts.monetaryEvidence?.[field]?.text
+      || (field==='currency' && localFacts.currencyEvidenceText));
+    if (localEvidence) {
+      printedEvidence[field] = localEvidence;
+      continue;
+    }
     const lines = evidenceLabels[field] ? sourceLines.filter(line=>evidenceLabels[field].test(line)) : [];
     if (fact.value != null && !lines.length) {
       const values = Array.isArray(fact.value) ? fact.value.map(item=>item.description) : [String(fact.value)];

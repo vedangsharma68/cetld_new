@@ -7,7 +7,7 @@ import {normalizeOwnerReceiptRef} from './owner-receipt-ref.mjs';
 
 const data=result=>{if(result?.error)throw result.error;return result?.data;};
 const epoch=clock=>{const value=clock();return value instanceof Date?value.getTime():Number(value);};
-import {offlineReviewTextFallback,OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY} from './public-reply-copy.mjs';
+import {isOfflineReviewListBody,OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY} from './public-reply-copy.mjs';
 export {OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY};
 export function normalizeOwnerActionRef(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['pendingId','pendingVersion'].includes(key)))return null;
@@ -39,7 +39,7 @@ export function createOwnerReplyStore({supabase,clock=()=>new Date(),env=process
       if(!action||action.workspace_id!==scope.workspaceId||action.phone!==scope.phone
         ||Number(action.id)!==ref.pendingId||Number(action.version)!==ref.pendingVersion||action.consumed_at)return [];
       return createOwnerActionButtons({scope:{workspaceId:scope.workspaceId,phone:scope.phone},action,env,clock,
-        includeInvoiceEdits:offlineReviewTextFallback(body)!==body,
+        includeInvoiceEdits:isOfflineReviewListBody(body),
         ...(/delete/.test(action.action?.type||'')?{confirmTitle:'Delete',cancelTitle:'Keep invoice'}:{})});
     }catch{return [];}
   };

@@ -4,7 +4,8 @@ import {ordinaryPart,privateOriginStart} from '../../ai/private-value-matcher.mj
 import {createPrivateChatMemory} from '../../ai/private-chat-memory.mjs';
 import {createPrivateChatProvider, localReviewTurn, privateChatSpans, privateChatTopic, PRIVATE_CHAT_REPLY, CHAT_UNAVAILABLE_REPLY} from '../../ai/private-chat.mjs';
 import {invoiceReadQuestion, retainedInvoiceRowsAnswer, customerInvoiceRows} from './private-invoice-read.mjs';
-import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY} from '../../ai/offline-invoice-review.mjs';
+import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_SUPPLIER_REPLY_INPUT} from '../../ai/offline-invoice-review.mjs';
+import {OFFLINE_SUPPLIER_REPLY} from './public-reply-copy.mjs';
 import {normalizeOwnerPhone,PHONE_FORMAT_GUIDANCE} from './owner-phone.mjs';
 import {AIProvider, sanitizeModelSettings} from '../../ai/provider.mjs';
 import {createWhatsAppAssistantChannel} from '../../ai/whatsapp-channel.mjs';
@@ -401,9 +402,10 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
     if (localReviewTurn(current?.action,message)) {
       if (!authorizeScope || !await authorizeScope({workspaceId,customerId,phone})) return 'Only the business owner can create or change invoices.';
       const action = current.action;
-      if (OFFLINE_CANCEL_REPLY.test(message) && ['incomplete','proposal'].includes(action.stage)) {
+      if ((OFFLINE_CANCEL_REPLY.test(message) || OFFLINE_SUPPLIER_REPLY_INPUT.test(message)) && ['incomplete','proposal'].includes(action.stage)) {
         const canceled = await pending.transitionInvoiceReview({...current,workspaceId,customerId,phone,fromStage:action.stage,action:{...action,stage:'canceled'}});
-        return canceled ? 'Invoice review canceled. Nothing was saved.' : 'That review changed. Check the current review.';
+        if (!canceled) return 'That review changed. Check the current review.';
+        return OFFLINE_SUPPLIER_REPLY_INPUT.test(message) ? OFFLINE_SUPPLIER_REPLY : 'Invoice review canceled. Nothing was saved.';
       }
       if (OFFLINE_CONFIRMATION_REPLY.test(message)) {
         if (action.stage !== 'proposal' && action.stage !== 'saved') return action.stage === 'incomplete' ? offlineReviewClarification(action) : 'That review cannot be confirmed. Send a new photo.';
