@@ -257,16 +257,17 @@ test('first photo sends a signed Meta list and every choice works through the we
     assert.equal(f.ocrCalls,1);
     const expired=await tap(first[3]);
     assert.match(expired.text.body,/expired or changed/);
-    const confirmed=await tap(ready[0]);
+    assert.match((await text('cancel')).text.body,/canceled/i);
+    const supplierRows=rows(await f.sendInbound(f.photo()));
+    assert.match((await tap(supplierRows[4])).text.body,/supplier invoice/);
+    assert.equal((await f.db.query('select count(*)::int n from invoices')).rows[0].n,0);
+
+    const issuedRows=rows(await f.sendInbound(f.photo()));
+    const confirmRows=rows(await tap(issuedRows[3]));
+    assert.equal(confirmRows[0].title,'Confirm');
+    const confirmed=await tap(confirmRows[0]);
     assert.match(confirmed.text.body,/Saved invoice/i);
     assert.equal(Number((await f.db.query('select total_amount from invoices')).rows[0].total_amount),4490);
-
-    for (const supplier of [false,true]) {
-      const choices=rows(await f.sendInbound(f.photo()));
-      const result=await tap(choices[supplier?4:3]);
-      if(supplier)assert.match(result.text.body,/supplier invoice/);
-      else assert.equal(rows(result)[0].title,'Confirm');
-    }
     assert.equal((await f.db.query('select count(*)::int n from invoices')).rows[0].n,1);
     assert.deepEqual(f.errors,[]);
   } finally { await f.close(); }
