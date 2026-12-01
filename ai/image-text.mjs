@@ -758,6 +758,18 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
 // Long straight rules can cause page segmentation to skip an entire header.
 // Remove only sustained dark runs, leaving short character strokes intact.
 function stripRulingLines(data,width,height) {
+  // A full-width rule distinguishes a ruled table from large typography.
+  // Do not touch vertical strokes on unruled letters or invoice numbers.
+  let ruled=false;
+  const horizontalRule=Math.floor(width*.35);
+  for (let y=0; y<height && !ruled; y++) {
+    let run=0;
+    for (let x=0; x<width; x++) {
+      run=data[y*width+x]<150 ? run+1 : 0;
+      if (run>=horizontalRule) { ruled=true; break; }
+    }
+  }
+  if (!ruled) return data;
   const clean=Buffer.from(data);
   for (const vertical of [false,true]) {
     const length=vertical?height:width;
@@ -833,7 +845,15 @@ function mergePhotoPasses(primary, alternate) {
   const itemKey = item => item.description.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
   const items = baseItems.map(item => {
     const matches=otherItems.filter(candidate=>itemKey(candidate)===itemKey(item));
-    return matches.length===1 ? {...mergeRecord(item,matches[0]),description:item.description} : item;
+    if (matches.length!==1) return item;
+    const other=matches[0];
+    const merged={...mergeRecord(item,other),description:item.description};
+    if (merged.unitPrice===null && merged.quantity>0 && merged.amount!==null) {
+      const prices=[item.unitPrice,other.unitPrice].filter(price=>price!==null
+        && Math.round(price*merged.quantity*100)===Math.round(merged.amount*100));
+      if (prices.length===1) merged.unitPrice=prices[0];
+    }
+    return merged;
   });
   const taxes=[...new Set([...first.taxes,...second.taxes].map(tax=>tax.type))].map(type=>{
     const a=first.taxes.find(tax=>tax.type===type), b=second.taxes.find(tax=>tax.type===type);
