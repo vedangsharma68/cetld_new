@@ -133,6 +133,24 @@ test('GST totals stay unavailable when garbled or inconsistent with the printed 
   }
   assert.equal(parseOfflineInvoiceText('Invoice Date: 31-Jull2025').invoiceDate.value,'2025-07-31');
   assert.equal(parseOfflineInvoiceText('Invoice Date: 32-Jull2025').invoiceDate.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: 684.90\nTotal: 4,490.80').total.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: ???\nTotal: 4,490.00').total.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: 684.90\nAmount Due: 4,490.00').total.value,null);
+});
+
+test('an alternate local OCR reading resolves an ambiguous invoice month only when the printed dates agree', async () => {
+  for (const [alternate, expected] of [['23-Jul-2025','2025-07-23'],['23-Juk2025',null],['24-Jul-2025',null],['23-Jan-2025',null]]) {
+    const result = await extractInvoiceOffline({bytes:tinyPng,mimeType:'image/png',imageExtractor: options =>
+      extractInvoiceFromImage({...options,preprocessor:async bytes=>bytes,workerFactory:async()=>({
+        recognize:async (_bytes, options)=>({data:{text: options ? `Invoice Date ${alternate}\nTotal 4,490.00` : productionText,confidence:85}}),
+        terminate:async()=>{},
+      })})});
+    assert.equal(result.invoiceDate.value,expected,alternate);
+    assert.equal(result.tax.value,684.90);
+    assert.equal(result.currency.value,'INR');
+    assert.equal(result.total.value,null);
+    if (expected) assert.match(result.printedEvidence.invoiceDate,/23-Jul-2025/);
+  }
 });
 
 test('bundled offline OCR reads the printed amounts from a small phone-sized image', async () => {
@@ -141,7 +159,7 @@ test('bundled offline OCR reads the printed amounts from a small phone-sized ima
   context.fillStyle = '#fafafa';
   context.fillRect(0,0,390,760);
   context.fillStyle = '#323232';
-  context.font = '12px sans-serif';
+  context.font = '12px DejaVu Sans';
   [
     'TAX INVOICE',
     'Invoice No. GST-3425-26 Invoice Date 23-Jul-2025',

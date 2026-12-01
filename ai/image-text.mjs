@@ -122,12 +122,11 @@ function withinOneEdit(left, right) {
   return [...longer].some((_,index) => longer.slice(0,index) + longer.slice(index+1) === shorter);
 }
 
-function printedMonth(token) {
+function printedMonths(token) {
   const value = token.toLowerCase();
   const exact = months.findIndex(month => value === month || value === month.slice(0,3));
-  if (exact >= 0) return exact + 1;
-  const matches = months.flatMap((month,index) => withinOneEdit(value,month.slice(0,3)) ? [index+1] : []);
-  return matches.length === 1 ? matches[0] : null;
+  if (exact >= 0) return [exact + 1];
+  return months.flatMap((month,index) => withinOneEdit(value,month.slice(0,3)) ? [index+1] : []);
 }
 
 function printedAmount(token) {
@@ -177,7 +176,11 @@ function parseLineItems(lines, confidence, itemTotalLines) {
 }
 
 /** Parse only explicitly labelled invoice totals and table-like line rows from OCR text. */
-export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,allowRupeeSymbol=true} = {}) {
+export function parseOfflineInvoiceText(text, options) {
+  return parseInvoiceText(text, options);
+}
+
+function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,allowRupeeSymbol=true} = {}, invoiceDateRead) {
   if (typeof text !== 'string') fail('OCR text must be a string');
   const cleanText = text.replace(/\r\n?/g, '\n').slice(0, MAX_TEXT_CHARS);
   // Collapse horizontal whitespace once, before matching. Keep raw OCR untouched.
@@ -371,8 +374,12 @@ export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdju
   const hasAggregateTax = spans.some(span=>aggregateTaxLabels.includes(span.label));
   const aggregateTax = amountFromLine(spans, aggregateTaxLabels, warnings, 'tax');
   let tax = conflictingComponent ? null : hasAggregateTax ? aggregateTax : componentValues.length === 1 ? componentValues[0] : null;
+  const hasGstTaxableSummary = spans.some(span => /^(?:total )?taxable\b/.test(span.label))
+    && (spans.some(span => /^(?:total )?[cis]?gst\b/.test(span.label))
+      || lines.some(line => /^(?:total )?[cis]?gst\b/i.test(line)));
   const hasTotal = spans.some(span => totalLabels.includes(span.label));
-  const printedTotalLabels = hasTotal || wordsEvidence.total.length ? totalLabels : ['amount due','total due'];
+  const printedTotalLabels = hasTotal || wordsEvidence.total.length ? totalLabels
+    : hasGstTaxableSummary ? ['total due'] : ['amount due','total due'];
   let total = amountFromLine(spans, printedTotalLabels, warnings, 'total');
   const crossCheckFailures = {};
   const reject = (field, reason) => {
@@ -391,11 +398,20 @@ export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdju
   tax = checkWords('tax',tax);
   total = checkWords('total',total);
   const taxMinor = tax !== null ? Math.round(tax*100) : !hasAggregateTax && !crossCheckFailures.tax ? componentMinor : null;
-  if (!verifiedPrintedAdjustments && subtotal !== null && taxMinor !== null && total !== null) {
-    const difference = Math.round(total*100)-Math.round(subtotal*100)-taxMinor;
-    if (Math.abs(difference)>100) {
+  if (!verifiedPrintedAdjustments && total !== null) {
+    if (hasGstTaxableSummary && (subtotal === null || taxMinor === null)) {
       total = null;
-      reject('total','Printed total does not match taxable value plus tax within rounding.');
+      reject('total','Printed total could not be checked against taxable value plus tax.');
+    } else if (subtotal !== null && taxMinor !== null) {
+      const sum = Math.round(subtotal*100) + taxMinor;
+      const printed = Math.round(total*100);
+      const matches = hasGstTaxableSummary
+        ? printed === sum || printed === Math.round(sum/100)*100
+        : Math.abs(printed-sum) <= 100;
+      if (!matches) {
+        total = null;
+        reject('total','Printed total does not match taxable value plus tax within rounding.');
+      }
     }
   }
   if (total === null && !crossCheckFailures.total && !spans.some(span=>printedTotalLabels.includes(span.label) && span.value!==null)) {
@@ -505,6 +521,8 @@ export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdju
     || establishedAcronymHeaders.has(prefix)
     || /^(?:\d+ [\p{L}\p{N} .,'™/-]+, |[\p{L} . '™/-]+, [\p{L} . '™/-]+, )[\p{L} . '™/-]+ \d{5,6}$/u.test(prefix);
   const dates = {invoice: new Set(), bare: new Set(), due: new Set()};
+  const ambiguousInvoiceDates = [];
+  const invoiceDateLines = [];
   const dateLabels = /\b(date|due)(?: *:|(?= +\d))/gi;
   for (const {text: line, starts} of fieldLines) {
     const labels = fieldLabels(line, starts);
@@ -547,18 +565,36 @@ export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdju
       if (!printed) continue;
       const named = printed.match(/^(\d{1,2})[ ./-]([a-z]+)[ ./-]?(\d{4})$/i);
       const parts = printed.split(/[./-]/).map(Number);
-      const [year,month,day] = named ? [Number(named[3]),printedMonth(named[2]),Number(named[1])]
+      const [year,month,day] = named ? [Number(named[3]),null,Number(named[1])]
         : parts[0]>999 ? parts : [parts[2],parts[1],parts[0]];
-      if (month === null) {
+      const monthCandidates = named ? printedMonths(named[2]) : [month];
+      const candidates = monthCandidates.flatMap(candidate => {
+        const date = new Date(Date.UTC(year, candidate - 1, day));
+        return year >= 1900 && date.getUTCFullYear() === year && date.getUTCMonth() === candidate - 1
+          && date.getUTCDate() === day ? [date.toISOString().slice(0,10)] : [];
+      });
+      if (candidates.length > 1 && kind === 'invoice') {
+        ambiguousInvoiceDates.push(candidates);
+      } else if (monthCandidates.length === 0 || candidates.length > 1) {
         warnings.push(`The printed ${kind==='due'?'due':'invoice'} date has an ambiguous or unreadable month.`);
-        continue;
       }
-      const date = new Date(Date.UTC(year, month - 1, day));
-      if (year >= 1900 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) dates[kind].add(date.toISOString().slice(0, 10));
+      if (candidates.length === 1) {
+        dates[kind].add(candidates[0]);
+        if (kind === 'invoice' && invoiceDateRead) invoiceDateLines.push(line);
+      }
     }
   }
-  const invoiceDates = dates.invoice.size ? dates.invoice : dates.bare;
-  const invoiceDate = invoiceDates.size === 1 ? [...invoiceDates][0] : null;
+  const invoiceDates = dates.invoice.size || ambiguousInvoiceDates.length ? dates.invoice : dates.bare;
+  const [dateCandidate] = invoiceDates;
+  const invoiceDate = invoiceDates.size === 1 && ambiguousInvoiceDates.every(options => options.includes(dateCandidate))
+    ? dateCandidate : null;
+  if (ambiguousInvoiceDates.length && invoiceDate === null) {
+    warnings.push('The printed invoice date has an ambiguous or unreadable month.');
+  }
+  if (invoiceDateRead) {
+    invoiceDateRead.candidates = dates.invoice.size ? [] : ambiguousInvoiceDates;
+    invoiceDateRead.evidence = invoiceDate && dates.invoice.size === 1 ? [...new Set(invoiceDateLines)].join('\n') : null;
+  }
   const dueDate = dates.due.size === 1 ? [...dates.due][0] : null;
   if (currency === null) warnings.push(currencyEvidence.size > 1
     ? 'Currency code conflicts with another printed marker; confirm the currency.'
@@ -656,11 +692,36 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
       const remaining = timeLeft(effectiveDeadline, timeoutMs);
       worker = await getWorker(workerFactory, remaining, signal);
       if (signal?.aborted || timeLeft(effectiveDeadline, timeoutMs) <= 0) throw new Error('OCR execution deadline expired');
-      const result = await boundedOcr(worker.recognize(processed), timeLeft(effectiveDeadline, timeoutMs), () => {
+      const disposeWorker = () => {
         workerPromise = null;
         Promise.resolve(worker.terminate?.()).catch(() => {});
-      }, signal);
-      return parseOfflineInvoiceText(result?.data?.text || '', {ocrConfidence: result?.data?.confidence});
+      };
+      const first = await boundedOcr(worker.recognize(processed),
+        timeLeft(effectiveDeadline, timeoutMs), disposeWorker, signal);
+      const dateRead = {};
+      const parsed = parseInvoiceText(first?.data?.text || '', {ocrConfidence:first?.data?.confidence}, dateRead);
+      const retryMs = Math.min(2_500, timeLeft(effectiveDeadline, timeoutMs) - 250);
+      if (dateRead.candidates.length && retryMs > 0) {
+        // Alternate page segmentation can clarify the labelled date. Only
+        // accept a date that also fits every ambiguous reading in the first pass.
+        let reread;
+        try {
+          reread = await boundedOcr(worker.recognize(processed, {tessedit_pageseg_mode:'3'}),
+            retryMs, disposeWorker, signal);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+        }
+        if (reread?.data?.text) {
+          const alternateRead = {};
+          const alternate = parseInvoiceText(reread.data.text, {ocrConfidence:reread.data.confidence}, alternateRead);
+          if (alternateRead.evidence && dateRead.candidates.every(options => options.includes(alternate.invoiceDate.value))) {
+            parsed.invoiceDate = alternate.invoiceDate;
+            parsed.ocr.invoiceDateEvidence = alternateRead.evidence;
+            parsed.warnings = parsed.warnings.filter(warning => warning !== 'The printed invoice date has an ambiguous or unreadable month.');
+          }
+        }
+      }
+      return parsed;
     } finally {
       if (worker) {
         workerPromise = null;

@@ -431,6 +431,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
       continue;
     }
     const lines = evidenceLabels[field] ? sourceLines.filter(line=>evidenceLabels[field].test(line)) : [];
+    if (field === 'invoiceDate' && result.ocr?.invoiceDateEvidence) lines.push(result.ocr.invoiceDateEvidence);
     if (fact.value != null && !lines.length) {
       const values = Array.isArray(fact.value) ? fact.value.map(item=>item.description) : [String(fact.value)];
       lines.push(...sourceLines.filter(line=>values.some(value=>line.includes(value))));

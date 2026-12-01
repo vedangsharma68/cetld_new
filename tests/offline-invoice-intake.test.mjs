@@ -295,7 +295,9 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       await f.turn('We issued this invoice');
       let review=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(review.action.missingFields.includes('total'));assert.ok(review.action.missingFields.includes('currency'));
-      assert.equal((await f.turn('yes')).buttons,undefined);assert.equal(await f.count(),2);
+      const blocked=await f.turn('yes');
+      assert.deepEqual(blocked.buttons?.map(row=>row.title),editChoices);
+      assert.match(blocked.answer,/Total: not found/);assert.equal(await f.count(),2);
       await f.turn('set total to 20060 INR');
       review=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(review.action.stage,'proposal');
@@ -509,7 +511,7 @@ test('denial is not affirmative issuance in captions or SQL corrections',async()
   const f=await fixture();try{
     for(const message of ['It is false that we issued this invoice','I deny that we issued this invoice','I refute the claim that we issued this invoice']){
       const reply=await f.turn(message,{media:{bytes:png,mimeType:'image/png'}});
-      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices);
       const row=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(row.action.invoice.direction,'uncertain');
       const id='denial-'+Math.random();
