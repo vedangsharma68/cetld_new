@@ -89,20 +89,37 @@ function amountFromLine(spans, labels, warnings, fieldName) {
   return values.size === 1 ? [...values][0] : null;
 }
 
+const amountDigits = String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d{1,2})?`;
+const moneyPrefix = String.raw`(?:INR|Rs\.?|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|[₹$€£])`;
+export function isOfflineItemHeader(line) {
+  return /\b(?:item|description|particulars)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line)
+    && /\b(?:unit\s*price|rate)\b/i.test(line) && /\b(?:amount|total)\b/i.test(line);
+}
+
+export const offlineSummaryLine = /^(?:sub\s*total|taxable|tax|[ICS]?GST|VAT|grand\s+total|invoice\s+total|net\s+(?:total|payable)|total|balance|amount\s+due|HSN\s*\/\s*SAC|(?:tax|GST)\s+summary)\b/i;
+
 function parseLineItems(lines, confidence) {
-  const excluded = /^(?:labour|labor|parts?|consumables?|subs*total|subtotal|tax|gst|vat|total|balance due|amount due|rounding)\s*total\b/i;
-  const itemPattern = /^\s*(?<description>[\p{L}\p{N}][\p{L}\p{N} &'().,/+-]{0,119}?)\s+(?<quantity>\d+(?:\.\d{1,4})?)\s+\$?\s*(?<unitPrice>\d[\d,]*(?:\.\d{1,2})?)\s+\$?\s*(?<amount>\d[\d,]*(?:\.\d{1,2})?)\s*$/u;
-  const headerIndex = lines.findIndex(line => /\b(?:item|description)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line) && /\b(?:unit\s*price|rate)\b/i.test(line) && /\b(?:amount|total)\b/i.test(line));
+  const headerIndex = lines.findIndex(isOfflineItemHeader);
   if (headerIndex < 0) return [];
+  const header = lines[headerIndex];
+  const numbered = /\b(?:sr|s\.?\s*no|sl\.?\s*no)\b/i.test(header);
+  const hsn = /\b(?:HSN|SAC)\b.*\b(?:qty|quantity)\b/i.test(header) ? String.raw` +\d{4,8}` : '';
+  const itemPattern = new RegExp(String.raw`^(?<description>[\p{L}\p{N}][\p{L}\p{N} &'().,/+-]{0,119}?)${hsn} +(?<quantity>\d+(?:\.\d{1,4})?)(?: +(?:pcs?|nos?\.?|units?|kg))? +(?:${moneyPrefix} *)?(?<unitPrice>${amountDigits}) +(?:${moneyPrefix} *)?(?<amount>${amountDigits})$`, 'iu');
+  const sectionTotal = /^(?:labou?r|parts?|consumables?)\s+total\b/i;
   const output = [];
   for (const line of lines.slice(headerIndex + 1)) {
-    const row = /\bsr\b/i.test(lines[headerIndex]) ? line.replace(/^\d+ /, '') : line;
+    if (offlineSummaryLine.test(line) && !/^total +\d/i.test(line)) break;
+    const row = numbered ? line.replace(/^\d+[.)]? /, '') : line;
     const match = row.match(itemPattern);
-    if (!match || excluded.test(match.groups.description.trim())) continue;
+    if (sectionTotal.test(row)) continue;
+    if (!match) {
+      if (offlineSummaryLine.test(line)) break;
+      continue;
+    }
     const quantity = Number(match.groups.quantity);
     const unitPrice = Number(match.groups.unitPrice.replaceAll(',', ''));
     const amount = Number(match.groups.amount.replaceAll(',', ''));
-    if (![quantity, unitPrice, amount].every(Number.isFinite) || quantity < 0 || unitPrice < 0 || amount < 0) continue;
+    if (![quantity, unitPrice, amount].every(Number.isFinite) || quantity <= 0) continue;
     if (![unitPrice, amount].every(value => Number.isSafeInteger(Math.round(value * 100)))) continue;
     output.push({description: match.groups.description.trim(), quantity, unitPrice, amount, confidence: confidence === null ? 0 : Math.min(FIELD_CONFIDENCE_CAP, confidence / 100)});
     if (output.length >= 100) break;
@@ -141,8 +158,8 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   const dateQualifierSource = 'valid (?:until|through|till)|tax point|invoice|due|until|through|till|supply|order|receipt|expiry|expiration|print|printed|point|shipping|delivery|payment|dispatch|purchase|paid|received|service|transaction|posting|quote|quotation|validity|settlement|inspection|manufacturing|production|despatch|document|effective|approval|statement|billing|booking|value|renewal|shipment|audit|review';
   const dateWordSource = `${dateQualifierSource}|actual|expected|estimated|original|revised|scheduled|requested|promised|planned|confirmed|final|initial|ship|completion`;
   const dateLabelSource = `(?:(?:(?:${dateWordSource})(?: ?- ?| ))+date|[a-z]+ ?- ?date|date)`;
-  const boundarySource = `(?:${dateLabelSource}|invoice (?:no\\.?|number|#)|bill(?:ed)? to|ship to|customer|client|(?:(?:billing|shipping|delivery|registered) )?address|GSTIN|GST no\\.?|phone|mobile)`;
-  const labelPattern = new RegExp(`\\b(${boundarySource}|labou?r total|parts? total|consumables? total|taxable(?: subtotal)?|subtotal|(?:CGST|SGST|IGST|GST|sales tax|tax|VAT)(?: \\d{1,3}(?:\\.\\d{1,4})? ?%)?|grand total|total(?: due)?|balance due|amount due|outstanding(?: amount)?|rounding|currency(?: code)?)(?= |:|[₹$€£]|$)`, 'gi');
+  const boundarySource = `(?:${dateLabelSource}|invoice (?:no\\.?|number|#)|bill(?:ed)? to|recipient|buyer|ship to|supplier|seller|vendor|customer|client|(?:(?:billing|shipping|delivery|registered) )?address|GSTIN|GST no\\.?|phone|mobile)`;
+  const labelPattern = new RegExp(`\\b(${boundarySource}|labou?r total|parts? total|consumables? total|total taxable (?:value|amount)|taxable(?: subtotal| value| amount)?|sub ?total|total (?:tax(?: amount)?|GST(?: amount)?)|(?:CGST|SGST|IGST|GST|sales tax|tax|VAT)(?: @? *\\d{1,3}(?:\\.\\d{1,4})? ?%)?|grand total|invoice total|net (?:total|payable)|total(?: due)?|balance due|amount due|outstanding(?: amount)?|rounding|currency(?: code)?)(?= |:|[₹$€£]|$)`, 'gi');
   // Whitespace alone is not evidence of a new field inside a printed name.
   // Undelimited identifiers/phones have recognizable payloads; other labels
   // need their explicit field delimiter.
@@ -219,20 +236,27 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
               // continuation is still a monetary occurrence, never absence.
               || !nameValue && (match.index === 0 || layoutStarts.includes(match.index))
                 && moneyPattern.test(payload.split(/[|;/]/)[0].trim());
-      if (explicit.includes(match) || /^ *:/.test(tail) || structured) labels.unshift(match);
+      if (explicit.includes(match) || /^ *:/.test(tail) || structured || /^invoice date$/i.test(match[0]) && /^ +\d/.test(tail)) labels.unshift(match);
     }
     return labels;
   };
-  const moneyPattern = /^(?:(?:INR|Rs\.?|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF) ?|[₹$€£] ?)?(-?\d[\d,]*(?:\.\d{1,2})?)$/i;
-  const totalLabels = ['grand total', 'total'];
+  const moneyPattern = new RegExp(String.raw`^(?:${moneyPrefix} *)?(-?${amountDigits})$`, 'i');
+  const totalLabels = ['grand total', 'invoice total', 'net total', 'net payable', 'total'];
   const dueLabels = ['amount due', 'total due', 'outstanding', 'outstanding amount'];
   const currencyEvidence = new Set();
   const spans = [];
+  let taxSummary = false;
   for (const {text: line, starts} of fieldLines) {
+    if (/^(?:(?:tax|gst) summary|hsn\s*\/\s*sac\b.*\btaxable)\b/i.test(line)) taxSummary = true;
+    if (/^(?:grand total|invoice total|net (?:total|payable))\b/i.test(line)) taxSummary = false;
     const labels = fieldLabels(line, starts);
     for (let index = 0; index < labels.length; index++) {
       const match = labels[index];
-      const label = (match[1] ?? match[2]).toLowerCase().replace(/ \d{1,3}(?:\.\d{1,4})? ?%$/, '');
+      // Tax tables commonly end in "Total <taxable> <CGST> <SGST> <tax>".
+      // Even if a column header is missing, this is never an invoice total.
+      if (taxSummary && /^total$/i.test(match[0]) && match.index === 0
+        && line.slice(match[0].length).trim().split(/ +/).filter(token => moneyPattern.test(token)).length > 1) continue;
+      const label = (match[1] ?? match[2]).toLowerCase().replace(/ @? *\d{1,3}(?:\.\d{1,4})? ?%$/, '');
       // A monetary field also ends before an unknown non-numeric segment.
       // Full-span validation rejects numeric columns, suffixes and partial decimals.
       const payload = monetarySegment(line.slice(match.index + match[0].length, labels[index + 1]?.index ?? line.length))
@@ -248,13 +272,17 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       }
     }
   }
-  const subtotal = amountFromLine(spans, ['subtotal', 'taxable', 'taxable subtotal'], warnings, 'subtotal');
+  const subtotalLabels = ['subtotal','sub total','taxable','taxable subtotal','taxable value','taxable amount','total taxable value','total taxable amount'];
+  const subtotal = amountFromLine(spans, subtotalLabels, warnings, 'subtotal');
   const components = ['cgst', 'sgst', 'igst'].map(label => amountFromLine(spans, [label], warnings, label.toUpperCase()));
   const conflictingComponent = ['cgst', 'sgst', 'igst'].some((label, index) => components[index] === null
     && spans.some(span => span.label === label));
-  const tax = conflictingComponent ? null : components.some(value => value !== null)
-    ? Math.round(components.reduce((sum, value) => sum + (value ?? 0), 0) * 100) / 100
-    : amountFromLine(spans, ['gst', 'sales tax', 'tax', 'vat'], warnings, 'tax');
+  const componentTotal = !conflictingComponent && components.some(value => value !== null)
+    ? components.reduce((sum,value) => sum + Math.round((value ?? 0) * 100), 0) / 100 : null;
+  const aggregateTaxLabels = ['gst','sales tax','tax','vat','total tax','total tax amount','total gst','total gst amount'];
+  const aggregateTax = amountFromLine(spans, aggregateTaxLabels, warnings, 'tax');
+  const tax = conflictingComponent || componentTotal !== null && spans.some(span => aggregateTaxLabels.includes(span.label))
+    && componentTotal !== aggregateTax ? null : componentTotal ?? aggregateTax;
   const hasTotal = spans.some(span => totalLabels.includes(span.label));
   const total = hasTotal
     ? amountFromLine(spans, totalLabels, warnings, 'total')
@@ -273,8 +301,8 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   // particular, null is rejected printed evidence, not an absent occurrence.
   const monetaryEvidence = {};
   for (const [fieldName, labels] of Object.entries({
-    subtotal:['subtotal','taxable','taxable subtotal'],
-    tax:['gst','sales tax','tax','vat','cgst','sgst','igst'],
+    subtotal:subtotalLabels,
+    tax:[...aggregateTaxLabels,'cgst','sgst','igst'],
     total:hasTotal ? totalLabels : ['amount due','total due'],
     outstandingAmount:hasBalance ? ['balance due',...dueLabels] : dueLabels,
   })) {
@@ -287,6 +315,13 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       && !(fieldName === 'tax' && ['cgst','sgst','igst'].includes(span.label))
       && !(fieldName === 'outstandingAmount' && hasBalance && span.label !== 'balance due'))
       .map(span => span.value))];
+    if (fieldName === 'tax' && componentTotal !== null && !candidates.includes(componentTotal)) candidates.push(componentTotal);
+    if (fieldName === 'tax' && conflictingComponent) {
+      for (const label of ['cgst','sgst','igst']) {
+        const component = occurrences.filter(span => span.label === label);
+        if (new Set(component.map(span => span.value)).size > 1) rejected.push(...component.map(span => span.text));
+      }
+    }
     monetaryEvidence[fieldName] = {candidates, rejected};
   }
   const unresolvedFields = Object.keys(monetaryEvidence).filter(field => monetaryEvidence[field].rejected.length);
@@ -308,6 +343,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
     break;
   }
   const readCustomer = (pattern, bareTo = false) => {
+    const values = new Set();
     for (let index = 0; index < fieldLines.length; index++) {
       const match = fieldLines[index].text.match(pattern);
       if (!match) continue;
@@ -324,18 +360,20 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       if (next && /date$/i.test(next[0]) && !new RegExp(`^${dateLabelSource}$`, 'i').test(next[0])
         && /^ *: *\d/.test(printed.slice(next.index + next[0].length))) {
         warnings.push('Ambiguous customer name boundary before a qualified date; confirm the full name.');
-        return null;
+        continue;
       }
       const boundary = next?.index;
       const value = printed?.slice(0, boundary).split(/[|;/]/)[0].trim();
       if (value && value.length <= 160 && /\p{L}/u.test(value) && !/[:@]/.test(value)
-        && !(bareTo && (/^\d/.test(value) || /\b(?:road|street|warehouse|gate)\b/i.test(value)))) return value;
+        && !/^(?:supplier|seller|vendor|ship to|gstin|tax invoice)(?:$|\s*:)/i.test(value)
+        && !(bareTo && (/^\d/.test(value) || /\b(?:road|street|warehouse|gate)\b/i.test(value)))) values.add(value);
     }
-    return null;
+    return [...values];
   };
   // Explicit billing labels anywhere take precedence over an anchored bare To.
-  const customerName = readCustomer(/\b(?:bill(?:ed)? to|customer|client) ?: ?(.*)/i)
-    ?? readCustomer(/^to ?: ?(.*)/i, true);
+  const labelledCustomers = readCustomer(/^(?:(?:bill(?:ed)?|sold|invoice) to|buyer|recipient|customer|client)(?: details)?(?: *: *|$)(.*)/i)
+  const customerNames = labelledCustomers.length ? labelledCustomers : readCustomer(/^to ?: ?(.*)/i, true);
+  const customerName = customerNames.length === 1 ? customerNames[0] : null;
   // Header vocabulary is the explicit exception for unseparated business text.
   // Preserve the established acronym headers, but do not infer business identity
   // from arbitrary uppercase words: BANK Date and ACME Date share that syntax.
@@ -346,8 +384,9 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   const positiveHeader = prefix => !prefix || businessHeader.test(prefix)
     || establishedAcronymHeaders.has(prefix)
     || /^(?:\d+ [\p{L}\p{N} .,'™/-]+, |[\p{L} . '™/-]+, [\p{L} . '™/-]+, )[\p{L} . '™/-]+ \d{5,6}$/u.test(prefix);
+  const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
   const dates = {invoice: new Set(), bare: new Set(), due: new Set()};
-  const dateLabels = /\b(date|due) ?:/gi;
+  const dateLabels = /\b(date|due)(?: *:|(?= +\d))/gi;
   for (const {text: line, starts} of fieldLines) {
     const labels = fieldLabels(line, starts);
     for (const match of line.matchAll(dateLabels)) {
@@ -358,6 +397,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       if (recognized && recognized !== 'date' && recognized !== 'invoice date' && recognized !== 'due date') continue;
       let kind = recognized === 'invoice date' ? 'invoice'
         : recognized === 'due date' || match[1].toLowerCase() === 'due' ? 'due' : null;
+      if (!match[0].includes(':') && kind !== 'invoice') continue;
       if (kind === 'due' && complete && complete.index > 0
         && !labels.some(label => label.index < complete.index)
         && !positiveHeader(line.slice(0, complete.index).trim())) kind = null;
@@ -384,9 +424,10 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       }
       if (!kind) continue;
       const printed = line.slice(match.index + match[0].length, match.index + match[0].length + 40)
-        .match(/^ ?(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})(?= |$)/)?.[1];
+        .match(/^ ?(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}[ ./-][A-Za-z]{3,9}[ ./-]\d{4})(?= |[|;]|$)/)?.[1];
       if (!printed) continue;
-      const parts = printed.split(/[/-]/).map(Number);
+      const parts = printed.split(/[ ./-]/).map(part => /^\d+$/.test(part) ? Number(part)
+        : months.findIndex(month=>part.toLowerCase()===month || part.toLowerCase()===month.slice(0,3)) + 1);
       const [year, month, day] = parts[0] > 999 ? parts : [parts[2], parts[1], parts[0]];
       const date = new Date(Date.UTC(year, month - 1, day));
       if (year >= 1900 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) dates[kind].add(date.toISOString().slice(0, 10));
@@ -427,6 +468,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
     warnings: [...new Set(warnings)],
     reviewRequired: true,
     monetaryEvidence, unresolvedFields, conflictingFields, conflictingValues,
+    customerNameCandidates:customerNames,
     ocr: {text: cleanText, confidence},
     model: 'tesseract.js-eng-offline',
     usedFallback: true,
