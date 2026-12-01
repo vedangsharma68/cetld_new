@@ -2,7 +2,7 @@ import {createCanonicalPrivateValueIndex} from '../../ai/private-payload-boundar
 import {privateFieldKeys,privateNumberKeys} from '../../ai/private-value-matcher.mjs';
 import {createHash} from 'node:crypto';
 import {isOfflineReviewChoiceList} from './owner-action-buttons.mjs';
-import {OFFLINE_REVIEW_LIST_LABEL,offlineReviewTextFallback,publicReplySpans} from './public-reply-copy.mjs';
+import {OFFLINE_REVIEW_LIST_LABEL,isOfflineReviewListBody,publicReplySpans} from './public-reply-copy.mjs';
 export const privacyFailure=(category,retryable=false)=>Object.assign(Error(retryable?'Recipient privacy snapshot unavailable':'Private payload withheld'),{code:'PRIVATE_PAYLOAD_BLOCKED',privacyCategory:category,retryable});
 export function privacyDiagnostic(error){
  const categories=new Set(['snapshot_unavailable','uncertified_value','uncertified_identifier','recipient_mismatch','file_provenance','invalid_frame']);
@@ -96,7 +96,7 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
    if(typeof body?.[key]==='string')publicFields.set(body,{[key]:publicReplySpans(body[key])});
    const interactive=content.interactive;
    if(audience==='owner'&&type==='interactive'&&interactive?.type==='list'
-      &&typeof body?.text==='string'&&offlineReviewTextFallback(body.text)!==body.text){
+      &&typeof body?.text==='string'&&isOfflineReviewListBody(body.text)){
     const action=interactive.action;
     const rows=action?.sections?.length===1?action.sections[0]?.rows:null;
     if(action?.button===OFFLINE_REVIEW_LIST_LABEL&&isOfflineReviewChoiceList(rows)){

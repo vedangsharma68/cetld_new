@@ -4,8 +4,8 @@ import {invoiceReadQuestion, retainedInvoiceRowsAnswer} from './private-invoice-
 import {createPrivateChatMemory} from '../../ai/private-chat-memory.mjs';
 import {ownerInvoiceReadAnalysis} from './owner-invoice-read-analysis.mjs';
 import {createPrivateChatProvider, localReviewTurn, privateChatSpans, privateChatModelSettings, privateChatTopic, CHAT_UNAVAILABLE_REPLY} from '../../ai/private-chat.mjs';
-import {offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_REVIEW_HEADER} from '../../ai/offline-invoice-review.mjs';
-import {OFFLINE_EDIT_PROMPTS,offlineReviewTextFallback} from './public-reply-copy.mjs';
+import {offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_SUPPLIER_REPLY_INPUT} from '../../ai/offline-invoice-review.mjs';
+import {OFFLINE_EDIT_PROMPTS,OFFLINE_SUPPLIER_REPLY,hasOfflineReviewHeader,isOfflineReviewListBody,offlineReviewTextFallback} from './public-reply-copy.mjs';
 import {ownerWriteConfirmation} from './owner-write-confirmation.mjs';
 import {receivableBalanceLabel} from '../../invoice/receivables.mjs';
 import {answerDebtorPhone, createWhatsAppBoundMessageHandler, parseInvoiceCorrection} from './assistant-handler.mjs';
@@ -328,7 +328,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
       const reviewAction = pendingAtStart?.action;
       const inputIssue=!scope.interactionId && reviewAction?.extractionRoute==='offline' && offlineCorrectionInputIssue(message,{parseCorrection:parseInvoiceCorrection,clock});
       if(inputIssue)return {offlineReview:true,answer:inputIssue};
-      let result;
+      let result, supplier = false;
       if (scope.interactionId) {
         const choice = verifyOwnerActionButton({id:scope.interactionId,scope:{workspaceId,phone},action:pendingAtStart,env,clock});
         if (!choice.valid) return {offlineReview:true,answer:'That choice has expired or changed. Review the current invoice.'};
@@ -339,17 +339,18 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
             return {offlineReview:true,answer:'That choice has expired or changed. Review the current invoice.'};
           return {offlineReview:true,answer:OFFLINE_EDIT_PROMPTS[choice.decision]};
         }
+        supplier = choice.decision==='received_from_supplier';
         result = await tools.decideButton({interactionId:scope.interactionId,decision:choice.decision,pending:pendingAtStart});
       } else if (media || mediaError) {
         result = await tools.execute('workspaceData',{operation:'analyzeAttachment'},{signal});
       } else if (reviewAction?.extractionRoute === 'offline') {
         if (reviewAction.stage === 'canceled') return {offlineReview:true,answer:'That review was canceled. Send a new photo to start again.'};
-        if (OFFLINE_CANCEL_REPLY.test(message)) result = await tools.execute('workspaceData',{operation:'cancel'},{signal});
+        supplier = OFFLINE_SUPPLIER_REPLY_INPUT.test(message);
+        if (supplier || OFFLINE_CANCEL_REPLY.test(message)) result = await tools.execute('workspaceData',{operation:'cancel'},{signal});
         else if (OFFLINE_CONFIRMATION_REPLY.test(message) && ['proposal','saving'].includes(reviewAction.stage))
           result = await tools.execute('workspaceData',{operation:'confirm'},{signal});
         else if (correctOfflineReview(reviewAction,message,{parseCorrection:parseInvoiceCorrection,clock,messageId}))
           result = await tools.execute('workspaceData',{operation:'reviewAttachment',table:'invoices',values:{notes:message}},{signal});
-        else return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:offlineReviewClarification(reviewAction)};
       } else {
         const handler = createWhatsAppBoundMessageHandler({supabase,env,fetchImpl,providerFactory,
           pendingActionStoreFactory:()=>pending,invoiceStoreFactory:invoiceStore,authorizeScope:reauthorize,audience:'owner',clock,logger});
@@ -358,12 +359,12 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
       if (!await authorizeTurn(scope)) return '';
       const receipt = ownerWriteConfirmation(result);
       if (receipt) return {offlineReview:true,answer:receipt};
-      if (result?.outcome === 'review_canceled') return {offlineReview:true,answer:'Invoice review canceled. Nothing was saved.'};
+      if (result?.outcome === 'review_canceled') return {offlineReview:true,answer:supplier ? OFFLINE_SUPPLIER_REPLY : 'Invoice review canceled. Nothing was saved.'};
       if (result?.ok === false) return {offlineReview:true,answer:result.message || 'The invoice could not be reviewed. Nothing was saved.'};
       const row = await pending.loadInvoiceReview(scope);
       if (row?.action?.extractionRoute !== 'offline') return {offlineReview:true,answer:result?.message || 'No invoice was saved.'};
       const summary = offlineReviewClarification(row.action,{buttonsAvailable:true});
-      const buttons = Array.from(summary).length<=1024
+      const buttons = isOfflineReviewListBody(summary) && Array.from(summary).length<=1024
         ? createOwnerActionButtons({scope:{workspaceId,phone},action:row,env,clock}) : [];
       return {offlineReview:true,renderedOfflineInvoiceReview:true,answer:buttons.length?summary:offlineReviewTextFallback(summary),
         ...(buttons.length ? {buttons,ownerActionRef:{pendingId:row.id,pendingVersion:row.version}} : {})};
@@ -681,10 +682,12 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
         if(replyStore){
           try{
             const saved=await replyStore.find(boundedScope);
-            if(saved?.answer&&await authorizeRequest(boundedScope))return {...saved,answer:env.EXTRACTION_ROUTE==='offline'&&saved.answer.startsWith('Local invoice review.')
-              ?saved.answer:ownerFailureGuidance(saved.answer,{code:saved.plannerFailure?.code}),replayed:true,
-              ...(env.EXTRACTION_ROUTE==='offline' && saved.answer.startsWith(OFFLINE_REVIEW_HEADER+'\n') ? {renderedOfflineInvoiceReview:true} : {}),
-              agentDiagnostics:{rounds:0,toolRounds:0,cacheHits:0,safetyRejects:[]}};
+            if(saved?.answer&&await authorizeRequest(boundedScope)){
+              const review=hasOfflineReviewHeader(saved.answer);
+              return {...saved,answer:review?saved.answer:ownerFailureGuidance(saved.answer,{code:saved.plannerFailure?.code}),replayed:true,
+                ...(review ? {renderedOfflineInvoiceReview:true} : {}),
+                agentDiagnostics:{rounds:0,toolRounds:0,cacheHits:0,safetyRejects:[]}};
+            }
           }catch{logger?.warn?.('WhatsApp owner reply receipt lookup failed',{code:'OWNER_REPLY_STORE_FAILED'});}
         }
         const conversation=historyReader===readSharedOwnerHistory?createOwnerConversation({
@@ -722,7 +725,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
         if(result?.answer&&!result.offlineReview)result.answer=result.answer.replace(/\bworkspace\b/gi,'business');
         if(!conversation&&result?.renderedOfflineInvoiceReview)delete result.renderedOfflineInvoiceReview;
         if(conversation&&result?.answer&&!result?.deferred){
-          const renderedReview=result.renderedOfflineInvoiceReview&&result.answer.startsWith(OFFLINE_REVIEW_HEADER+'\n');
+          const renderedReview=result.renderedOfflineInvoiceReview&&hasOfflineReviewHeader(result.answer);
           await conversation.append({key:`wa:${scope.messageId}:assistant`,role:'assistant',
             content:(result.offlineReview?'[cetld:offline-intake]\n':'')+result.answer.slice(0,3970),
             ...(renderedReview?{pendingAction:{renderedOfflineInvoiceReview:true}}:{})});

@@ -121,7 +121,7 @@ test('sample JPEG traverses signed webhook, media storage and real OCR into revi
     assert.equal(f.toolResults[0].ok,true);
     const invoices=(await f.db.query('select total_amount,currency,metadata from invoices')).rows;
     assert.equal(invoices.length,0);
-    assert.match(f.answer,/Local invoice review/);assert.match(f.answer,/QA Sample Buyer/);assert.match(f.answer,/118/);
+    assert.match(f.answer,/^Invoice review$/m);assert.match(f.answer,/QA Sample Buyer/);assert.match(f.answer,/118/);
     assert.match(f.answer,/Nothing was saved/);
     assert.equal((await f.db.query('select count(*)::int n from invoice_files')).rows[0].n,0);
     assert.equal((await f.db.query('select count(*)::int n from payments')).rows[0].n,0);

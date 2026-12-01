@@ -11,7 +11,7 @@ import {readOwnerTestReview,readOwnerTestReceipt,claimOwnerTest} from './owner-t
 import {OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY,normalizeOwnerActionRef} from './owner-reply-store.mjs';
 
 import {buildReminderTemplate,selectReminderTemplate} from './reminder-templates.mjs';
-import {OFFLINE_REVIEW_LIST_LABEL,offlineReviewTextFallback,SAFE_GUARD_REPLY} from './public-reply-copy.mjs';
+import {OFFLINE_REVIEW_LIST_LABEL,isOfflineReviewListBody,offlineReviewTextFallback,SAFE_GUARD_REPLY} from './public-reply-copy.mjs';
 
 const APPROVED_QA_RECIPIENTS = new Set(['+919871367051', '+919818685252']);
 const E164 = /^\+[1-9]\d{6,14}$/;
@@ -371,7 +371,7 @@ export function createWhatsAppOutbound({
     if (typeof authorizeInboundReply !== 'function') return block(logger, 'missing_inbound_authorizer', {workspaceId, to, kind});
     const inboundId = nonempty(messageId, 'messageId');
     const reviewList=isOfflineReviewChoiceList(buttons)
-      && offlineReviewTextFallback(String(body??''))!==body;
+      && isOfflineReviewListBody(String(body??''));
     const ownerButtons=normalizeOwnerActionButtons(buttons,{list:reviewList});
     if(audience==='owner'&&ownerButtonClaimIssue(body,{buttonsAvailable:ownerButtons.length>0}))throw new TypeError('owner reply advertises missing buttons');
     if(ownerButtons.length&&(audience!=='owner'||kind!=='normal'))throw new TypeError('interactive buttons are owner-only');

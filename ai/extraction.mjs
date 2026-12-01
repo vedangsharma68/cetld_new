@@ -1,7 +1,7 @@
 import {SUPPORTED_TWO_DECIMAL_CURRENCIES} from '../currency-contract.mjs';
 import {extractPdfText} from './pdf-text.mjs';
 import {parsePdfInvoiceText, parsePrintedInvoicePaymentStatus, printedInvoiceNumber, isPlaceholderInvoiceNumber} from './pdf-invoice-parser.mjs';
-import {extractInvoiceFromImage, parseOfflineInvoiceText, isOfflineItemHeader, offlineSummaryLine} from './image-text.mjs';
+import {extractInvoiceFromImage, parseOfflineInvoiceText, offlineCurrencyCodes, isOfflineItemHeader, offlineSummaryLine} from './image-text.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const CONFIDENCE_THRESHOLD = 0.75;
@@ -377,17 +377,18 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
   active();
   const source = detectFormat(bytes, mimeType);
   let result, text, localFacts, usedPdfParser=false;
+  const currencyOptions = {allowRupeeSymbol:source.detected!=='application/pdf'};
   if (source.detected === 'application/pdf') {
     text = await pdfTextExtractor(source.bytes, {signal, deadlineAt});
     active();
     if (!text?.trim()) throw Object.assign(new Error('This PDF has no readable text. Send a photo of the invoice instead.'), {code:'OFFLINE_PDF_NO_TEXT'});
-    localFacts = parseOfflineInvoiceText(text);
     // GST table totals and printable field observations use the same bounded
     // parser as OCR. Keep the legacy reconciled PDF path for its other layouts.
     const hasTaxSummary = /^(?:(?:tax|gst) summary|HSN\s*\/\s*SAC\b[^\n]*\btaxable)\b/im.test(text);
     // Keep the billed party in its printed role, even when its name is
     // identical to the workspace name. Issuance is a separate owner fact.
     const parsed = hasTaxSummary ? null : parsePdfInvoiceText(text);
+    localFacts = parseOfflineInvoiceText(text,{...currencyOptions,verifiedPrintedAdjustments:Boolean(parsed)});
     if (parsed && localFacts.customerName.value != null) parsed.customerName = localFacts.customerName;
     if (parsed && parsed.invoiceDate.value == null) parsed.invoiceDate = localFacts.invoiceDate;
     usedPdfParser = Boolean(parsed);
@@ -408,10 +409,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     const validated = validateInvoiceExtractionResponse(facts);
     result = {...result,...validated,warnings:[...new Set([...(result.warnings||[]),...validated.warnings])]};
   }
-  const explicitCurrencies = new Set([...text.matchAll(/\b(INR|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|Rs\.?)\b/gi)]
-    .map(match=>/^RS\.?$/i.test(match[1]) ? 'INR' : match[1].toUpperCase()));
-  // The PDF parser can infer INR from a rupee symbol. The local review route
-  // requires an explicit currency code or Rs evidence, as the OCR parser does.
+  const explicitCurrencies = new Set([...offlineCurrencyCodes(text,currencyOptions),...(localFacts.currencyCodes || [])]);
   if (result.currency?.value && !explicitCurrencies.has(result.currency.value)) result.currency={value:null,confidence:0};
   const payment = parsePrintedInvoicePaymentStatus(text);
   // Keep relevant source lines with each field; do not duplicate an entire
@@ -426,7 +424,14 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
   const printedEvidence = {};
   for (const [field, fact] of Object.entries(result)) {
     if (!fact || !Object.hasOwn(fact,'value')) continue;
+    const localEvidence = !usedPdfParser && (localFacts.monetaryEvidence?.[field]?.text
+      || (field==='currency' && localFacts.currencyEvidenceText));
+    if (localEvidence) {
+      printedEvidence[field] = localEvidence;
+      continue;
+    }
     const lines = evidenceLabels[field] ? sourceLines.filter(line=>evidenceLabels[field].test(line)) : [];
+    if (field === 'invoiceDate' && result.ocr?.invoiceDateEvidence) lines.push(result.ocr.invoiceDateEvidence);
     if (fact.value != null && !lines.length) {
       const values = Array.isArray(fact.value) ? fact.value.map(item=>item.description) : [String(fact.value)];
       lines.push(...sourceLines.filter(line=>values.some(value=>line.includes(value))));
@@ -442,7 +447,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     if (evidence.rejected.length) failedMonetaryFields.add(field);
   }
   for (const line of text.split(/\r?\n/)) {
-    const facts = parseOfflineInvoiceText(line);
+    const facts = parseOfflineInvoiceText(line,currencyOptions);
     for (const field of ['invoiceNumber','invoiceDate','dueDate','currency']) {
       const value = facts[field]?.value;
       if (value != null) (observations[field] ||= new Set()).add(JSON.stringify(value));

@@ -1,4 +1,4 @@
-import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, resolveOfflineReview, OFFLINE_CONFIRMATION_REPLY, OFFLINE_CANCEL_REPLY} from '../../ai/offline-invoice-review.mjs';
+import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, resolveOfflineReview, offlineDirectionEvidence, OFFLINE_CONFIRMATION_REPLY, OFFLINE_CANCEL_REPLY, OFFLINE_SUPPLIER_REPLY_INPUT} from '../../ai/offline-invoice-review.mjs';
 import {receivablesReadAnswer,receivableBalanceLabel} from '../../invoice/receivables.mjs';
 import {parseTextInvoice,textInvoiceFailure,textInvoiceClarification,isTextInvoiceValidationFailure} from './text-invoice.mjs';
 import {personalNoteReply} from '../../ai/personal-note.mjs';
@@ -520,8 +520,8 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
   const expiry = () => new Date(clock().getTime() + 10 * 60_000).toISOString();
   const canConfirm = () => verifiedReviewDecision==='confirm'||ownerIsConfirmation(message)
     ||pendingAtStart?.action?.extractionRoute==='offline'&&OFFLINE_CONFIRMATION_REPLY.test(message);
-  const canCancel = () => verifiedReviewDecision==='cancel'||CANCEL.test(message)
-    ||pendingAtStart?.action?.extractionRoute==='offline'&&OFFLINE_CANCEL_REPLY.test(message);
+  const canCancel = () => ['cancel','received_from_supplier'].includes(verifiedReviewDecision)||CANCEL.test(message)
+    ||pendingAtStart?.action?.extractionRoute==='offline'&&(OFFLINE_CANCEL_REPLY.test(message)||OFFLINE_SUPPLIER_REPLY_INPUT.test(message));
   const setDeletionReplyRequirement = action => {
     replyRequirement={confirmationText:action.requiresExactConfirmation?`DELETE ${action.invoiceNumber}`:'yes',requiresCancel:true,requiresReplyCue:true,
       requiredFacts:{invoiceNumber:action.invoiceNumber,customerName:action.customerName||'Unknown customer',totalAmount:action.totalAmount,
@@ -1514,12 +1514,17 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
     setServedModel(model){servedModel=typeof model==='string'?model:null;},
     async decideReviewButton({interactionId,decision,pending:reference}) {
       const choice=verifyOwnerActionButton({id:interactionId,scope,action:pendingAtStart,env,clock});
-      if(!choice.valid||!['confirm','cancel'].includes(decision)||choice.decision!==decision||reference?.id!==pendingAtStart?.id||reference?.version!==pendingAtStart?.version
+      if(!choice.valid||!['confirm','cancel','issued_by_me','received_from_supplier'].includes(decision)||choice.decision!==decision||reference?.id!==pendingAtStart?.id||reference?.version!==pendingAtStart?.version
         ||pendingAtStart?.action?.type!=='invoice_review_draft'||writeAttempted)
         return {ok:false,code:'STALE',message:'That invoice choice has expired, changed, or already been resolved. Review the current proposal.'};
+      if(decision==='issued_by_me' && !offlineDirectionEvidence(message))
+        return {ok:false,code:'INVALID',message:'That invoice choice did not include an issuance statement. Review the current invoice.'};
       await active();
       writeAttempted=true;verifiedReviewDecision=decision;
-      try{return decision==='confirm'?await confirmInvoiceReview():await cancelPending();}
+      try{
+        if(decision==='issued_by_me')return await continueReview({});
+        return decision==='confirm'?await confirmInvoiceReview():await cancelPending();
+      }
       finally{verifiedReviewDecision=null;}
     },
     getMedia:()=>attachment,getAttachmentIngested:()=>attachmentIngested,

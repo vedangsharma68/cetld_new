@@ -4,9 +4,9 @@ import {isSupportedCurrency} from '../currency-contract.mjs';
 import {parseOfflineInvoiceText} from './image-text.mjs';
 
 import {
-  OFFLINE_REVIEW_HEADER, OFFLINE_REVIEW_LABELS as labels, OFFLINE_DIRECTION_PROMPT,
+  OFFLINE_REVIEW_HEADER, OFFLINE_LEGACY_REVIEW_HEADER, OFFLINE_REVIEW_LABELS as labels, OFFLINE_DIRECTION_PROMPT,
   OFFLINE_LINE_ITEMS_PROMPT, OFFLINE_ASSUMPTIONS, OFFLINE_CONFIRM_PROMPT, OFFLINE_BLOCKED_PROMPT, OFFLINE_NOT_SAVED,
-  OFFLINE_SUMMARY_LABELS, OFFLINE_CAPTION_NOTE, OFFLINE_REVIEW_READY, OFFLINE_TYPED_CHOICES,
+  OFFLINE_SUMMARY_LABELS, OFFLINE_CAPTION_NOTE, OFFLINE_REVIEW_READY, offlineReviewTextFallback,
   OFFLINE_REVIEW_TOO_LONG, OFFLINE_MISSING_VALUE, OFFLINE_DRAFT_DETAIL_PROMPTS, OFFLINE_VALIDATION_PROMPTS,
 } from '../automation/whatsapp/public-reply-copy.mjs';
 export {OFFLINE_REVIEW_HEADER};
@@ -16,6 +16,7 @@ const keys = {invoiceNumber:'invoiceNumber', customerName:'clientName', invoiceD
   clientEmail:'clientEmail', clientPhone:'clientPhone', clientPhoneRaw:'clientPhoneRaw', notes:'notes', direction:'direction', lineItems:'lineItems'};
 const mandatory = ['invoiceNumber','customerName','invoiceDate','total','currency','direction'];
 export const OFFLINE_CONFIRMATION_REPLY = /^\s*(?:yes|y|ok|okay|confirm|confirmed|do it|go ahead|proceed|approve|send it|create it)\s*[.!]?\s*$/i;
+export const OFFLINE_SUPPLIER_REPLY_INPUT = /^\s*received from a supplier[.!]?\s*$/i;
 export const OFFLINE_CANCEL_REPLY = /^\s*(?:no|cancel|never mind|nevermind|discard|stop)\s*[.!]?\s*$/i;
 
 // Deliberately narrower than conversational inference. A question, negation or
@@ -127,7 +128,7 @@ function display(value) {
 }
 
 function legacyReviewLength(action) {
-  const lines = [OFFLINE_REVIEW_HEADER];
+  const lines = [OFFLINE_LEGACY_REVIEW_HEADER];
   for (const [field,key] of Object.entries(keys)) {
     if (action.invoice?.[key] == null && !action.printedEvidence?.[field] && !mandatory.includes(field) && field !== 'dueDate') continue;
     const printed = action.printedEvidence?.[field];
@@ -169,10 +170,9 @@ function displayedAmount(action, field) {
   const value = action.invoice?.[field];
   if (value == null) return OFFLINE_MISSING_VALUE;
   const evidence = action.printedEvidence?.[field]?.text;
-  // The extractor may derive aggregate tax from component lines. Show an
-  // amount only when a single source line supports it or the owner supplied it.
-  if (evidence && !action.ownerProvidedFacts?.[field]
-      && !evidence.split(/\r?\n/u).some(line=>parseOfflineInvoiceText(line)[field]?.value===value))
+  // Older retained drafts can contain a sum of component taxes with no
+  // printed aggregate. Recheck support across the whole row, including wraps.
+  if (evidence && !action.ownerProvidedFacts?.[field] && parseOfflineInvoiceText(evidence)[field]?.value!==value)
     return OFFLINE_MISSING_VALUE;
   const currency = action.invoice?.currency;
   return isSupportedCurrency(currency) ? `${currency} ${value}` : String(value);
@@ -209,9 +209,9 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
   lines.push(OFFLINE_NOT_SAVED);
   if (action.stage==='proposal') {
     lines.push(OFFLINE_REVIEW_READY);
-    if (!buttonsAvailable) lines.push(OFFLINE_TYPED_CHOICES);
   } else lines.push(OFFLINE_DRAFT_DETAIL_PROMPTS.cancel);
-  const rendered=lines.join('\n');
+  const summary=lines.join('\n');
+  const rendered=buttonsAvailable ? summary : offlineReviewTextFallback(summary);
   return rendered.length>maxLength?OFFLINE_REVIEW_TOO_LONG:rendered;
 }
 

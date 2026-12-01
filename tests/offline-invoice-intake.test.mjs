@@ -31,6 +31,8 @@ Dyes 2 1000 2000`;
 const png=Buffer.from([137,80,78,71,13,10,26,10,0]);
 const pdf=Buffer.from('%PDF-1.7\nfixture');
 const env={EXTRACTION_ROUTE:'offline',WHATSAPP_APP_SECRET:'offline-test-buttons-secret'};
+const editChoices=['Edit customer','Edit date','Edit amount'];
+const directionChoices=[...editChoices,'Issued by me','Received from a supplier'];
 const logger={info(){},warn(){},error(){}};
 const deny=()=>{assert.fail('No provider factory, model classifier, or external fetch may run');};
 
@@ -51,7 +53,7 @@ test('round7 owner handler retains rejected competing totals and blocks confirma
           assert.equal(action.stage,'incomplete',document);
           assert.ok(action.unresolvedFields.includes('total'),document);
           assert.ok(action.missingFields.includes('total'));
-          assert.equal(reply.buttons,undefined);
+          assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
           for (const evidence of ['21370',continuation,'20060']) {
             assert.ok(action.printedEvidence.total.text.includes(evidence),evidence);
             assert.ok(!reply.answer.includes(evidence),reply.answer);
@@ -74,7 +76,7 @@ test('round7 owner handler retains rejected optional monetary occurrences alongs
       const field={Subtotal:'subtotal',Tax:'tax','Balance Due':'outstandingAmount'}[label];
       assert.ok(action.unresolvedFields.includes(field),label);
       assert.equal(action.stage,'incomplete');
-      assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
       assert.match(action.printedEvidence[field].text,/21370.*₹7\.25/);
       assert.doesNotMatch(reply.answer,/21370|₹7\.25/);
       assert.equal(await f.count(),0);
@@ -98,7 +100,7 @@ test('round7 owner handler retains all candidates in three-plus mixed-separator 
           assert.ok(action.conflictingFields.includes('total'),document);
           assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,...amounts].sort((a,b)=>a-b));
           assert.equal(action.stage,'incomplete');
-          assert.equal(reply.buttons,undefined);
+          assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
           assert.match(reply.answer,/Total: not found/);
           for (const amount of [20060,...amounts]) assert.ok(!reply.answer.includes(String(amount)),reply.answer);
           assert.equal(await f.count(),0);
@@ -133,7 +135,7 @@ for (const colon of [true, false]) {
         assert.equal(action.stage,'incomplete',buyerLine);
         assert.ok(action.conflictingFields.includes('total'),buyerLine);
         assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,21000],buyerLine);
-        assert.equal(reply.buttons,undefined,buyerLine);
+        assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices,buyerLine);
         assert.match(reply.answer,/Total: not found/);
         assert.doesNotMatch(reply.answer,/21000|20060/);
         assert.equal(await f.count(),0);
@@ -153,7 +155,7 @@ test('round4 owner handler retains separated total conflicts and blocks signed c
       assert.equal(action.stage,'incomplete');
       assert.ok(action.conflictingFields.includes('total'));
       assert.deepEqual([...action.printedEvidence.total.candidates].sort((a,b)=>a-b),[20060,21000]);
-      assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
       assert.match(reply.answer,/Total: not found/);
       assert.doesNotMatch(reply.answer,/21000|20060/);
       assert.equal(await f.count(),0);
@@ -171,7 +173,7 @@ test('round4 owner handler blocks unknown shared-line qualified invoice dates', 
       assert.equal(action.invoice.invoiceDate,null);
       assert.equal(action.stage,'incomplete');
       assert.ok(action.missingFields.includes('invoiceDate'));
-      assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
       assert.equal(await f.count(),0);
     } finally {await f.close();}
   }
@@ -202,7 +204,7 @@ test('F1 real owner handler cannot confirm a PAYMENT DATE as invoice issuance', 
     assert.equal(review.action.invoice.invoiceDate,null);
     assert.equal(review.action.stage,'incomplete');
     assert.ok(review.action.missingFields.includes('invoiceDate'));
-    assert.equal(reply.buttons,undefined);
+    assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
     assert.equal(await f.count(),0);
   } finally { await f.close(); }
 });
@@ -211,10 +213,10 @@ test('local owner review uses signed single-confirm buttons, preserves all print
   const f=await fixture();try{
     await t.test('photo preserves printed candidates and direction gates buttons and bare yes',async()=>{
       const reply=await f.turn('log this invoice',{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices);
       for(const value of ['INV-2026-0142','Kabir Textiles','2026-10-20','2026-11-04','20060','INR']) assert.ok(reply.answer.includes(value),value);
       assert.doesNotMatch(reply.answer,/Cotton|Silk|Dyes/);
-      assert.match(reply.answer,/issued this invoice/);
+      assert.match(reply.answer,/issue this invoice/);
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(review.action.extractionRoute,'offline');
       assert.equal(review.action.invoice.invoiceDate,'2026-10-20');
@@ -225,10 +227,10 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       assert.match(review.action.printedEvidence.total.text,/Total: INR 20060/);
       assert.deepEqual(review.action.assumptions,[]);
       assert.equal(await f.count(),0);
-      assert.match((await f.turn('yes')).answer,/If your business issued this invoice/);
+      assert.match((await f.turn('yes')).answer,/Did you issue this invoice or receive it from a supplier\?/);
       assert.equal((await f.pending.loadInvoiceReview(f.scope)).action.stage,'incomplete');
       for(const wording of ['Did we issue this invoice?','We did not issue this invoice','Maybe we issued this invoice','Someone said we issued this invoice','We sent payment for this invoice']){
-        assert.equal((await f.turn(wording)).buttons,undefined);
+        assert.ok(!(await f.turn(wording)).buttons?.some(row=>row.title==='Confirm'));
         assert.equal((await f.pending.loadInvoiceReview(f.scope)).action.invoice.direction,'uncertain');
       }
     });
@@ -237,7 +239,7 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       proposal=await f.turn('We issued this invoice');
       
       assert.deepEqual(proposal.buttons.map(button=>button.title),['Confirm','Edit customer','Edit date','Edit amount']);
-      assert.match(proposal.answer,/^📅 Invoice date: 2026-10-20$/m);
+      assert.match(proposal.answer,/^🗓️ Invoice date: 2026-10-20$/m);
       assert.match(proposal.answer,/^⏳ Due date: 2026-11-04$/m);
       assert.doesNotMatch(proposal.answer,/Reply yes/);
       assert.ok(proposal.answer.length<=1024);
@@ -293,7 +295,9 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       await f.turn('We issued this invoice');
       let review=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(review.action.missingFields.includes('total'));assert.ok(review.action.missingFields.includes('currency'));
-      assert.equal((await f.turn('yes')).buttons,undefined);assert.equal(await f.count(),2);
+      const blocked=await f.turn('yes');
+      assert.deepEqual(blocked.buttons?.map(row=>row.title),editChoices);
+      assert.match(blocked.answer,/Total: not found/);assert.equal(await f.count(),2);
       await f.turn('set total to 20060 INR');
       review=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(review.action.stage,'proposal');
@@ -343,8 +347,8 @@ test('local owner review uses signed single-confirm buttons, preserves all print
     await t.test('unreadable printed table rows cannot silently become an empty approved list',async()=>{
       f.setPrinted('Invoice No: INV-UNREADABLE-ITEM\nBill To: Northwind\nInvoice Date: 2026-10-20\nTotal: INR 100\nDescription Qty Rate Amount\nSmudged service ??? 1 ?? 100');
       let reply=await f.turn('We issued this invoice',{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined);assert.match(reply.answer,/printed line items could not be read/);
-      reply=await f.turn('yes');assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);assert.match(reply.answer,/printed line items could not be read/);
+      reply=await f.turn('yes');assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(review.action.missingFields.includes('lineItems'));
       assert.match(review.action.printedEvidence.lineItems.text,/Smudged service/);
@@ -354,16 +358,16 @@ test('local owner review uses signed single-confirm buttons, preserves all print
     await t.test('printed payment markings remain visible and cannot be erased by a candidate correction',async()=>{
       f.setPrinted(text.replaceAll('INV-2026-0142','INV-PAID-REVIEW')+'\nPAID IN FULL');
       let reply=await f.turn('We issued this invoice',{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined);assert.match(reply.answer,/The printed payment status needs review/);
-      reply=await f.turn('set due date to 2026-11-10');assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);assert.match(reply.answer,/The printed payment status needs review/);
+      reply=await f.turn('set due date to 2026-11-10');assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(review.action.validationIssues.includes('PAYMENT_RECORD_REQUIRES_REVIEW'));
-      assert.equal((await f.turn('yes')).buttons,undefined);assert.equal(await f.count(),2);
+      assert.deepEqual((await f.turn('yes')).buttons?.map(row=>row.title),editChoices);assert.equal(await f.count(),2);
     });
     await t.test('invalid printed due date blocks confirmation and is preserved as evidence until corrected',async()=>{
       f.setPrinted(text.replaceAll('INV-2026-0142','INV-INVALID-DUE').replace('Due Date: 2026-11-04','Due Date: 2026-02-30'));
       let reply=await f.turn('We issued this invoice',{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined);assert.doesNotMatch(reply.answer,/2026-02-30/);assert.match(reply.answer,/Due date: not found/);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);assert.doesNotMatch(reply.answer,/2026-02-30/);assert.match(reply.answer,/Due date: not found/);
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(review.action.missingFields.includes('dueDate'));assert.equal(review.action.invoice.dueDate,null);
       assert.equal(review.action.assumptions.some(value=>value.includes('due date was not shown')),false);
@@ -440,7 +444,7 @@ test('shared photo intake selects only the local extractor, preserving low-confi
     pendingActionStoreFactory:()=>({beginInvoiceReview:async()=>({id:1,action:{stage:'extracting'}}),
       transitionInvoiceReview:async input=>{assert.equal(input.fromStage,'extracting');action=input.action;return {action};}})});
   const answer=await handler({workspaceId:'w',customerId:'c',phone,message:'log invoice',messageId:'shared-photo',media:{bytes:png,mimeType:'image/png'}});
-  assert.match(answer,/2026-10-20/);assert.match(answer,/2026-11-04/);assert.match(answer,/If your business issued this invoice/);
+  assert.match(answer,/2026-10-20/);assert.match(answer,/2026-11-04/);assert.match(answer,/Did you issue this invoice or receive it from a supplier\?/);
   assert.equal(action.extractionRoute,'offline');assert.equal(action.invoice.currency,'INR');assert.equal(action.stage,'incomplete');
 });
 
@@ -490,7 +494,7 @@ test('every printed due-date occurrence requires resolution and monetary due lab
       const printed=text.replace('Due Date: 2026-11-04',due);
       f.setPrinted(printed);f.setPdfText(printed);
       const reply=await f.turn('We issued this invoice',{media:{bytes:pdfCase?pdf:png,mimeType:pdfCase?'application/pdf':'image/png'}});
-      assert.equal(reply.buttons,undefined);assert.match(reply.answer,/2026-/);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),editChoices);assert.match(reply.answer,/2026-/);
       const row=await f.pending.loadInvoiceReview(f.scope);
       assert.ok(row.action.unresolvedFields.includes('dueDate'));
       assert.equal(row.action.assumptions.some(a=>a.includes('due date was not shown')),false);
@@ -507,7 +511,7 @@ test('denial is not affirmative issuance in captions or SQL corrections',async()
   const f=await fixture();try{
     for(const message of ['It is false that we issued this invoice','I deny that we issued this invoice','I refute the claim that we issued this invoice']){
       const reply=await f.turn(message,{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices);
       const row=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(row.action.invoice.direction,'uncertain');
       const id='denial-'+Math.random();
@@ -598,9 +602,9 @@ test('whole issuance assertions reject prefix, interposed and suffix repudiation
       'We issued this invoice — I retract that claim.','We, contrary to the claim, did not issue this invoice.',
       'It is incorrect to say: we issued this invoice','We issued, no we did not, this invoice']){
       const reply=await f.turn(message,{media:{bytes:png,mimeType:'image/png'}});
-      assert.equal(reply.buttons,undefined,message);
+      assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices,message);
       assert.equal((await f.pending.loadInvoiceReview(f.scope)).action.invoice.direction,'uncertain');
-      assert.equal((await f.turn(message)).buttons,undefined);
+      assert.ok(!(await f.turn(message)).buttons?.some(row=>row.title==='Confirm'));
       const row=await f.pending.loadInvoiceReview(f.scope),id='suffix-'+Math.random();
       await f.db.query("insert into whatsapp_messages(workspace_id,customer_id,phone,direction,audience,body,kind,status,provider_message_id,idempotency_key) values($1,$2,$3,'inbound','owner',$4,'normal','received',$5,$5)",[f.scope.workspaceId,f.scope.customerId,phone,message,id]);
       const forged=structuredClone(row.action);forged.invoice.direction='receivable';forged.ownerProvidedFacts.direction={value:'receivable',sourceMessageId:id};
@@ -610,7 +614,7 @@ test('whole issuance assertions reject prefix, interposed and suffix repudiation
     for(const correction of ['We issued this invoice; no, that statement is incorrect.','That statement is untrue.','I retract that.','set notes to We issued this invoice; no, that is incorrect.','set due date to November 10; we did not issue this invoice.','set notes to We did not create this invoice.']){
       const affirmative=await f.turn('We issued this invoice',{media:{bytes:png,mimeType:'image/png'}});
       assert.equal(affirmative.buttons.length,4);
-      const withdrawn=await f.turn(correction);assert.equal(withdrawn.buttons,undefined);
+      const withdrawn=await f.turn(correction);assert.deepEqual(withdrawn.buttons?.map(row=>row.title),directionChoices);
       const row=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(row.action.invoice.direction,'uncertain');assert.ok(row.action.missingFields.includes('direction'));
       await f.turn('Confirm',{interactionId:affirmative.buttons[0].id});await f.turn('yes');assert.equal(await f.count(),0);

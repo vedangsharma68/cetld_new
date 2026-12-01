@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {invoiceWire} from './invoice-wire-fixture.mjs';
 import {readFile} from 'node:fs/promises';
+import {createCanvas} from '@napi-rs/canvas';
 import {extractInvoiceFromImage, parseOfflineInvoiceText} from '../ai/image-text.mjs';
-import {extractInvoice} from '../ai/extraction.mjs';
+import {extractInvoice, extractInvoiceOffline} from '../ai/extraction.mjs';
+import {offlineReviewClarification,offlineReviewDraft} from '../ai/offline-invoice-review.mjs';
 
 const workshopInvoiceText = `Tax Invoice
 Job #: 53926
@@ -64,13 +66,15 @@ test('offline invoice parsing leaves unlabelled money and invalid OCR confidence
   assert.equal(result.reviewRequired, true);
 });
 
-test('offline OCR reads split Indian tax and rupee amounts without inferring currency', () => {
-  const result = parseOfflineInvoiceText('Subtotal ₹1,000.00\nCGST 9% ₹90.00\nSGST 9% ₹90.00\nTotal ₹1,180.00', {ocrConfidence: 85});
-  assert.equal(result.subtotal.value, 1000);
-  assert.equal(result.tax.value, 180);
-  assert.equal(result.total.value, 1180);
-  assert.equal(result.currency.value, null);
-  assert.ok(result.uncertainFields.includes('tax'));
+test('GST components corroborate a printed aggregate but never supply an unprinted aggregate', () => {
+  const text = 'Subtotal ₹1,000.00\nCGST 9% ₹90.00\nSGST 9% ₹90.00\nTotal ₹1,180.00';
+  const withoutAggregate = parseOfflineInvoiceText(text, {ocrConfidence:85});
+  assert.equal(withoutAggregate.subtotal.value, 1000);
+  assert.equal(withoutAggregate.tax.value, null);
+  assert.equal(withoutAggregate.total.value, 1180);
+  assert.equal(withoutAggregate.currency.value, 'INR');
+  assert.equal(parseOfflineInvoiceText(text+'\nTotal GST ₹180.00').tax.value,180);
+  assert.equal(parseOfflineInvoiceText(text+'\nTotal GST ₹170.00').tax.value,null);
 });
 
 test('offline OCR leaves absent tax blank on a tax-free document', () => {
@@ -82,6 +86,97 @@ test('offline OCR leaves absent tax blank on a tax-free document', () => {
 });
 
 const tinyPng = Buffer.from([137,80,78,71,13,10,26,10,0]);
+
+const productionOcr = {
+  tax: "PAN : 26CORPP3939N1 TAX INVOICE ORIGINAL FOR RECIPIENT\nInvoice No. GST-3425-26 Invoice Date 23-Juk2025\nIGST (18.00 %)| 684,90\nTotal Tax in words: SIX HUNDRED AND EIGHTY-FOUR RUPEES AND NINETY PAISA ONLY\nIFSC Iclco4sF Sande vat ee",
+  total: "Total in words (Goer\nTotal Tax in words: SIX HUNDRED AND EIGHTY-FOUR RUPEES AND NINETY PAISA ONLY",
+  currency: "OE rs cel",
+  invoiceDate: "Invoice No. GST-3425-26 Invoice Date 23-Juk2025",
+  invoiceNumber: "Invoice No. GST-3425-26 Invoice Date 23-Juk2025",
+};
+const productionText = Object.values(productionOcr).join('\n');
+const fromOcr = text => extractInvoiceOffline({bytes:tinyPng,mimeType:'image/png',
+  imageExtractor:async()=>parseOfflineInvoiceText(text,{ocrConfidence:85})});
+
+test('production OCR excerpts recover printed tax and currency and preserve missing or ambiguous facts', async () => {
+  const result = await fromOcr(productionText);
+  assert.equal(result.invoiceNumber.value, 'GST-3425-26');
+  assert.equal(result.customerName.value, null);
+  assert.equal(result.invoiceDate.value, null, 'Juk is one edit from Jun and Jul');
+  assert.equal(result.tax.value, 684.90);
+  assert.equal(result.currency.value, 'INR');
+  assert.equal(result.total.value, null, 'the excerpts contain no numeric invoice total');
+  assert.match(result.warnings.join(' '), /total.*unreadable/i);
+});
+
+test('GST photo with legible amount rows and uniquely recoverable July keeps the exact printed total', async () => {
+  const result = await fromOcr(productionText + '\nInvoice Date 23-Jull2025\nTaxable Value\n3,805.00\nTotal\n2 NOS 4,490.00\nTotal in words: FOUR THOUSAND FOUR HUNDRED AND NINETY RUPEES ONLY');
+  assert.equal(result.invoiceDate.value, '2025-07-23');
+  assert.equal(result.subtotal.value, 3805.00);
+  assert.equal(result.tax.value, 684.90);
+  assert.equal(result.total.value, 4490.00);
+  assert.equal(result.currency.value, 'INR');
+  assert.match(result.printedEvidence.total, /Total\n2 NOS 4,490\.00/);
+  const draft = offlineReviewDraft(result,'gst-ocr');
+  assert.match(offlineReviewClarification(draft),/^💰 Total: INR 4490$/m);
+});
+
+test('GST totals stay unavailable when garbled or inconsistent with the printed cross-checks', async () => {
+  for (const amount of ['4,49O.00','4,589.90','4,489.90']) {
+    const result = await fromOcr(productionText + '\nTaxable Value: 3,805.00\nTotal\n2 NOS ' + amount
+      + '\nTotal in words: FOUR THOUSAND FOUR HUNDRED AND NINETY RUPEES ONLY');
+    assert.equal(result.total.value, null, amount);
+    assert.ok(result.unresolvedFields.includes('total'), amount);
+    const draft = offlineReviewDraft(result,'gst-ocr');
+    assert.match(draft.warnings.join(' '), /total.*(?:unreadable|match|conflict)/i);
+    assert.match(offlineReviewClarification(draft),/^💰 Total: not found$/m);
+  }
+  assert.equal(parseOfflineInvoiceText('Invoice Date: 31-Jull2025').invoiceDate.value,'2025-07-31');
+  assert.equal(parseOfflineInvoiceText('Invoice Date: 32-Jull2025').invoiceDate.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: 684.90\nTotal: 4,490.80').total.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: ???\nTotal: 4,490.00').total.value,null);
+  assert.equal(parseOfflineInvoiceText('Taxable Value: 3,805.00\nIGST: 684.90\nAmount Due: 4,490.00').total.value,null);
+});
+
+test('an alternate local OCR reading resolves an ambiguous invoice month only when the printed dates agree', async () => {
+  for (const [alternate, expected] of [['23-Jul-2025','2025-07-23'],['23-Juk2025',null],['24-Jul-2025',null],['23-Jan-2025',null]]) {
+    const result = await extractInvoiceOffline({bytes:tinyPng,mimeType:'image/png',imageExtractor: options =>
+      extractInvoiceFromImage({...options,preprocessor:async bytes=>bytes,workerFactory:async()=>({
+        recognize:async (_bytes, options)=>({data:{text: options ? `Invoice Date ${alternate}\nTotal 4,490.00` : productionText,confidence:85}}),
+        terminate:async()=>{},
+      })})});
+    assert.equal(result.invoiceDate.value,expected,alternate);
+    assert.equal(result.tax.value,684.90);
+    assert.equal(result.currency.value,'INR');
+    assert.equal(result.total.value,null);
+    if (expected) assert.match(result.printedEvidence.invoiceDate,/23-Jul-2025/);
+  }
+});
+
+test('bundled offline OCR reads the printed amounts from a small phone-sized image', async () => {
+  const canvas = createCanvas(390,760);
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fafafa';
+  context.fillRect(0,0,390,760);
+  context.fillStyle = '#323232';
+  context.font = '12px DejaVu Sans';
+  [
+    'TAX INVOICE',
+    'Invoice No. GST-3425-26 Invoice Date 23-Jul-2025',
+    'Taxable Value                 3,805.00',
+    'IGST (18.00 %)                684,90',
+    'Total              2 NOS       4,490.00',
+    'Total in words:',
+    'FOUR THOUSAND FOUR HUNDRED AND NINETY',
+    'RUPEES ONLY',
+  ].forEach((line,index)=>context.fillText(line,15,260+index*19));
+  const result = await extractInvoiceOffline({bytes:canvas.toBuffer('image/png'),mimeType:'image/png'});
+  assert.equal(result.invoiceDate.value,'2025-07-23');
+  assert.equal(result.tax.value,684.90);
+  assert.equal(result.total.value,4490.00);
+  assert.equal(result.currency.value,'INR');
+  assert.equal(result.customerName.value,null);
+});
 
 test('OCR startup rejection releases the queue for the next image', async () => {
   await assert.rejects(extractInvoiceFromImage({bytes: tinyPng, mimeType: 'image/png',

@@ -33,6 +33,6 @@ test('ambient offline route extracts media locally and persists its review prove
   assert.equal(extractions,1);
   assert.equal(stored.action.extractionRoute,'offline');
   assert.equal(stored.action.stage,'incomplete');
-  assert.match(reply,/Local invoice review/);
+  assert.match(reply,/^Invoice review$/m);
   assert.match(reply,/Nothing was saved/);
 });

@@ -1,6 +1,7 @@
 // These strings are compiled into messages by CETLD. A retained alias from
 // another workspace is not evidence that this fixed copy is a disclosure.
-export const OFFLINE_REVIEW_HEADER = 'Local invoice review. Check every value against the original:';
+export const OFFLINE_LEGACY_REVIEW_HEADER = 'Local invoice review. Check every value against the original:';
+export const OFFLINE_REVIEW_HEADER = 'Invoice review';
 export const OFFLINE_DIRECTION_PROMPT = 'Tell me explicitly that your business issued this invoice, for example "We issued this invoice".';
 export const OFFLINE_LINE_ITEMS_PROMPT = 'Some printed line items could not be read. Send a clearer photo or corrected invoice.';
 export const OFFLINE_CONFIRM_PROMPT = 'Confirm accepts exactly all the values shown above.';
@@ -20,7 +21,7 @@ export const OFFLINE_REVIEW_LABELS = {
 };
 
 export const OFFLINE_SUMMARY_LABELS = {
-  invoiceNumber:'🧾 Invoice no.: ', customerName:'👤 Customer: ', invoiceDate:'📅 Invoice date: ',
+  invoiceNumber:'🧾 Invoice no.: ', customerName:'👤 Customer: ', invoiceDate:'🗓️ Invoice date: ',
   dueDate:'⏳ Due date: ', tax:'💰 Tax: ', total:'💰 Total: ',
 };
 export const OFFLINE_CAPTION_NOTE = ' (from your caption)';
@@ -29,7 +30,7 @@ export const OFFLINE_REVIEW_READY = 'Check these details before confirming.';
 export const OFFLINE_TYPED_CHOICES = 'Reply yes to confirm, cancel to discard, or send a correction.';
 export const OFFLINE_REVIEW_TOO_LONG = 'This invoice has too much printed detail for one WhatsApp review. Nothing was saved. Send an invoice with fewer line items or review it in cetld.';
 export const OFFLINE_DRAFT_DETAIL_PROMPTS = {
-  direction:'If your business issued this invoice, reply “We issued this invoice”.',
+  direction:'Did you issue this invoice or receive it from a supplier?',
   details:'Send the missing or corrected details. Use YYYY-MM-DD for dates.',
   payment:'The printed payment status needs review.',
   cancel:'Reply cancel to discard.',
@@ -40,18 +41,33 @@ export const OFFLINE_EDIT_PROMPTS = {
   edit_date:'Reply “set invoice date to” or “set due date to” followed by the date in YYYY-MM-DD.',
   edit_amount:'Reply “set total to” followed by the exact amount and its currency code.',
 };
+export const OFFLINE_DIRECTION_TEXT_FALLBACK = 'Reply “Issued by me” or “Received from a supplier”.';
+export const OFFLINE_SUPPLIER_REPLY = 'This review is for issued invoices. Nothing was saved for the supplier invoice.';
 export const OFFLINE_REVIEW_CHOICE_TITLES = {
   confirm:'Confirm', edit_customer:'Edit customer', edit_date:'Edit date', edit_amount:'Edit amount',
+  issued_by_me:'Issued by me', received_from_supplier:'Received from a supplier',
 };
 export const OFFLINE_REVIEW_LIST_LABEL = 'Review actions';
 
+export function hasOfflineReviewHeader(body) {
+  return body.startsWith(OFFLINE_REVIEW_HEADER+'\n') || body.startsWith(OFFLINE_LEGACY_REVIEW_HEADER+'\n');
+}
+
+export function isOfflineReviewListBody(body) {
+  return hasOfflineReviewHeader(body) && (body.endsWith('\n'+OFFLINE_REVIEW_READY)
+    || body.endsWith('\n'+OFFLINE_DRAFT_DETAIL_PROMPTS.cancel));
+}
+
 export function offlineReviewTextFallback(body) {
-  return body.startsWith(OFFLINE_REVIEW_HEADER+'\n') && body.endsWith('\n'+OFFLINE_REVIEW_READY)
-    ? body+'\n'+OFFLINE_TYPED_CHOICES : body;
+  if (!isOfflineReviewListBody(body)) return body;
+  if (body.endsWith('\n'+OFFLINE_REVIEW_READY)) return body+'\n'+OFFLINE_TYPED_CHOICES;
+  return body.includes('\n'+OFFLINE_DRAFT_DETAIL_PROMPTS.direction+'\n')
+    ? body+'\n'+OFFLINE_DIRECTION_TEXT_FALLBACK : body;
 }
 
 const wholeReviewLines = new Set([
-  OFFLINE_REVIEW_HEADER, OFFLINE_DIRECTION_PROMPT, OFFLINE_LINE_ITEMS_PROMPT,
+  OFFLINE_REVIEW_HEADER, OFFLINE_LEGACY_REVIEW_HEADER, OFFLINE_DIRECTION_PROMPT, OFFLINE_LINE_ITEMS_PROMPT,
+  OFFLINE_DIRECTION_TEXT_FALLBACK, 'If your business issued this invoice, reply “We issued this invoice”.',
   OFFLINE_BLOCKED_PROMPT, OFFLINE_NOT_SAVED, OFFLINE_REVIEW_READY, OFFLINE_TYPED_CHOICES,
   ...Object.values(OFFLINE_DRAFT_DETAIL_PROMPTS), ...Object.values(OFFLINE_VALIDATION_PROMPTS),
   OFFLINE_CONFIRM_PROMPT+' Tap Confirm or Cancel.',
@@ -63,7 +79,7 @@ const assumptionLines = new Set(Array.from({length:2**assumptionValues.length},(
   return 'Assumptions: '+(parts.join('; ') || 'none')+'.';
 }));
 const wholeReplies = new Set([
-  OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY, SAFE_GUARD_REPLY, OFFLINE_REVIEW_TOO_LONG,
+  OWNER_ACTION_CHOICES_UNAVAILABLE_REPLY, SAFE_GUARD_REPLY, OFFLINE_REVIEW_TOO_LONG, OFFLINE_SUPPLIER_REPLY,
   ...Object.values(OFFLINE_EDIT_PROMPTS),
   'Connected. Ask me about your invoices, balances, or files.',
   'I couldn’t link this number. Get a new code in cetld Settings and send it here.',
@@ -79,7 +95,7 @@ export function publicReplySpans(body) {
   if (wholeReplies.has(body)) return [[0,body.length]];
   const branding = body.lastIndexOf('\n\n- ');
   if (branding >= 0 && wholeReplies.has(body.slice(0,branding))) return [[0,branding]];
-  if (!body.startsWith(OFFLINE_REVIEW_HEADER+'\n')) return [];
+  if (!hasOfflineReviewHeader(body)) return [];
   const spans = [];
   for (const {0: line,index} of body.matchAll(/[^\n]+/g)) {
     if (wholeReviewLines.has(line)) {
@@ -90,7 +106,7 @@ export function publicReplySpans(body) {
       spans.push([index,index+line.length]);
       continue;
     }
-    const summaryLabel = Object.values(OFFLINE_SUMMARY_LABELS).find(value=>line.startsWith(value));
+    const summaryLabel = [...Object.values(OFFLINE_SUMMARY_LABELS),'📅 Invoice date: '].find(value=>line.startsWith(value));
     if (summaryLabel) {
       const end=line.slice(summaryLabel.length)===OFFLINE_MISSING_VALUE?line.length:summaryLabel.length;
       spans.push([index,index+end]);

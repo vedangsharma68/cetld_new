@@ -1,7 +1,7 @@
 import {PRIVATE_PAYLOAD_BLOCKED} from './private-payload-boundary.mjs';
 import {privateDocumentKeyPattern} from './private-value-language.mjs';
 import {ordinaryPart,normalizePrivateValue,normalizePrivateText,privateOriginStart,decodePrivateJSON} from './private-value-matcher.mjs';
-import {OFFLINE_CONFIRMATION_REPLY,OFFLINE_CANCEL_REPLY} from './offline-invoice-review.mjs';
+import {OFFLINE_CONFIRMATION_REPLY,OFFLINE_CANCEL_REPLY,OFFLINE_SUPPLIER_REPLY_INPUT} from './offline-invoice-review.mjs';
 import {CF_PRIMARY_MODEL, CF_BACKUP_MODEL, isCloudflareModelId} from './provider.mjs';
 import {financialChatIntent} from '../invoice/chat-intent.mjs';
 
@@ -43,7 +43,7 @@ export function privateChatModelSettings(options={}){
 export function localReviewTurn(action, message, interactionId) {
   if (action?.extractionRoute !== 'offline') return false;
   message=normalizePrivateValue(message);
-  if (interactionId || OFFLINE_CONFIRMATION_REPLY.test(message) || OFFLINE_CANCEL_REPLY.test(message) || /\b(?:review|missing)\b/i.test(message)) return true;
+  if (interactionId || OFFLINE_CONFIRMATION_REPLY.test(message) || OFFLINE_CANCEL_REPLY.test(message) || OFFLINE_SUPPLIER_REPLY_INPUT.test(message) || /\b(?:review|missing)\b/i.test(message)) return true;
   // Ordinary chat and unrelated deterministic operations remain available while
   // a review is open. Unstructured review replies stay local, too.
   if (/\b(?:balance|outstanding|owes?|owing|status|menu|remind\w*)\b/i.test(message)) return false;
