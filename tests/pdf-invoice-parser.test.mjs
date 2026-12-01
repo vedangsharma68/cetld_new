@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {extractInvoiceOffline} from '../ai/extraction.mjs';
 import { parsePdfInvoiceText, parsePrintedInvoicePaymentStatus } from '../ai/pdf-invoice-parser.mjs';
 
 const bioplexText = `
@@ -205,6 +206,14 @@ Currency: USD
 test('returns null when row amounts do not reconcile with the printed subtotal', () => {
   const mismatched = bioplexText.replace('12.45 124.50', '12.45 124.49');
   assert.equal(parsePdfInvoiceText(mismatched), null);
+});
+
+test('offline PDF keeps the printed total when verified shipping reconciles it', async () => {
+  const printed = parsePdfInvoiceText(bioplexText);
+  const result = await extractInvoiceOffline({bytes:Buffer.from('%PDF-1.7\nfixture'),mimeType:'application/pdf',
+    pdfTextExtractor:async()=>bioplexText});
+  assert.equal(result.total.value,printed.total.value);
+  assert.ok(!result.unresolvedFields.includes('total'));
 });
 
 test('returns null when subtotal, tax, and explicit charges differ beyond rounding tolerance', () => {

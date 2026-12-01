@@ -109,9 +109,10 @@ const rupeeWords = /\brupees?(?: +[a-z-]+)* +only[.]?$/i;
 const currencyCode = /(?<![a-z0-9])(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|Rs\.?)(?![a-z])|₹/gi;
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
 
-export function offlineCurrencyCodes(text) {
-  return [...new Set([...text.matchAll(currencyCode)].map(([code]) =>
-    /^(?:Rs\.?|₹)$/i.test(code) ? 'INR' : code.toUpperCase()))];
+export function offlineCurrencyCodes(text, {allowRupeeSymbol=true} = {}) {
+  const matches = [...text.matchAll(currencyCode)].map(([code])=>code);
+  return [...new Set(matches.filter(code=>allowRupeeSymbol || code!=='₹')
+    .map(code=>/^(?:Rs\.?|₹)$/i.test(code) ? 'INR' : code.toUpperCase()))];
 }
 
 function withinOneEdit(left, right) {
@@ -145,7 +146,7 @@ export function isOfflineItemHeader(line) {
 
 export const offlineSummaryLine = /^(?:sub\s*total|taxable|tax|[ICS]?GST|VAT|grand\s+total|invoice\s+total|net\s+(?:total|payable)|total|balance|amount\s+due|HSN\s*\/\s*SAC|(?:tax|GST)\s+summary)\b/i;
 
-function parseLineItems(lines, confidence) {
+function parseLineItems(lines, confidence, itemTotalLines) {
   const headerIndex = lines.findIndex(isOfflineItemHeader);
   if (headerIndex < 0) return [];
   const header = lines[headerIndex];
@@ -154,7 +155,7 @@ function parseLineItems(lines, confidence) {
   const itemPattern = new RegExp(String.raw`^(?<description>[\p{L}\p{N}][\p{L}\p{N} &'().,/+-]{0,119}?)${hsn} +(?<quantity>\d+(?:\.\d{1,4})?)(?: +(?:pcs?|nos?\.?|units?|kg))? +(?:${moneyPrefix} *)?(?<unitPrice>${amountDigits}) +(?:${moneyPrefix} *)?(?<amount>${amountDigits})$`, 'iu');
   const sectionTotal = /^(?:labou?r|parts?|consumables?)\s+total\b/i;
   const output = [];
-  for (const line of lines.slice(headerIndex + 1)) {
+  for (const [index,line] of lines.slice(headerIndex + 1).entries()) {
     if (offlineSummaryLine.test(line) && !/^total +\d/i.test(line)) break;
     const row = numbered ? line.replace(/^\d+[.)]? /, '') : line;
     const match = row.match(itemPattern);
@@ -168,6 +169,7 @@ function parseLineItems(lines, confidence) {
     const amount = Number(match.groups.amount.replaceAll(',', ''));
     if (![quantity, unitPrice, amount].every(Number.isFinite) || quantity <= 0) continue;
     if (![unitPrice, amount].every(value => Number.isSafeInteger(Math.round(value * 100)))) continue;
+    if (/^total +\d/i.test(line)) itemTotalLines.add(headerIndex+1+index);
     output.push({description: match.groups.description.trim(), quantity, unitPrice, amount, confidence: confidence === null ? 0 : Math.min(FIELD_CONFIDENCE_CAP, confidence / 100)});
     if (output.length >= 100) break;
   }
@@ -175,7 +177,7 @@ function parseLineItems(lines, confidence) {
 }
 
 /** Parse only explicitly labelled invoice totals and table-like line rows from OCR text. */
-export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
+export function parseOfflineInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,allowRupeeSymbol=true} = {}) {
   if (typeof text !== 'string') fail('OCR text must be a string');
   const cleanText = text.replace(/\r\n?/g, '\n').slice(0, MAX_TEXT_CHARS);
   // Collapse horizontal whitespace once, before matching. Keep raw OCR untouched.
@@ -198,6 +200,8 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
     return {text: text.trimEnd(), starts, sourceIndex};
   }).filter(line => line.text);
   const confidence = safeConfidence(ocrConfidence);
+  const itemTotalLines = new Set();
+  const lineItems = parseLineItems(lines,confidence,itemTotalLines);
   const warnings = [
     'Offline OCR is a draft. Review every extracted value against the image before saving.',
     'Direction is uncertain; confirm whether your business issued this invoice.',
@@ -297,6 +301,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   const spans = [];
   let taxSummary = false;
   for (const [lineIndex,{text: line, starts, sourceIndex}] of fieldLines.entries()) {
+    if (itemTotalLines.has(lineIndex)) continue;
     if (/^(?:(?:tax|gst) summary|hsn\s*\/\s*sac\b.*\btaxable)\b/i.test(line)) taxSummary = true;
     if (/^(?:grand total|invoice total|net (?:total|payable))\b/i.test(line)) taxSummary = false;
     const words = line.match(wordsLabel);
@@ -351,8 +356,8 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
       }
       const value = printedAmount(payload.match(moneyPattern)?.[1]);
       spans.push({label,value,indices,text:indices.length===1 ? line.slice(match.index,end).trim() : indices.map(i=>rawLines[i]).join('\n')});
-      if (value !== null || label.startsWith('currency') || summaryLabels.includes(label) && /^(?:₹|INR\b|Rs\.?(?= |\d))/i.test(payload)) {
-        for (const code of offlineCurrencyCodes(payload)) currencyEvidence.add(code);
+      if (summaryLabels.includes(label) || dueLabels.includes(label) || label==='balance due' || label.startsWith('currency')) {
+        for (const code of offlineCurrencyCodes(payload,{allowRupeeSymbol})) currencyEvidence.add(code);
       }
     }
   }
@@ -386,7 +391,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   tax = checkWords('tax',tax);
   total = checkWords('total',total);
   const taxMinor = tax !== null ? Math.round(tax*100) : !hasAggregateTax && !crossCheckFailures.tax ? componentMinor : null;
-  if (subtotal !== null && taxMinor !== null && total !== null) {
+  if (!verifiedPrintedAdjustments && subtotal !== null && taxMinor !== null && total !== null) {
     const difference = Math.round(total*100)-Math.round(subtotal*100)-taxMinor;
     if (Math.abs(difference)>100) {
       total = null;
@@ -555,10 +560,9 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
   const invoiceDates = dates.invoice.size ? dates.invoice : dates.bare;
   const invoiceDate = invoiceDates.size === 1 ? [...invoiceDates][0] : null;
   const dueDate = dates.due.size === 1 ? [...dates.due][0] : null;
-  const lineItems = parseLineItems(lines, confidence);
   if (currency === null) warnings.push(currencyEvidence.size > 1
-    ? 'Conflicting printed currency markers; confirm the currency.'
-    : 'Currency was not explicitly printed or could not be read.');
+    ? 'Currency code conflicts with another printed marker; confirm the currency.'
+    : 'Currency code was not explicitly printed or could not be read.');
   if (lineItems.length === 0) warnings.push('No line items could be read reliably.');
 
   return {
@@ -585,7 +589,7 @@ export function parseOfflineInvoiceText(text, {ocrConfidence} = {}) {
     reviewRequired: true,
     monetaryEvidence, unresolvedFields, conflictingFields, conflictingValues,
     currencyCodes:[...currencyEvidence],
-    currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line).length || wordsLines.includes(index)).join('\n'),
+    currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line,{allowRupeeSymbol}).length || wordsLines.includes(index)).join('\n'),
     customerNameCandidates:customerNames,
     ocr: {text: cleanText, confidence},
     model: 'tesseract.js-eng-offline',
