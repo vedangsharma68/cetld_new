@@ -31,6 +31,29 @@ const footerStart = /^(?:bank|upi|tax summary|[ICS]?GST summary|total(?: tax)? i
 const dataLabel = /^(?:GSTIN|GST\s*(?:no\.?|number)|PAN|(?:contact |mobile |telephone )?phone|mobile|tel\.?|email|address|place of supply)\s*:?\s*/i;
 
 export const stripTradingPrefix = name => name.replace(/^M\s*\/\s*S\.?\s+/i,'').trim();
+const customerDetail = /^customer details?\b/i;
+const tradingName = /^M(?:\s*\/\s*S|is)\.?\s+(?=\p{L})/iu;
+
+export function normalizedBillingName(name, heading, {layout=false}={}) {
+  const detail = customerDetail.test(heading);
+  if (billingLabel.test(name) || detail && referenceLabel.test(name)) return null;
+  // Preserve the trading prefix in a Customer Detail block. Other billing
+  // formats retain their existing canonical name.
+  if (detail && tradingName.test(name)) return name.replace(tradingName,'M/S ');
+  return stripTradingPrefix(detail || layout ? name.replace(/^M(?:[SW]?S) +(?=\p{L})/u,'') : name);
+}
+
+export function billingNameCandidates(candidates) {
+  const names = [...new Set(candidates.filter(Boolean))];
+  return names.filter(name => !names.some(full => {
+    if (!full.startsWith('M/S ') || full === name || name.startsWith('M/S ')) return false;
+    const business = full.slice(4).toLowerCase();
+    const fragment = name.toLowerCase();
+    const beforeFragment = business[business.length-fragment.length-1];
+    return fragment === business || /^[\p{L}]{4,}$/u.test(fragment) && business.endsWith(fragment)
+      && beforeFragment!==undefined && /\p{L}/u.test(beforeFragment);
+  }));
+}
 
 function wordText(word) {
   // A rejected token remains visible as a gap in the evidence. Never repair
@@ -101,8 +124,7 @@ export function invoicePartyDetails(text) {
   const nameLine = inline || billLines[0];
   const name = nameLine && !dataLabel.test(nameLine) && /\p{L}/u.test(nameLine)
     && !/[:,@?]|\b\d{5,6}\b|^\d/.test(nameLine)
-    // Tesseract sometimes joins the slash to the surrounding capitals.
-    ? stripTradingPrefix(nameLine.replace(/^M(?:[SW]?S) +(?=\p{L})/u,''))
+    ? normalizedBillingName(nameLine,billHeading,{layout:true})
     : null;
   const customer = readParty(inline || !name ? billLines : billLines.slice(1),name);
   const supplierLines = partyLines(header.slice(0,billAt < 0 ? header.length : billAt));
@@ -113,7 +135,7 @@ export function invoicePartyDetails(text) {
   return {customer,supplier,hasBillingBox:billAt >= 0};
 }
 
-const totalLabel = /^(?:grand total|invoice total|net (?:total|payable)|total)(?=\s*[:|₹]|\s+(?:[\d?]|₹|Rs\.?\b|[A-Z]{3}\s+\d)|\s*$)/i;
+const totalLabel = /^(?:grand total|invoice total|net (?:total|payable)|total)(?=\s*[:|₹]|\s+(?:[\d?]|₹|Rs\.?\b|(?:[A-Z]{3}|[gS%])\s*\d)|\s*$)/i;
 
 export function invoiceLayoutRegions(rows, dimensions) {
   if (!rows.length) return {};
@@ -215,7 +237,8 @@ export function invoiceTable(rows, readMoney) {
       unitPrice,amount,bottom:Math.max(...row.map(word=>word.y+word.height))});
     if (items.length >= 100) { complete=false; break; }
   }
-  return {lineItems:items.map(({bottom,...item})=>item),complete:complete && continuation.length===0};
+  return {lineItems:items.map(({bottom,...item})=>item),complete:complete && continuation.length===0,
+    gst:columns.some(column=>column.key==='hsn')};
 }
 
 export function invoiceTaxSummary(rows, readMoney) {
