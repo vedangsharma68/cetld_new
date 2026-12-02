@@ -53,6 +53,9 @@ test('noisy GST intake offers a signed first review and remembers supplied direc
     const edited=await f.turn('set due date to 2026-11-10');
     assert.deepEqual(edited.buttons?.map(choice=>choice.title),['Confirm',...editChoices]);
     assert.doesNotMatch(edited.answer,/issued this|received from a supplier/i);
+    const issueDate=await f.turn('set issue date to 2026-10-22');
+    assert.match(issueDate.answer,/Invoice date: 2026-10-22/);
+    assert.doesNotMatch(issueDate.answer,/Did you issue this invoice/);
     const {action}=await f.pending.loadInvoiceReview(f.scope);
     assert.deepEqual(action.ownerProvidedFacts.direction,{value:'receivable',sourceMessageId:'gst-owner-direction'});
     assert.equal(action.invoice.subtotal,3775);
@@ -241,7 +244,7 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       const reply=await f.turn('log this invoice',{media:{bytes:png,mimeType:'image/png'}});
       assert.deepEqual(reply.buttons?.map(row=>row.title),directionChoices);
       for(const value of ['INV-2026-0142','Kabir Textiles','2026-10-20','2026-11-04','20060','INR']) assert.ok(reply.answer.includes(value),value);
-      assert.doesNotMatch(reply.answer,/Cotton|Silk|Dyes/);
+      assert.match(reply.answer,/Line items: 3\n• Cotton · qty 2 · rate 5000 · amount 10000\n• Silk · qty 1 · rate 5000 · amount 5000\n• Dyes · qty 2 · rate 1000 · amount 2000/);
       assert.match(reply.answer,/issue this invoice/);
       const review=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(review.action.extractionRoute,'offline');
@@ -353,7 +356,9 @@ test('local owner review uses signed single-confirm buttons, preserves all print
       await f.turn('log invoice',{media:{bytes:png,mimeType:'image/png'}});
       const reply=await f.turn('We issued this invoice');
       assert.equal(reply.buttons.length,4);
-      assert.doesNotMatch(reply.answer,/Detailed service description/);
+      const shown=Array.from(reply.answer.matchAll(/^• Detailed service description number \d+ · qty 1 · rate 100 · amount 100$/gm)).length;
+      assert.ok(shown>0 && shown<15);
+      assert.ok(reply.answer.includes(`+${15-shown} more line items`));
       assert.ok(reply.answer.length<=1024);
       const row=await f.pending.loadInvoiceReview(f.scope);
       assert.equal(row.action.stage,'proposal');

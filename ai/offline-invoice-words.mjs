@@ -35,11 +35,12 @@ function numberInWords(text) {
 }
 
 export function rupeeAmountInWords(text) {
-  const match = text.toLowerCase().replaceAll('-',' ').replace(/ +/g,' ').trim()
-    .match(/^([a-z ]{1,180}?) rupees?(?: (?:and )?([a-z ]{1,60}?) (?:paisa|paise))?(?: only)?[.]?$/);
-  if (!match) return null;
-  const rupees = numberInWords(match[1]);
-  const paise = match[2] ? numberInWords(match[2]) : 0;
+  const normalized = text.toLowerCase().replaceAll('-',' ').replace(/ +/g,' ').trim();
+  const suffix = normalized.match(/^([a-z ]{1,180}?) (?:indian )?rupees?(?: (?:and )?([a-z ]{1,60}?) (?:paisa|paise))?(?: only)?[.]?$/);
+  const prefix = normalized.match(/^(?:(?:indian )?rupees?|inr) ([a-z ]{1,180}?) only[.]?$/);
+  if (!suffix && !prefix) return null;
+  const rupees = numberInWords((suffix || prefix)[1]);
+  const paise = suffix?.[2] ? numberInWords(suffix[2]) : 0;
   const minor = rupees * 100 + paise;
   return rupees !== null && paise !== null && paise < 100 && Number.isSafeInteger(minor) ? minor : null;
 }
