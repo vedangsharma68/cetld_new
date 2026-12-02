@@ -68,19 +68,4 @@ export function createConversationStore(supabase) {
   };
 }
 
-export function parseMetaStatuses(payload,phoneNumberId,wabaId) {
-  const result=[];
-  for(const entry of payload?.entry||[]) {
-    if(String(entry.id)!==String(wabaId))continue;
-    for(const change of entry.changes||[]) {
-      if(change.field!=='messages'||String(change.value?.metadata?.phone_number_id)!==String(phoneNumberId))continue;
-      for(const item of change.value.statuses||[]) {
-        const phone=String(item.recipient_id||'').replace(/^\+?/,'+');
-        if(typeof item.id==='string'&&item.id.length<=256&&/^\+[1-9]\d{6,14}$/.test(phone)
-          &&['sent','delivered','read','failed'].includes(item.status))result.push({messageId:item.id,phone,status:item.status,
-            ...(/^[a-f0-9]{64}$/.test(item.biz_opaque_callback_data||'')?{callbackToken:item.biz_opaque_callback_data}:{} )});
-      }
-    }
-  }
-  return result.slice(0,100);
-}
+export { parseMetaStatuses } from './meta-callback.mjs';

@@ -3,9 +3,11 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
+  customType,
   foreignKey,
   index,
   integer,
+  jsonb,
   pgSchema,
   text,
   timestamp,
@@ -24,15 +26,47 @@ export const recipients = workerFixtureSchema
       id: uuid().primaryKey().defaultRandom(),
       workspaceId: uuid("workspace_id").notNull(),
       customerId: uuid("customer_id").notNull(),
+      fixturePhone: text("fixture_phone"),
       consentedAt: time("consented_at").notNull(),
       revokedAt: time("revoked_at"),
     },
     (t) => [
       unique().on(t.workspaceId, t.id),
+      unique().on(t.workspaceId, t.fixturePhone),
+      check(
+        "fixture_phone_e164",
+        sql`${t.fixturePhone} ~ '^\\+[1-9][0-9]{6,14}$'`,
+      ),
       foreignKey({
         columns: [t.workspaceId, t.customerId],
         foreignColumns: [customers.workspaceId, customers.id],
       }),
+    ],
+  )
+  .enableRLS();
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+export const mediaFixtures = workerFixtureSchema
+  .table(
+    "media",
+    {
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      mediaId: text("media_id").notNull(),
+      mimeType: text("mime_type").notNull(),
+      bytes: bytea().notNull(),
+    },
+    (t) => [
+      unique().on(t.workspaceId, t.recipientId, t.mediaId),
+      foreignKey({
+        columns: [t.workspaceId, t.recipientId],
+        foreignColumns: [recipients.workspaceId, recipients.id],
+      }),
+      check("media_size", sql`octet_length(${t.bytes}) between 1 and 10485760`),
+      check(
+        "media_mime",
+        sql`${t.mimeType} in ('image/jpeg','image/png','image/webp','application/pdf')`,
+      ),
     ],
   )
   .enableRLS();
@@ -143,8 +177,19 @@ export const inbox = workerFixtureSchema
       recipientId: uuid("recipient_id").notNull(),
       outboxId: uuid("outbox_id"),
       key: uuid("event_key").notNull(),
+      callbackDigest: text("callback_digest"),
+      mediaId: text("media_id"),
+      mediaType: text("media_type"),
+      invoiceReview: jsonb("invoice_review"),
+      replyText: text("reply_text"),
       kind: text({
-        enum: ["opt_out", "delivery_observed", "ping", "unsupported"],
+        enum: [
+          "opt_out",
+          "delivery_observed",
+          "ping",
+          "unsupported",
+          "invoice_review",
+        ],
       }).notNull(),
       state: text({ enum: ["queued", "done", "review"] })
         .notNull()
@@ -174,7 +219,11 @@ export const inbox = workerFixtureSchema
         ),
       check(
         "inbox_kind",
-        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported') and ${t.outboxId} is null)`,
+        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review') and ${t.outboxId} is null)`,
+      ),
+      check(
+        "inbox_media",
+        sql`(${t.kind} = 'invoice_review' and ${t.mediaId} is not null and ${t.mediaType} is not null) or (${t.kind} <> 'invoice_review' and ${t.mediaId} is null and ${t.mediaType} is null)`,
       ),
       check("inbox_state", sql`${t.state} in ('queued','done','review')`),
     ],

@@ -1,16 +1,38 @@
 import "server-only";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
+import {
+  offlineReviewClarification,
+  offlineReviewDraft,
+} from "../../../../ai/offline-invoice-review.mjs";
 import type { WorkerDb, WorkerTx } from "./db";
-import { inbox, outbox, receipts, recipients } from "./schema";
+import { enqueueReply } from "./dispatch";
+import { inbox, mediaFixtures, outbox, receipts, recipients } from "./schema";
 
 const clock = sql`clock_timestamp()`;
 type Event = Pick<
   typeof inbox.$inferInsert,
-  "workspaceId" | "recipientId" | "key"
+  "workspaceId" | "recipientId" | "key" | "callbackDigest"
 > &
   (
-    | { kind: "delivery_observed"; outboxId: string }
-    | { kind: "opt_out" | "ping" | "unsupported"; outboxId?: never }
+    | {
+        kind: "delivery_observed";
+        outboxId: string;
+        mediaId?: never;
+        mediaType?: never;
+      }
+    | {
+        kind: "invoice_review";
+        mediaId: string;
+        mediaType: string;
+        outboxId?: never;
+      }
+    | {
+        kind: "opt_out" | "ping" | "unsupported";
+        outboxId?: never;
+        mediaId?: never;
+        mediaType?: never;
+      }
   );
 
 async function revoke(
@@ -51,7 +73,10 @@ export async function enqueueInbound(tx: WorkerTx, event: Event) {
     !existing ||
     existing.recipientId !== event.recipientId ||
     existing.kind !== event.kind ||
-    existing.outboxId !== (event.outboxId ?? null)
+    existing.outboxId !== (event.outboxId ?? null) ||
+    existing.callbackDigest !== (event.callbackDigest ?? null) ||
+    existing.mediaId !== (event.mediaId ?? null) ||
+    existing.mediaType !== (event.mediaType ?? null)
   )
     throw new Error("INBOUND_IDEMPOTENCY_CONFLICT");
   return existing.id;
@@ -82,6 +107,61 @@ async function observeDelivery(tx: WorkerTx, event: typeof inbox.$inferSelect) {
   return Boolean(receipt);
 }
 
+async function reviewFixtureInvoice(
+  tx: WorkerTx,
+  event: typeof inbox.$inferSelect,
+) {
+  if (!event.mediaId || !event.mediaType) return "FIXTURE_MEDIA_UNAVAILABLE";
+  const [media] = await tx
+    .select()
+    .from(mediaFixtures)
+    .where(
+      and(
+        eq(mediaFixtures.workspaceId, event.workspaceId),
+        eq(mediaFixtures.recipientId, event.recipientId),
+        eq(mediaFixtures.mediaId, event.mediaId),
+        eq(mediaFixtures.mimeType, event.mediaType),
+      ),
+    );
+  if (!media) return "FIXTURE_MEDIA_UNAVAILABLE";
+  let invoiceReview: unknown;
+  let replyText: string;
+  try {
+    const extracted = await extractInvoiceOffline({
+      bytes: media.bytes,
+      mimeType: media.mimeType,
+      deadlineAt: Date.now() + 18_000,
+    });
+    invoiceReview = offlineReviewDraft(extracted, event.id);
+    replyText = offlineReviewClarification(invoiceReview);
+  } catch {
+    return "OFFLINE_REVIEW_UNAVAILABLE";
+  }
+  const [recipient] = await tx
+    .select({ id: recipients.id })
+    .from(recipients)
+    .where(
+      and(
+        eq(recipients.workspaceId, event.workspaceId),
+        eq(recipients.id, event.recipientId),
+        isNull(recipients.revokedAt),
+        sql`${recipients.consentedAt} <= clock_timestamp()`,
+      ),
+    )
+    .for("share");
+  if (!recipient) return "CONSENT_UNVERIFIED";
+  await tx
+    .update(inbox)
+    .set({ invoiceReview, replyText })
+    .where(eq(inbox.id, event.id));
+  await enqueueReply(tx, {
+    workspaceId: event.workspaceId,
+    recipientId: event.recipientId,
+    key: event.id,
+  });
+  return null;
+}
+
 export async function processInboundOne(db: WorkerDb) {
   return db.transaction(async (tx) => {
     const [event] = await tx
@@ -93,7 +173,7 @@ export async function processInboundOne(db: WorkerDb) {
       .for("update", { skipLocked: true });
     if (!event) return "idle";
 
-    let errorCode: "UNSUPPORTED_EVENT" | "UNPROVEN_RECEIPT" | null = null;
+    let errorCode: string | null = null;
     switch (event.kind) {
       case "opt_out":
         await revoke(tx, event);
@@ -103,6 +183,9 @@ export async function processInboundOne(db: WorkerDb) {
         break;
       case "unsupported":
         errorCode = "UNSUPPORTED_EVENT";
+        break;
+      case "invoice_review":
+        errorCode = await reviewFixtureInvoice(tx, event);
         break;
       case "ping":
         break;

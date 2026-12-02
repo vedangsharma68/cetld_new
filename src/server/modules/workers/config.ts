@@ -21,7 +21,7 @@ function isLocalTestEnvironment(env: WorkerEnv) {
     !env.VERCEL &&
     !env.VERCEL_ENV &&
     env.MIGRATION_ALLOW_PRODUCTION !== "yes" &&
-    env.DISPATCH_ENABLED !== "true"
+    (env.DISPATCH_ENABLED === undefined || env.DISPATCH_ENABLED === "false")
   );
 }
 

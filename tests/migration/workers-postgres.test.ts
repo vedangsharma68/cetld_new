@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -27,12 +28,14 @@ import { getWorkerHealth } from "@/server/modules/workers/health";
 import { enqueueInbound } from "@/server/modules/workers/inbound";
 import {
   inbox,
+  mediaFixtures,
   outbox,
   receipts,
   recipients,
   reminders,
 } from "@/server/modules/workers/schema";
 import { runWorker } from "@/server/modules/workers/runtime";
+import { handleTestWhatsAppWebhook } from "@/server/modules/workers/whatsapp-webhook";
 
 let native: Awaited<ReturnType<typeof createNativePostgresFixture>> | undefined;
 let connection: ReturnType<typeof openWorkerDatabase> | undefined;
@@ -160,6 +163,317 @@ async function seed() {
     occurrence,
   };
 }
+
+const fixturePhone = "+12025550124";
+const wabaId = "1234567890";
+const phoneNumberId = "9876543210";
+const callbackSecret = "synthetic-meta-signature-only-secret";
+const verifyToken = "synthetic-meta-verification-only-token";
+const webhookUrl = "http://127.0.0.1/api/whatsapp";
+
+function webhookEnv(workspaceId: string) {
+  return {
+    ...env,
+    NEWAPP_WHATSAPP_WEBHOOK: "true",
+    NEWAPP_WHATSAPP_APP_SECRET: callbackSecret,
+    NEWAPP_WHATSAPP_VERIFY_TOKEN: verifyToken,
+    NEWAPP_WHATSAPP_WABA_ID: wabaId,
+    NEWAPP_WHATSAPP_PHONE_NUMBER_ID: phoneNumberId,
+    NEWAPP_WHATSAPP_FIXTURE_WORKSPACE_ID: workspaceId,
+  };
+}
+
+function callback(
+  value: Record<string, unknown>,
+  overrides: {
+    signed?: boolean;
+    waba?: string;
+    phoneNumberId?: string;
+  } = {},
+) {
+  const body = JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: overrides.waba ?? wabaId,
+        changes: [
+          {
+            field: "messages",
+            value: {
+              metadata: {
+                phone_number_id: overrides.phoneNumberId ?? phoneNumberId,
+              },
+              ...value,
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const signature = createHmac(
+    "sha256",
+    overrides.signed === false ? "wrong" : callbackSecret,
+  )
+    .update(body)
+    .digest("hex");
+  return new Request(webhookUrl, {
+    method: "POST",
+    body,
+    headers: { "x-hub-signature-256": `sha256=${signature}` },
+  });
+}
+
+function incomingText(text: string, from = fixturePhone) {
+  return {
+    id: "wamid.test-message",
+    from: from.slice(1),
+    type: "text",
+    text: { body: text },
+  };
+}
+
+it("handles Meta verification behind both test flags and rejects unauthenticated or nonfixture callbacks", async () => {
+  const { workspaceId, recipientId } = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, recipientId));
+  const settings = webhookEnv(workspaceId);
+  const challenge = new Request(
+    `${webhookUrl}?hub.mode=subscribe&hub.verify_token=${verifyToken}&hub.challenge=01234`,
+  );
+  expect((await handleTestWhatsAppWebhook(challenge, env)).status).toBe(404);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(challenge, {
+        ...settings,
+        VERCEL_ENV: "production",
+      })
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(challenge, {
+        ...settings,
+        NEWAPP_WORKER_INBOUND: "false",
+      })
+    ).status,
+  ).toBe(404);
+  expect(
+    await (await handleTestWhatsAppWebhook(challenge, settings)).text(),
+  ).toBe("01234");
+  const wrongChallenge = new Request(
+    challenge.url.replace(verifyToken, "wrong"),
+  );
+  expect(
+    (await handleTestWhatsAppWebhook(wrongChallenge, settings)).status,
+  ).toBe(403);
+  const ping = { messages: [incomingText("ping")] };
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(ping, { signed: false }),
+        settings,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (await handleTestWhatsAppWebhook(callback(ping, { waba: "123" }), settings))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(ping, { phoneNumberId: "456" }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [incomingText("ping", "+12025550125")] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(callback(ping), {
+        ...settings,
+        NEWAPP_WORKER_DATABASE_URL:
+          "postgresql://test:fixture@192.0.2.1:5432/cetld_workers_test",
+      })
+    ).status,
+  ).toBe(503);
+  expect(await db.select().from(inbox)).toEqual([]);
+});
+
+it("deduplicates signed opt-outs and revokes consent before acknowledging the callback", async () => {
+  const { workspaceId, recipientId } = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, recipientId));
+  const settings = webhookEnv(workspaceId);
+  const message = { messages: [incomingText("STOP")] };
+  for (let index = 0; index < 2; index++) {
+    expect(
+      (await handleTestWhatsAppWebhook(callback(message), settings)).status,
+    ).toBe(200);
+  }
+  expect((await db.select().from(recipients))[0].revokedAt).toBeInstanceOf(
+    Date,
+  );
+  expect(await db.select().from(inbox)).toMatchObject([
+    { kind: "opt_out", state: "queued" },
+  ]);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [incomingText("ping")] }),
+        settings,
+      )
+    ).status,
+  ).toBe(409);
+  expect(await runWorker("inbound", settings)).toMatchObject({
+    status: "ok",
+    done: 1,
+  });
+  expect(await db.select().from(outbox)).toEqual([]);
+});
+
+it("reviews an invoice reference with no media in the verified recipient scope", async () => {
+  const recipient = await seed();
+  const foreign = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, recipient.recipientId));
+  const mediaId = "fixture-foreign-media";
+  await db.insert(mediaFixtures).values({
+    workspaceId: foreign.workspaceId,
+    recipientId: foreign.recipientId,
+    mediaId,
+    mimeType: "application/pdf",
+    bytes: Buffer.from("%PDF-1.7"),
+  });
+  const settings = webhookEnv(recipient.workspaceId);
+  const request = callback({
+    messages: [
+      {
+        id: "wamid.foreign-media-probe",
+        from: fixturePhone.slice(1),
+        type: "document",
+        document: { id: mediaId, mime_type: "application/pdf" },
+      },
+    ],
+  });
+  expect((await handleTestWhatsAppWebhook(request, settings)).status).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({
+    status: "ok",
+    review: 1,
+  });
+  expect(await db.select().from(inbox)).toMatchObject([
+    {
+      state: "review",
+      errorCode: "FIXTURE_MEDIA_UNAVAILABLE",
+      invoiceReview: null,
+    },
+  ]);
+  expect(await db.select().from(outbox)).toEqual([]);
+});
+
+it("wires a signed image through local OCR, the review database, fake dispatch and delivery callbacks", async () => {
+  const { workspaceId, recipientId, invoice } = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, recipientId));
+  const settings = webhookEnv(workspaceId);
+  const mediaId = "synthetic-media-id";
+  await db.insert(mediaFixtures).values({
+    workspaceId,
+    recipientId,
+    mediaId,
+    mimeType: "image/png",
+    bytes: await readFile(
+      new URL("../fixtures/smart-gst-invoice.png", import.meta.url),
+    ),
+  });
+  const image = {
+    messages: [
+      {
+        id: "wamid.fixture-invoice",
+        from: fixturePhone.slice(1),
+        type: "image",
+        image: { id: mediaId, mime_type: "image/png" },
+      },
+    ],
+  };
+  expect(
+    (await handleTestWhatsAppWebhook(callback(image), settings)).status,
+  ).toBe(200);
+  expect(
+    (await handleTestWhatsAppWebhook(callback(image), settings)).status,
+  ).toBe(200);
+  expect(await db.select().from(inbox)).toMatchObject([
+    { kind: "invoice_review", state: "queued", invoiceReview: null },
+  ]);
+  expect(await runWorker("inbound", settings)).toMatchObject({
+    status: "ok",
+    done: 1,
+  });
+  const [review] = await db.select().from(inbox);
+  expect(review.invoiceReview).toMatchObject({
+    stage: "incomplete",
+    extractionRoute: "offline",
+    invoice: {
+      direction: "uncertain",
+      total: 4490,
+      tax: 684.9,
+      currency: "INR",
+      lineItems: [{ amount: 2535 }, { amount: 1270 }],
+    },
+  });
+  expect(review.replyText).toMatch(/Tax: INR 684\.9/);
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+  const [job] = await db.select().from(outbox);
+  expect(job).toMatchObject({ kind: "reply", key: review.id, state: "queued" });
+  expect(await runWorker("outbound", settings)).toMatchObject({
+    mode: "dry-run",
+    candidates: 1,
+  });
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect(
+    await runWorker("outbound", settings, { fakeSend: true }),
+  ).toMatchObject({ mode: "fake-send", sent: 1 });
+  const status = (id: string) => ({
+    statuses: [
+      { id, recipient_id: fixturePhone.slice(1), status: "delivered" },
+    ],
+  });
+  expect(
+    (await handleTestWhatsAppWebhook(callback(status(job.id)), settings))
+      .status,
+  ).toBe(200);
+  expect((await db.select().from(receipts))[0].observedAt).toBeNull();
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(status(`fixture-wamid.${job.id}`)),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({
+    status: "ok",
+    done: 1,
+  });
+  expect(await db.select().from(receipts)).toMatchObject([
+    { outboxId: job.id, observedAt: expect.any(Date) },
+  ]);
+}, 30_000);
 
 it("reuses an outbound key, never mutates data during dry run, and claims only one send concurrently", async () => {
   const { workspaceId, recipientId } = await seed();

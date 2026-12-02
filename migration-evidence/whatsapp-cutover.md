@@ -1,0 +1,19 @@
+# Next.js WhatsApp cutover gates
+
+The Next app's `/api/whatsapp` route and existing worker ticks form an isolated rehearsal of Meta intake. The route requires `APP_ENV=test`, both intake flags, fixture signing and verification tokens, and an explicit fixture workspace. The worker connection uses only the literal loopback DSN for `cetld_workers_test`. Vercel deployments and automatic crons are disabled in the candidate configuration.
+
+## Rehearsal
+
+1. Apply the candidate app migrations to a fresh loopback database named `cetld_workers_test`. Run `node --conditions=react-server --import tsx scripts/migration/setup-worker-fixture.ts` with `NEWAPP_WORKER_DATABASE_URL` for that database. This installs the separate worker fixtures and their migration journal.
+2. Enable `NEWAPP_WHATSAPP_WEBHOOK=true` and `NEWAPP_WORKER_INBOUND=true`. Set the `NEWAPP_WHATSAPP_*` values in `.env.example` with synthetic account IDs, tokens of at least 32 characters, and the fixture workspace UUID. Register the synthetic sender in `worker_fixture.recipients.fixture_phone` and stage the referenced photo or PDF in `worker_fixture.media` for the same workspace and recipient. The native [worker test](../tests/migration/workers-postgres.test.ts) seeds these records and generates the signed Meta request.
+3. Post the original JSON bytes signed with HMAC-SHA256 to `/api/whatsapp`. The route verifies the signature and account, records the event once, and commits STOP revocation before acknowledgement. Run `node --conditions=react-server --import tsx scripts/migration/run-worker.ts inbound` to process the event. Invoice reviews use bundled OCR or local PDF text extraction. They persist printed candidates and queue a reply for fake dispatch.
+4. Enable `NEWAPP_WORKER_OUTBOUND=true` and run the outbound tick. The default dry run leaves the queue intact. Pass `--fake-send` to record a local receipt. A signed delivery or read callback can observe a matching fake receipt using the ID `fixture-wamid.<outbox UUID>`. Clear the disposable database when the rehearsal ends.
+
+## Remaining before the final switch
+
+1. Map verified owner and customer links, consent and opt-out history, shared pending actions, and queue ownership to the candidate schema. Prove account, recipient, and workspace isolation with synthetic cases before evaluating imported identities.
+2. Complete production delivery parity for service replies, scheduled reminders, approved templates, status callbacks, ambiguous delivery recovery, and the privacy-admission revision handshake. Rehearse the scheduler, retry, lease, and rollback paths in isolation. Keep the production credential and dispatch rollout under separate authorization.
+3. Complete WhatsApp owner and customer flows beyond media review, including direction and correction replies, confirmation, invoice lifecycle operations, and retained conversational context. Match legacy results, tenant boundaries, and printed-amount validation in independent tests.
+4. Review and rehearse the account, business, invoice, payment, consent, queue, and private-file transfer on synthetic snapshots. Reconcile row counts, immutable IDs, exact decimal values, and file hashes. Schedule any real export or import as a separately approved operation with a rollback plan.
+5. Verify authorized Google and SMTP handshakes, the private bucket's original-file MIME allowlist and signed transfers, accounting reconciliation, and production-like scheduling on an isolated environment. Record independent parity and operational sign-off.
+6. Agree on a cutover and rollback window. Verify the frozen source and destination, drain old workers before enabling their replacements, and change the webhook, scheduler and traffic bindings in the approved order. Reconcile pending deliveries before enabling real sends.
