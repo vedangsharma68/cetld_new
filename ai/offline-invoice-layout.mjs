@@ -293,7 +293,13 @@ export function invoiceTable(rows, readMoney, {dimensions,numericRows=[]}={}) {
   complete = complete && continuation.length===0;
   const needsReread = gst && complete && items.some(({amount,quantity,unitPrice})=>
     amount!==null && (quantity===null || unitPrice===null));
-  return {lineItems:items.map(({bottom,...item})=>item),complete,gst,
+  const lineItems = items.map(({bottom,description,...item})=>{
+    // OCR can attach the table border to the first word. Preserve bracketed
+    // product codes and check the entire description, including wrapped text.
+    const stripped = description.includes(']') ? description : description.replace(/^\[\s*(?=\p{L})/u,'');
+    return {description:stripped,...item};
+  });
+  return {lineItems,complete,gst,
     numericRegion:needsReread ? itemNumericRegion(body.filter(row=>row.length),quantityHeading,dimensions) : null};
 }
 

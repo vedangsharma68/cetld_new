@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createCanvas} from '@napi-rs/canvas';
 import {extractInvoiceOffline} from '../ai/extraction.mjs';
 import {extractInvoiceFromImage,parseOfflineInvoiceText} from '../ai/image-text.mjs';
-import {offlineReviewClarification} from '../ai/offline-invoice-review.mjs';
+import {offlineReviewClarification,offlineReviewDraft} from '../ai/offline-invoice-review.mjs';
 import {alternate,numericCrop,page} from './fixtures/retained-gst-ocr.mjs';
 
 // Verbatim field evidence from the pending review. The first tax observation
@@ -59,7 +59,7 @@ test('a currency field and a currency on a printed monetary amount still conflic
   }
 });
 
-async function readRetainedPhoto(crop) {
+async function readRetainedPhoto(crop, readPage = result=>result) {
   const bytes=createCanvas(1500,3265).toBuffer('image/png');
   let itemRereads=0;
   const result=await extractInvoiceOffline({bytes,mimeType:'image/png',imageExtractor:input=>extractInvoiceFromImage({
@@ -69,7 +69,7 @@ async function readRetainedPhoto(crop) {
           itemRereads++;
           return {data:crop};
         }
-        return {data:options?.tessedit_pageseg_mode==='4' ? alternate : page};
+        return {data:readPage(options?.tessedit_pageseg_mode==='4' ? alternate : page)};
       },
       async terminate() {},
     }),
@@ -79,14 +79,22 @@ async function readRetainedPhoto(crop) {
 
 test('the retained photo layout reads both printed item rows with their exact amounts', async () => {
   const {result,itemRereads}=await readRetainedPhoto(numericCrop);
-  assert.deepEqual(result.lineItems.value.map(({quantity,unitPrice,amount})=>[quantity,unitPrice,amount]),[
-    [1,2535,2535],[1,1270,1270],
+  assert.deepEqual(result.lineItems.value.map(({description,quantity,unitPrice,amount})=>[description,quantity,unitPrice,amount]),[
+    ['Bosch All-in-One Metal Hand Tool Kit',1,2535,2535],
+    ['Taparia Universal Tool Kit',1,1270,1270],
   ]);
+  const reply=offlineReviewClarification(offlineReviewDraft(result,'retained-photo'));
+  assert.match(reply,/^• Bosch All-in-One Metal Hand Tool Kit · qty 1 · rate 2535 · amount 2535$/m);
   assert.equal(itemRereads,1);
   assert.equal(result.tax.value,684.90);
   assert.equal(result.currency.value,'INR');
   assert.equal(result.total.value,4490);
   assert.equal(result.subtotal.value,null,'the unlabelled figure does not supply a subtotal');
+});
+
+test('the layout preserves a bracketed item code', async () => {
+  const {result}=await readRetainedPhoto(numericCrop,data=>({...data,tsv:data.tsv.replaceAll('[Bosch','[Bosch]')}));
+  assert.equal(result.lineItems.value[0].description,'[Bosch] All-in-One Metal Hand Tool Kit');
 });
 
 test('an internally consistent crop cannot replace an extended amount read on the full page', async () => {
