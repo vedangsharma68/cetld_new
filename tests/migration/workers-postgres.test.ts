@@ -7,8 +7,12 @@ import { resolve } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { and, desc, eq, sql } from "drizzle-orm";
 import postgres from "postgres";
+import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { rehearseSyntheticTransfer } from "../../scripts/migration/rehearse-synthetic-transfer";
 import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
+import { coreFixture } from "./core-fixture";
+import { financialFixture } from "./financial-fixture";
 import { POST as postWhatsApp } from "@/app/api/whatsapp/route";
 import { expectedAdmissionRevision } from "../../automation/whatsapp/admission-revision.mjs";
 import {
@@ -931,6 +935,388 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
   expect(await db.select().from(receipts)).toHaveLength(1);
 }, 60_000);
 
+it("rehearses an atomic snapshot transfer and reconciles IDs, exact decimals and original bytes", async () => {
+  const core = coreFixture();
+  const [owner] = core.users;
+  const [workspace] = core.workspaces;
+  const [customer] = core.customers;
+  const customerPhone = "+12025550125";
+  Object.assign(customer, { phone: customerPhone });
+  const otherOwner = {
+    ...owner,
+    id: randomUUID(),
+    email: "other@fixture.invalid",
+  };
+  const otherWorkspace = {
+    ...workspace,
+    id: randomUUID(),
+    owner_id: otherOwner.id,
+    slug: "second-business",
+  };
+  core.users.push(otherOwner);
+  core.workspaces.push(otherWorkspace);
+  core.members.push({
+    ...core.members[0]!,
+    workspace_id: otherWorkspace.id,
+    user_id: otherOwner.id,
+  });
+
+  const financial = financialFixture();
+  const [invoice] = financial.invoices;
+  const [payment] = financial.payments;
+  const at = payment.created_at;
+  const amount = "9007199254740993.01";
+  invoice.total_amount = amount;
+  invoice.amount_paid = "0.00";
+  payment.amount = "9007199254740992.99";
+  const second = {
+    ...invoice,
+    id: randomUUID(),
+    invoice_number: "I-2",
+    total_amount: "20.10",
+    amount_paid: "0.01",
+  };
+  const finalPayment = {
+    ...payment,
+    id: randomUUID(),
+    invoice_id: second.id,
+    amount: "0.01",
+  };
+  const third = {
+    ...invoice,
+    id: randomUUID(),
+    invoice_number: "I-3",
+    currency: "USD",
+    status: "draft",
+    total_amount: "104.90",
+  };
+  financial.invoices.push(second, third);
+  financial.payments.push(finalPayment);
+  const proposalId = randomUUID();
+  const reversalId = randomUUID();
+  const history = {
+    invoice_reopening_proposals: [
+      {
+        id: proposalId,
+        workspace_id: workspace.id,
+        owner_id: owner.id,
+        phone: fixturePhone,
+        invoice_id: invoice.id,
+        source_message_id: "synthetic-reopening",
+        invoice_number: invoice.invoice_number,
+        currency: "INR",
+        amount: payment.amount,
+        expected_updated_at: at,
+        ledger_fingerprint: "fixture-ledger",
+        payment_ids: [payment.id],
+        state: "confirmed",
+        created_at: at,
+        expires_at: at,
+        decision_message_id: "synthetic-approval",
+        result: { preserved: true },
+      },
+    ],
+    payment_reversals: [
+      {
+        id: reversalId,
+        workspace_id: workspace.id,
+        invoice_id: invoice.id,
+        payment_id: payment.id,
+        proposal_id: proposalId,
+        amount: payment.amount,
+        actor_id: owner.id,
+        reason: "owner_invoice_reopening",
+        recorded_at: at,
+      },
+    ],
+    invoice_number_sequences: [
+      {
+        workspace_id: workspace.id,
+        invoice_year: 2026,
+        last_value: "9007199254740993",
+      },
+    ],
+  };
+  const [png, pdf] = await Promise.all([
+    readFile(new URL("../fixtures/smart-gst-invoice.png", import.meta.url)),
+    readFile(new URL("../fixtures/payable.pdf", import.meta.url)),
+  ]);
+  const jpg = await sharp(png).jpeg().toBuffer();
+  const assets = [
+    {
+      invoiceId: invoice.id,
+      extension: "png",
+      mimeType: "image/png",
+      bytes: png,
+    },
+    {
+      invoiceId: second.id,
+      extension: "pdf",
+      mimeType: "application/pdf",
+      bytes: pdf,
+    },
+    {
+      invoiceId: third.id,
+      extension: "jpg",
+      mimeType: "image/jpeg",
+      bytes: jpg,
+    },
+  ].map((asset) => ({
+    ...asset,
+    id: randomUUID(),
+    name: `synthetic-invoice.${asset.extension}`,
+    path: `synthetic-originals/${asset.invoiceId}.${asset.extension}`,
+    sha256: createHash("sha256").update(asset.bytes).digest("hex"),
+  }));
+  const files = new Map(
+    assets.map(({ path, bytes, sha256 }) => [path, { bytes, sha256 }]),
+  );
+
+  const verifiedOwner = ownerBinding(owner.id);
+  const recipientId = randomUUID();
+  const consentId = randomUUID();
+  const snapshot = {
+    format: "synthetic-snapshot-transfer/v1",
+    core: {
+      ...core,
+      ...financial,
+      ...history,
+      identities: [
+        {
+          user_id: owner.id,
+          provider: "google",
+          provider_id: "synthetic-google-subject",
+          identity_data: {
+            sub: "synthetic-google-subject",
+            email: owner.email,
+            email_verified: true,
+          },
+        },
+      ],
+      invoice_files: assets.map((asset) => ({
+        id: asset.id,
+        workspace_id: workspace.id,
+        invoice_id: asset.invoiceId,
+        file_name: asset.name,
+        storage_path: asset.path,
+        mime_type: asset.mimeType,
+        size_bytes: String(asset.bytes.length),
+        created_at: at,
+        updated_at: at,
+      })),
+    },
+    whatsapp: [
+      {
+        ...fixtureSnapshot(workspace.id),
+        bindings: [
+          verifiedOwner,
+          {
+            audience: "customer",
+            id: recipientId,
+            phone: customerPhone,
+            customer_id: customer.id,
+            consent: {
+              id: consentId,
+              categories: ["customer_service", "invoice_updates"],
+              source: "owner_attestation",
+              consent_text_version: "fixture-v1",
+              consented_at: at,
+              revoked_at: null,
+              revoked_via: null,
+            },
+          },
+        ],
+        queue: [
+          {
+            direction: "outbound",
+            source_id: "synthetic-held",
+            recipient_id: recipientId,
+            phone: customerPhone,
+            idempotency_key: "original-retry-key",
+            provider_message_id: null,
+            status: "unknown",
+            attempts: 3,
+            created_at: at,
+            next_attempt_at: future.toISOString(),
+          },
+          {
+            direction: "inbound",
+            source_id: "synthetic-terminal",
+            recipient_id: verifiedOwner.id,
+            phone: fixturePhone,
+            provider_message_id: "original-inbound-key",
+            status: "done",
+            attempts: 1,
+            created_at: at,
+            next_attempt_at: null,
+          },
+        ],
+        global_suppressions: [
+          {
+            phone: "+12025550128",
+            suppressed_at: at,
+            source_message_id: "synthetic-stop",
+          },
+        ],
+        workspace_suppressions: [
+          {
+            phone: "+12025550129",
+            suppressed_at: at,
+            source_message_id: null,
+            reason: "manual",
+          },
+        ],
+      },
+      { ...fixtureSnapshot(otherWorkspace.id), configured_owner_phone: null },
+    ],
+  };
+  const empty = async () => {
+    expect(await db.select().from(users)).toEqual([]);
+    expect(await db.select().from(invoices)).toEqual([]);
+    expect(await db.select().from(payments)).toEqual([]);
+    expect(await db.select().from(fixtureInvoiceFiles)).toEqual([]);
+    expect(await db.select().from(recipients)).toEqual([]);
+    expect(await db.select().from(suppressions)).toEqual([]);
+    expect(await db.select().from(retainedQueue)).toEqual([]);
+  };
+  const corrupted = new Map(files);
+  const asset = assets[0]!;
+  const changed = Buffer.from(asset.bytes);
+  changed[changed.length - 1] ^= 1;
+  corrupted.set(asset.path, { bytes: changed, sha256: asset.sha256 });
+  await expect(
+    rehearseSyntheticTransfer(env, snapshot, corrupted),
+  ).rejects.toThrow("Synthetic source file hash mismatch");
+  await expect(
+    rehearseSyntheticTransfer(
+      { ...env, APP_ENV: "production" },
+      snapshot,
+      files,
+    ),
+  ).rejects.toThrow("Isolated worker database required");
+  const wrongQueue = structuredClone(snapshot);
+  wrongQueue.whatsapp[0]!.queue[0]!.recipient_id = otherOwner.id;
+  await expect(
+    rehearseSyntheticTransfer(env, wrongQueue, files),
+  ).rejects.toThrow("FIXTURE_QUEUE_SCOPE_MISMATCH");
+  await empty();
+
+  await db.execute(sql`create function public.synthetic_alter_invoice_amount() returns trigger language plpgsql as $$
+    begin new.amount := new.amount + 0.01; return new; end $$`);
+  try {
+    await db.execute(sql`create trigger synthetic_alter_invoice_amount before insert on public.invoices
+      for each row execute function public.synthetic_alter_invoice_amount()`);
+    await expect(
+      rehearseSyntheticTransfer(env, snapshot, files),
+    ).rejects.toThrow("Snapshot reconciliation failed for invoices");
+    await empty();
+  } finally {
+    await db.execute(
+      sql`drop function public.synthetic_alter_invoice_amount() cascade`,
+    );
+  }
+
+  const report = await rehearseSyntheticTransfer(env, snapshot, files);
+  expect(report).toMatchObject({
+    tables: {
+      users: { count: 2 },
+      workspaces: { count: 2 },
+      identities: { count: 1, ids: [["google", "synthetic-google-subject"]] },
+      customers: { count: 1, ids: [[customer.id]] },
+      invoices: {
+        count: 3,
+        decimals: expect.arrayContaining([
+          { id: [invoice.id], amounts: { amount, amountPaid: "0.00" } },
+        ]),
+      },
+      payments: {
+        count: 2,
+        decimals: expect.arrayContaining([
+          { id: [finalPayment.id], amounts: { amount: "0.01" } },
+        ]),
+      },
+      reversals: {
+        count: 1,
+        decimals: [{ id: [reversalId], amounts: { amount: payment.amount } }],
+      },
+      reopeningProposals: { count: 1, ids: [[proposalId]] },
+      sequences: { count: 1, ids: [[workspace.id, 2026]] },
+      consent: { count: 1, ids: [[consentId]] },
+      queue: {
+        count: 2,
+        ids: [
+          [workspace.id, "inbound", "synthetic-terminal"],
+          [workspace.id, "outbound", "synthetic-held"],
+        ],
+      },
+      globalSuppressions: { count: 1 },
+      workspaceSuppressions: { count: 1 },
+      runnableInbox: { count: 0 },
+      runnableOutbox: { count: 0 },
+      deliveryReceipts: { count: 0 },
+      reminderOccurrences: { count: 0 },
+    },
+    files: assets.map(({ id, invoiceId, path, sha256, bytes, extension }) => ({
+      id,
+      invoiceId,
+      sourcePath: path,
+      destinationPath: `${owner.id}/${invoiceId}.${extension}`,
+      sourceSha256: sha256,
+      destinationSha256: sha256,
+      size: bytes.length,
+    })),
+    queue: { held: 1, terminal: 1 },
+  });
+  const [stored] = await db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.id, invoice.id));
+  expect(stored).toMatchObject({
+    customerId: customer.id,
+    amount,
+    amountPaid: "0.00",
+    lifecycleRiskVerified: false,
+    automationVersion: 9007199254740993n,
+  });
+  expect(
+    await db
+      .select()
+      .from(retainedQueue)
+      .where(eq(retainedQueue.sourceId, "synthetic-held")),
+  ).toMatchObject([
+    {
+      recipientId,
+      sourceKey: "original-retry-key",
+      sourceState: "unknown",
+      attempts: 3,
+      nextAttemptAt: future,
+      disposition: "held",
+    },
+  ]);
+  for (const file of assets) {
+    const membership = { workspaceId: workspace.id, invoiceId: file.invoiceId };
+    expect(
+      await readFixtureInvoiceFile(env, { ...membership, userId: owner.id }),
+    ).toMatchObject({
+      id: file.id,
+      bytes: file.bytes,
+      sha256: file.sha256,
+      mimeType: file.mimeType,
+    });
+    expect(
+      await readFixtureInvoiceFile(env, {
+        ...membership,
+        userId: otherOwner.id,
+      }),
+    ).toBeNull();
+  }
+  await expect(rehearseSyntheticTransfer(env, snapshot, files)).rejects.toThrow(
+    "Synthetic transfer destination must be empty",
+  );
+  expect(await db.select().from(invoices)).toHaveLength(3);
+  expect(await db.select().from(fixtureInvoiceFiles)).toHaveLength(3);
+}, 60_000);
+
 it("saves a confirmed photo once with exact amounts, a scoped customer and private original", async () => {
   const scope = await seed();
   const other = await seed();
@@ -1056,6 +1442,23 @@ it("saves a confirmed photo once with exact amounts, a scoped customer and priva
     .update(customers)
     .set({ externalProvider: null, externalCustomerId: null })
     .where(eq(customers.id, right.id));
+
+  const [duplicate] = await db
+    .insert(invoices)
+    .values({
+      workspaceId: scope.workspaceId,
+      ownerId: scope.ownerId,
+      customerId: right.id,
+      invoiceNumber: "Other canonical number",
+      amount: "4490.00",
+      currency: "INR",
+      metadata: { source_invoice_number: approved.invoiceNumber },
+    })
+    .returning({ id: invoices.id });
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_ALREADY_EXISTS",
+  );
+  await db.delete(invoices).where(eq(invoices.id, duplicate.id));
 
   await db
     .update(mediaFixtures)

@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import type { WorkerEnv } from "./config";
-import { openWorkerDatabase } from "./db";
+import { openWorkerDatabase, type WorkerTx } from "./db";
 import {
   fixtureCustomerMatches,
   verifiedFixtureOwner,
@@ -130,116 +130,127 @@ const snapshotSchema = z.strictObject({
 // Only the dedicated worker database can be opened here. The caller provides
 // an explicit synthetic snapshot. There is no source database connection.
 export async function mapSyntheticWhatsApp(env: WorkerEnv, input: unknown) {
-  const snapshot = snapshotSchema.parse(input);
+  const snapshot = parseSyntheticWhatsApp(input);
   const { db, close } = openWorkerDatabase(env);
   try {
-    return await db.transaction(async (tx) => {
-      const workspaceId = snapshot.workspace_id;
-      const bindings = new Map(snapshot.bindings.map((row) => [row.id, row]));
-      if (bindings.size !== snapshot.bindings.length)
-        throw new Error("DUPLICATE_FIXTURE_BINDING");
-      for (const row of snapshot.bindings) {
-        const common = { id: row.id, workspaceId, fixturePhone: row.phone };
-        if (row.audience === "owner") {
-          const proof = row.verification;
-          const owner = {
-            workspaceId,
-            ownerId: proof.requested_by,
-            verifiedAt: proof.verified_at,
-          };
-          if (
-            row.phone !== snapshot.configured_owner_phone ||
-            row.phone !== proof.phone ||
-            proof.verified_at > proof.expires_at ||
-            !(await verifiedFixtureOwner(tx, owner))
-          ) {
-            throw new Error("FIXTURE_OWNER_UNVERIFIED");
-          }
-          await tx.insert(recipients).values({
-            ...common,
-            ...owner,
-            verificationId: proof.id,
-            categories: ["customer_service"],
-            consentedAt: proof.verified_at,
-          });
-        } else {
-          const customer = { ...common, customerId: row.customer_id };
-          if (!(await fixtureCustomerMatches(tx, customer)))
-            throw new Error("FIXTURE_CUSTOMER_MISMATCH");
-          const consent = row.consent;
-          await tx.insert(recipients).values({
-            ...customer,
-            categories: consent?.categories ?? [],
-            consentedAt: consent?.consented_at,
-            revokedAt: consent?.revoked_at,
-          });
-          if (consent)
-            await tx.insert(consentEvidence).values({
-              id: consent.id,
-              workspaceId,
-              recipientId: row.id,
-              source: consent.source,
-              categories: consent.categories,
-              textVersion: consent.consent_text_version,
-              consentedAt: consent.consented_at,
-              revokedAt: consent.revoked_at,
-              revokedVia: consent.revoked_via,
-            });
-        }
-      }
-      for (const row of snapshot.global_suppressions) {
-        await tx.insert(suppressions).values({
-          phone: row.phone,
-          sourceMessageId: row.source_message_id,
-          suppressedAt: row.suppressed_at,
-        });
-      }
-      for (const row of snapshot.workspace_suppressions) {
-        await tx.insert(workspaceSuppressions).values({
-          workspaceId,
-          phone: row.phone,
-          sourceMessageId: row.source_message_id,
-          suppressedAt: row.suppressed_at,
-          reason: row.reason,
-        });
-      }
-      let held = 0;
-      for (const row of snapshot.queue) {
-        if (bindings.get(row.recipient_id)?.phone !== row.phone)
-          throw new Error("FIXTURE_QUEUE_SCOPE_MISMATCH");
-        const inbound = row.direction === "inbound";
-        const disposition = (
-          inbound
-            ? row.status === "pending" || row.status === "processing"
-            : row.status === "pending" ||
-              row.status === "accepted" ||
-              row.status === "sent" ||
-              row.status === "unknown"
-        )
-          ? "held"
-          : "terminal";
-        if (disposition === "held") held++;
-        await tx.insert(retainedQueue).values({
-          workspaceId,
-          recipientId: row.recipient_id,
-          direction: row.direction,
-          sourceId: row.source_id,
-          sourceState: row.status,
-          providerMessageId: row.provider_message_id,
-          sourceKey: inbound ? row.provider_message_id : row.idempotency_key,
-          disposition,
-          attempts: row.attempts,
-          createdAt: row.created_at,
-          nextAttemptAt: row.next_attempt_at,
-        });
-      }
-      return {
-        bindings: bindings.size,
-        held,
-        terminal: snapshot.queue.length - held,
-      };
-    });
+    return await db.transaction((tx) => applySyntheticWhatsApp(tx, snapshot));
   } finally {
     await close();
   }
+}
+
+export function parseSyntheticWhatsApp(input: unknown) {
+  return snapshotSchema.parse(input);
+}
+
+export async function applySyntheticWhatsApp(
+  tx: WorkerTx,
+  snapshot: ReturnType<typeof parseSyntheticWhatsApp>,
+) {
+  const workspaceId = snapshot.workspace_id;
+  const bindings = new Map(snapshot.bindings.map((row) => [row.id, row]));
+  if (bindings.size !== snapshot.bindings.length)
+    throw new Error("DUPLICATE_FIXTURE_BINDING");
+  for (const row of snapshot.bindings) {
+    const common = { id: row.id, workspaceId, fixturePhone: row.phone };
+    if (row.audience === "owner") {
+      const proof = row.verification;
+      const owner = {
+        workspaceId,
+        ownerId: proof.requested_by,
+        verifiedAt: proof.verified_at,
+      };
+      if (
+        row.phone !== snapshot.configured_owner_phone ||
+        row.phone !== proof.phone ||
+        proof.verified_at > proof.expires_at ||
+        !(await verifiedFixtureOwner(tx, owner))
+      ) {
+        throw new Error("FIXTURE_OWNER_UNVERIFIED");
+      }
+      await tx.insert(recipients).values({
+        ...common,
+        ...owner,
+        verificationId: proof.id,
+        categories: ["customer_service"],
+        consentedAt: proof.verified_at,
+      });
+    } else {
+      const customer = { ...common, customerId: row.customer_id };
+      if (!(await fixtureCustomerMatches(tx, customer)))
+        throw new Error("FIXTURE_CUSTOMER_MISMATCH");
+      const consent = row.consent;
+      await tx.insert(recipients).values({
+        ...customer,
+        categories: consent?.categories ?? [],
+        consentedAt: consent?.consented_at,
+        revokedAt: consent?.revoked_at,
+      });
+      if (consent)
+        await tx.insert(consentEvidence).values({
+          id: consent.id,
+          workspaceId,
+          recipientId: row.id,
+          source: consent.source,
+          categories: consent.categories,
+          textVersion: consent.consent_text_version,
+          consentedAt: consent.consented_at,
+          revokedAt: consent.revoked_at,
+          revokedVia: consent.revoked_via,
+        });
+    }
+  }
+  for (const row of snapshot.global_suppressions) {
+    await tx.insert(suppressions).values({
+      phone: row.phone,
+      sourceMessageId: row.source_message_id,
+      suppressedAt: row.suppressed_at,
+    });
+  }
+  for (const row of snapshot.workspace_suppressions) {
+    await tx.insert(workspaceSuppressions).values({
+      workspaceId,
+      phone: row.phone,
+      sourceMessageId: row.source_message_id,
+      suppressedAt: row.suppressed_at,
+      reason: row.reason,
+    });
+  }
+  let held = 0;
+  for (const row of snapshot.queue) {
+    if (bindings.get(row.recipient_id)?.phone !== row.phone)
+      throw new Error("FIXTURE_QUEUE_SCOPE_MISMATCH");
+    const inbound = row.direction === "inbound";
+    const disposition = retainedDisposition(row);
+    if (disposition === "held") held++;
+    await tx.insert(retainedQueue).values({
+      workspaceId,
+      recipientId: row.recipient_id,
+      direction: row.direction,
+      sourceId: row.source_id,
+      sourceState: row.status,
+      providerMessageId: row.provider_message_id,
+      sourceKey: inbound ? row.provider_message_id : row.idempotency_key,
+      disposition,
+      attempts: row.attempts,
+      createdAt: row.created_at,
+      nextAttemptAt: row.next_attempt_at,
+    });
+  }
+  return {
+    bindings: bindings.size,
+    held,
+    terminal: snapshot.queue.length - held,
+  };
+}
+
+export function retainedDisposition(row: z.infer<typeof queue>) {
+  const held =
+    row.direction === "inbound"
+      ? row.status === "pending" || row.status === "processing"
+      : row.status === "pending" ||
+        row.status === "accepted" ||
+        row.status === "sent" ||
+        row.status === "unknown";
+  return held ? "held" : "terminal";
 }

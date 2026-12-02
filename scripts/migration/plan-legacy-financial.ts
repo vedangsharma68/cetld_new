@@ -6,6 +6,7 @@ import {
 } from "../../src/shared/schemas/exact-money";
 const instant = z.string().datetime({ offset: true });
 const fields = z.record(z.string(), z.unknown());
+const followupStateSchema = z.enum(["paused", "cancelled", "scheduled"]);
 const invoice = z
   .object({
     id: z.uuid(),
@@ -87,7 +88,8 @@ export function planLegacyFinancial(
       throw Error("Invoice balance exceeds total");
     if (i.deleted_by && !scope.users.has(i.deleted_by))
       throw Error("Orphan invoice deleting user");
-    if (!["paused", "cancelled", "scheduled"].includes(i.followup_state))
+    const followupState = followupStateSchema.safeParse(i.followup_state);
+    if (!followupState.success)
       throw Error("Unmapped invoice followup state, preserve before import");
     return {
       id: i.id,
@@ -110,7 +112,7 @@ export function planLegacyFinancial(
       lastSyncedAt: i.last_synced_at ? new Date(i.last_synced_at) : null,
       syncStatus: i.sync_status,
       lastSyncError: i.last_sync_error,
-      followupState: i.followup_state,
+      followupState: followupState.data,
       nextFollowUpAt: i.next_follow_up_at
         ? new Date(i.next_follow_up_at)
         : null,

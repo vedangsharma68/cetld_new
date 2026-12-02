@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { invoiceFileExtension } from "../../src/shared/invoice-file-types";
+import {
+  invoiceFileExtension,
+  invoiceFileSignatureMatches,
+} from "../../src/shared/invoice-file-types";
 const instant = z.string().datetime({ offset: true });
 const file = z
   .object({
@@ -73,8 +76,7 @@ export function planLegacyFiles(
   });
 }
 
-// A future copy operator must call this with the respective object bytes.
-// Compare bytes independently of filename, declared type and storage metadata.
+// Compare the source bytes and the copied object read back from storage.
 export function verifyLegacyFileCopy(
   plan: ReturnType<typeof planLegacyFiles>[number],
   source: Buffer,
@@ -85,17 +87,7 @@ export function verifyLegacyFileCopy(
     BigInt(destination.length) !== plan.sizeBytes
   )
     throw Error("Original or copied object size does not match the plan");
-  const mime = plan.original.mime_type;
-  const validSignature =
-    mime === "application/pdf"
-      ? source.subarray(0, 5).equals(Buffer.from("%PDF-"))
-      : mime === "image/jpeg"
-        ? source.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
-        : mime === "image/png" &&
-          source
-            .subarray(0, 8)
-            .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  if (!validSignature)
+  if (!invoiceFileSignatureMatches(plan.original.mime_type, source))
     throw Error("Original bytes do not match the declared media type");
   const sha256 = createHash("sha256").update(source).digest("hex");
   if (sha256 !== createHash("sha256").update(destination).digest("hex"))
