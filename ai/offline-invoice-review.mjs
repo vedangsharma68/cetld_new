@@ -217,11 +217,13 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
     OFFLINE_REVIEW_HEADER,
     OFFLINE_SUMMARY_LABELS.invoiceNumber+shown(invoice.invoiceNumber),
     OFFLINE_SUMMARY_LABELS.customerName+shown(invoice.clientName),
-    OFFLINE_SUMMARY_LABELS.invoiceDate+shown(invoice.invoiceDate),
-    OFFLINE_SUMMARY_LABELS.dueDate+shown(invoice.dueDate)+(fromCaption?OFFLINE_CAPTION_NOTE:''),
+    // Keep currency before the dates. Currency following a date can make
+    // the final date component look like an amount across the line break.
     OFFLINE_SUMMARY_LABELS.currency+shown(invoice.currency),
     OFFLINE_SUMMARY_LABELS.tax+displayedTax(action),
     OFFLINE_SUMMARY_LABELS.total+displayedAmount(action,'total'),
+    OFFLINE_SUMMARY_LABELS.invoiceDate+shown(invoice.invoiceDate),
+    OFFLINE_SUMMARY_LABELS.dueDate+shown(invoice.dueDate)+(fromCaption?OFFLINE_CAPTION_NOTE:''),
   ];
   const items = invoice.lineItems || [];
   if (items.length) lines.push(OFFLINE_SUMMARY_LABELS.lineItems+items.length);
