@@ -150,6 +150,9 @@ async function acceptCallbacks(
       recipientId: recipient.id,
       key: eventKey(phoneId, "inbound", message.provider_message_id),
       callbackDigest: digest(message),
+      providerTimestamp: message.provider_timestamp
+        ? new Date(message.provider_timestamp)
+        : null,
     };
     if (stop) {
       await enqueueInbound(tx, { ...identity, kind: "opt_out" });
@@ -257,12 +260,12 @@ async function acceptCallbacks(
       key: eventKey(phoneId, "status", status.messageId, status.status),
       callbackDigest: digest(status),
     };
-    await enqueueInbound(
-      tx,
-      status.status === "failed"
-        ? { ...identity, kind: "unsupported" }
-        : { ...identity, kind: "delivery_observed", outboxId: job.id },
-    );
+    await enqueueInbound(tx, {
+      ...identity,
+      kind: "delivery_observed",
+      outboxId: job.id,
+      deliveryStatus: status.status,
+    });
   }
 }
 

@@ -10,30 +10,43 @@ import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
 import { POST as postWhatsApp } from "@/app/api/whatsapp/route";
+import { expectedAdmissionRevision } from "../../automation/whatsapp/admission-revision.mjs";
 import {
   customers,
   invoices,
   invoiceLifecycleProposals,
   users,
   workspaceMembers,
+  workspaceSettings,
   workspaces,
 } from "@/server/db/schema";
 import { workerFlags, type WorkerEnv } from "@/server/modules/workers/config";
-import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
+import {
+  openWorkerDatabase,
+  type WorkerDb,
+  type WorkerTx,
+} from "@/server/modules/workers/db";
 import {
   dispatchOne,
+  dispatchFixtureHandoff,
   enqueueReply,
   recordFakeReceipt,
+  reserveFixtureHandoff,
   TransportError,
 } from "@/server/modules/workers/dispatch";
+import { setFixtureDeliveryPaused } from "@/server/modules/workers/delivery-control";
+import { frameDigest } from "@/server/modules/workers/delivery-frame";
 import { getWorkerHealth } from "@/server/modules/workers/health";
+import { planFixtureReminderApproval } from "@/server/modules/workers/reminders";
 import { mapSyntheticWhatsApp } from "@/server/modules/workers/fixture-mapping";
 import { enqueueInbound } from "@/server/modules/workers/inbound";
 import {
   inbox,
   consentEvidence,
+  deliveryControl,
   mediaFixtures,
   outbox,
+  privacyFixtures,
   receipts,
   recipients,
   reminders,
@@ -129,6 +142,9 @@ async function seed() {
     .returning();
   const workspaceId = workspace.id;
   await db
+    .insert(workspaceSettings)
+    .values({ workspaceId, businessName: "Fixture Tools" });
+  await db
     .insert(workspaceMembers)
     .values({ workspaceId, userId: owner.id, role: "owner" });
   const [customer] = await db
@@ -137,8 +153,14 @@ async function seed() {
     .returning();
   const [recipient] = await db
     .insert(recipients)
-    .values({ workspaceId, customerId: customer.id, consentedAt: past })
+    .values({
+      workspaceId,
+      customerId: customer.id,
+      fixturePhone,
+      consentedAt: past,
+    })
     .returning();
+  await seedPrivacy(workspaceId, recipient.id);
   const [invoice] = await db
     .insert(invoices)
     .values({
@@ -157,6 +179,13 @@ async function seed() {
       metadata: { invoice_direction: "receivable" },
     })
     .returning();
+  const approval = await db.transaction((tx) =>
+    planFixtureReminderApproval(tx, {
+      workspaceId,
+      recipientId: recipient.id,
+      invoiceId: invoice.id,
+    }),
+  );
   const [occurrence] = await db
     .insert(reminders)
     .values({
@@ -166,6 +195,7 @@ async function seed() {
       scheduledFor: past,
       revision: invoice.revision,
       epoch: invoice.automationVersion,
+      approval,
     })
     .returning();
   return {
@@ -184,6 +214,38 @@ const phoneNumberId = "9876543210";
 const callbackSecret = "synthetic-meta-signature-only-secret";
 const verifyToken = "synthetic-meta-verification-only-token";
 const webhookUrl = "http://127.0.0.1/api/whatsapp";
+
+async function seedPrivacy(workspaceId: string, recipientId: string) {
+  await db.insert(privacyFixtures).values({
+    workspaceId,
+    recipientId,
+    snapshot: { terms: [], localTerms: [], values: [], identifiers: [] },
+  });
+}
+
+async function stageTestReply(
+  tx: WorkerTx,
+  scope: {
+    workspaceId: string;
+    recipientId: string;
+    key: string;
+  },
+  body = "A fixture reply.",
+) {
+  await tx
+    .insert(inbox)
+    .values({
+      id: scope.key,
+      ...scope,
+      kind: "ping",
+      state: "done",
+      finishedAt: new Date(),
+      callbackDigest: "a".repeat(64),
+      replyText: body,
+    })
+    .onConflictDoNothing();
+  return enqueueReply(tx, scope);
+}
 
 function fixtureSnapshot(workspaceId: string) {
   return {
@@ -213,10 +275,20 @@ function ownerBinding(ownerId: string) {
 
 async function registerOwner(scope: { workspaceId: string; ownerId: string }) {
   const owner = ownerBinding(scope.ownerId);
+  await db
+    .update(recipients)
+    .set({ fixturePhone: null })
+    .where(
+      and(
+        eq(recipients.workspaceId, scope.workspaceId),
+        eq(recipients.fixturePhone, fixturePhone),
+      ),
+    );
   await mapSyntheticWhatsApp(env, {
     ...fixtureSnapshot(scope.workspaceId),
     bindings: [owner],
   });
+  await seedPrivacy(scope.workspaceId, owner.id);
   return owner.id;
 }
 
@@ -394,6 +466,10 @@ it("deduplicates signed opt-outs and revokes consent before acknowledging the ca
 
 it("maps synthetic verified owners, customer consent and non-runnable queue history atomically", async () => {
   const scope = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone: null })
+    .where(eq(recipients.id, scope.recipientId));
   const owner = ownerBinding(scope.ownerId);
   const customerPhone = "+12025550125";
   await db
@@ -520,12 +596,20 @@ it("maps synthetic verified owners, customer consent and non-runnable queue hist
     ).status,
   ).toBe(200);
   expect(await db.select().from(inbox)).toEqual([]);
+  await seedPrivacy(scope.workspaceId, customer.id);
+  const approval = await db.transaction((tx) =>
+    planFixtureReminderApproval(tx, {
+      workspaceId: scope.workspaceId,
+      invoiceId: scope.invoice.id,
+      recipientId: customer.id,
+    }),
+  );
   await db
     .update(reminders)
-    .set({ recipientId: customer.id })
+    .set({ recipientId: customer.id, approval })
     .where(eq(reminders.id, scope.occurrence.id));
   await db.transaction((tx) =>
-    enqueueReply(tx, {
+    stageTestReply(tx, {
       workspaceId: scope.workspaceId,
       recipientId: customer.id,
       key: randomUUID(),
@@ -543,6 +627,10 @@ it("maps synthetic verified owners, customer consent and non-runnable queue hist
 
 it("keeps a signed STOP from an unbound phone effective after a synthetic binding", async () => {
   const scope = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone: null })
+    .where(eq(recipients.id, scope.recipientId));
   const settings = webhookEnv(scope.workspaceId);
   expect(
     (
@@ -558,7 +646,7 @@ it("keeps a signed STOP from an unbound phone effective after a synthetic bindin
   expect(await db.select().from(inbox)).toEqual([]);
   const ownerId = await registerOwner(scope);
   await db.transaction((tx) =>
-    enqueueReply(tx, {
+    stageTestReply(tx, {
       workspaceId: scope.workspaceId,
       recipientId: ownerId,
       key: randomUUID(),
@@ -576,6 +664,10 @@ it("keeps a signed STOP from an unbound phone effective after a synthetic bindin
 it("retains a workspace suppression separately from a global STOP", async () => {
   const first = await seed();
   const other = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone: null })
+    .where(eq(recipients.id, first.recipientId));
   const owner = ownerBinding(first.ownerId);
   await mapSyntheticWhatsApp(env, {
     ...fixtureSnapshot(first.workspaceId),
@@ -589,13 +681,14 @@ it("retains a workspace suppression separately from a global STOP", async () => 
       },
     ],
   });
+  await seedPrivacy(first.workspaceId, owner.id);
   const otherOwner = await registerOwner(other);
   for (const [workspaceId, recipientId] of [
     [first.workspaceId, owner.id],
     [other.workspaceId, otherOwner],
   ]) {
     await db.transaction((tx) =>
-      enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+      stageTestReply(tx, { workspaceId, recipientId, key: randomUUID() }),
     );
   }
   expect(await runWorker("outbound", env, { fakeSend: true })).toMatchObject({
@@ -1214,11 +1307,11 @@ it("reuses an outbound key, never mutates data during dry run, and claims only o
   const { workspaceId, recipientId } = await seed();
   const key = randomUUID();
   const id = await db.transaction((tx) =>
-    enqueueReply(tx, { workspaceId, recipientId, key }),
+    stageTestReply(tx, { workspaceId, recipientId, key }),
   );
   expect(
     await db.transaction((tx) =>
-      enqueueReply(tx, { workspaceId, recipientId, key }),
+      stageTestReply(tx, { workspaceId, recipientId, key }),
     ),
   ).toBe(id);
   expect(await runWorker("outbound", env)).toEqual({
@@ -1243,11 +1336,302 @@ it("reuses an outbound key, never mutates data during dry run, and claims only o
   ]);
 });
 
+it("uses the database revision as a claim fence and rehearses scheduler pause and recovery", async () => {
+  const { workspaceId, recipientId, invoice } = await seed();
+  const key = randomUUID();
+  const jobId = await db.transaction((tx) =>
+    stageTestReply(tx, { workspaceId, recipientId, key }),
+  );
+  await db.transaction((tx) =>
+    enqueueInbound(tx, {
+      workspaceId,
+      recipientId,
+      key: randomUUID(),
+      kind: "ping",
+    }),
+  );
+  const [installed] = await db.select().from(deliveryControl);
+  expect(installed.admissionRevision).toBe(expectedAdmissionRevision);
+  await db.update(deliveryControl).set({ admissionRevision: "0".repeat(64) });
+  try {
+    for (const name of [
+      "scheduler",
+      "inbound",
+      "reminders",
+      "outbound",
+    ] as const) {
+      expect(await runWorker(name, env, { fakeSend: true })).toEqual({
+        status: "unavailable",
+        reason: "ADMISSION_REVISION_MISMATCH",
+      });
+    }
+    expect(await db.select().from(outbox)).toMatchObject([
+      { id: jobId, state: "queued", attempts: 0 },
+    ]);
+    expect(await db.select().from(receipts)).toEqual([]);
+    expect(await setFixtureDeliveryPaused(env, true)).toEqual({ paused: true });
+    await expect(setFixtureDeliveryPaused(env, false)).rejects.toThrow(
+      "ADMISSION_REVISION_MISMATCH",
+    );
+    await db
+      .update(deliveryControl)
+      .set({ admissionRevision: expectedAdmissionRevision });
+    expect(await runWorker("scheduler", env)).toEqual({
+      status: "ok",
+      mode: "dry-run",
+      inbound: 1,
+      reminders: 1,
+      outbound: 1,
+    });
+    expect(await runWorker("scheduler", env, { fakeSend: true })).toEqual({
+      status: "paused",
+      reason: "DELIVERY_PAUSED",
+    });
+    await setFixtureDeliveryPaused(env, false);
+    const claim = await reserveFixtureHandoff(db);
+    expect(claim?.id).toBe(jobId);
+    await setFixtureDeliveryPaused(env, true);
+    await expect(dispatchFixtureHandoff(db, claim!)).rejects.toThrow(
+      "DELIVERY_PAUSED",
+    );
+    expect(await db.select().from(receipts)).toEqual([]);
+    await db
+      .update(outbox)
+      .set({ leaseUntil: past })
+      .where(eq(outbox.id, jobId));
+    await setFixtureDeliveryPaused(env, false);
+    expect(await runWorker("scheduler", env, { fakeSend: true })).toMatchObject(
+      {
+        inbound: { done: 1 },
+        reminders: { queued: 1 },
+        outbound: { quarantined: 1, sent: 1 },
+      },
+    );
+    expect(
+      await db.select().from(outbox).where(eq(outbox.id, jobId)),
+    ).toMatchObject([
+      {
+        state: "quarantined",
+        errorCode: "HANDOFF_EXPIRED",
+        leaseToken: null,
+        attempts: 1,
+      },
+    ]);
+    expect(await dispatchFixtureHandoff(db, claim!)).toBe("idle");
+    expect(await db.select().from(invoices)).toEqual([invoice]);
+  } finally {
+    await db
+      .update(deliveryControl)
+      .set({ admissionRevision: expectedAdmissionRevision, paused: false });
+  }
+});
+
+it("reconciles a lost acknowledgment only against the same scoped fake acceptance and applies callbacks monotonically", async () => {
+  const { workspaceId, recipientId } = await seed();
+  const other = await seed();
+  const settings = webhookEnv(workspaceId);
+  const id = await db.transaction((tx) =>
+    stageTestReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+  );
+  expect(
+    await dispatchOne(db, async (tx, job, frame) => {
+      await recordFakeReceipt(tx, job, frame);
+      throw new TransportError("FAKE_ACK_LOST");
+    }),
+  ).toBe("quarantined");
+  const [quarantined] = await db.select().from(outbox).where(eq(outbox.id, id));
+  expect(quarantined).toMatchObject({
+    errorCode: "FAKE_ACK_LOST",
+    attempts: 1,
+    state: "quarantined",
+  });
+  expect(await db.select().from(receipts)).toMatchObject([
+    {
+      outboxId: id,
+      frameDigest: frameDigest(quarantined.frame!),
+      deliveryStatus: null,
+    },
+  ]);
+  expect(await dispatchOne(db)).toBe("idle");
+
+  const status = (jobId: string, value: string) => ({
+    statuses: [
+      {
+        id: `fixture-wamid.${jobId}`,
+        recipient_id: fixturePhone.slice(1),
+        status: value,
+      },
+    ],
+  });
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(status(id, "read")),
+        webhookEnv(other.workspaceId),
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(status(id, "read"), { signed: false }),
+        settings,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    await db.select().from(inbox).where(eq(inbox.kind, "delivery_observed")),
+  ).toEqual([]);
+
+  await setFixtureDeliveryPaused(env, true);
+  try {
+    for (const observed of ["sent", "failed", "read", "delivered", "read"]) {
+      expect(
+        (
+          await handleTestWhatsAppWebhook(
+            callback(status(id, observed)),
+            settings,
+          )
+        ).status,
+      ).toBe(200);
+      await runWorker("inbound", settings);
+      if (observed === "failed") {
+        expect(
+          (await db.select().from(outbox).where(eq(outbox.id, id)))[0].state,
+        ).toBe("failed");
+      }
+    }
+  } finally {
+    await setFixtureDeliveryPaused(env, false);
+  }
+  expect(await db.select().from(receipts)).toMatchObject([
+    { outboxId: id, deliveryStatus: "read", observedAt: expect.any(Date) },
+  ]);
+  expect(await db.select().from(outbox).where(eq(outbox.id, id))).toMatchObject(
+    [{ attempts: 1, state: "sent", errorCode: null }],
+  );
+  expect(
+    await db.select().from(inbox).where(eq(inbox.kind, "delivery_observed")),
+  ).toHaveLength(4);
+
+  const unproven = await db.transaction((tx) =>
+    stageTestReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+  );
+  expect(
+    await dispatchOne(db, async () => {
+      throw new TransportError("FAKE_ACK_LOST");
+    }),
+  ).toBe("quarantined");
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(status(unproven, "delivered")),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({ review: 1 });
+  expect(
+    await db.select().from(outbox).where(eq(outbox.id, unproven)),
+  ).toMatchObject([{ state: "quarantined", attempts: 1 }]);
+  expect(await db.select().from(receipts)).toHaveLength(1);
+});
+
+it("uses the service window, frozen bytes and the production privacy matcher at fake dispatch", async () => {
+  const { workspaceId, recipientId, invoice } = await seed();
+  const settings = webhookEnv(workspaceId);
+  const old = {
+    ...incomingText(`invoice status ${invoice.invoiceNumber}`),
+    timestamp: String(Math.trunc(past.getTime() / 1000)),
+  };
+  expect(
+    (await handleTestWhatsAppWebhook(callback({ messages: [old] }), settings))
+      .status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({ done: 1 });
+  expect(await dispatchOne(db)).toBe("blocked");
+  expect(await db.select().from(outbox)).toMatchObject([
+    { errorCode: "SERVICE_WINDOW_CLOSED" },
+  ]);
+  const scope = { workspaceId, recipientId, key: randomUUID() };
+  const changed = await db.transaction((tx) => stageTestReply(tx, scope));
+  await db
+    .update(inbox)
+    .set({ replyText: "An unapproved edit." })
+    .where(eq(inbox.id, scope.key));
+  await expect(db.transaction((tx) => enqueueReply(tx, scope))).rejects.toThrow(
+    "OUTBOUND_IDEMPOTENCY_CONFLICT",
+  );
+  expect(await dispatchOne(db)).toBe("blocked");
+  expect(
+    await db.select().from(outbox).where(eq(outbox.id, changed)),
+  ).toMatchObject([{ errorCode: "OUTBOUND_INTENT_CHANGED" }]);
+  const privateId = await db.transaction((tx) =>
+    stageTestReply(
+      tx,
+      { ...scope, key: randomUUID() },
+      "The fixture amount is INR 125.00.",
+    ),
+  );
+  await db
+    .update(privacyFixtures)
+    .set({
+      snapshot: {
+        terms: ["number:125"],
+        localTerms: [],
+        values: [],
+        identifiers: [],
+      },
+    })
+    .where(eq(privacyFixtures.recipientId, recipientId));
+  expect(await dispatchOne(db)).toBe("blocked");
+  expect(
+    await db.select().from(outbox).where(eq(outbox.id, privateId)),
+  ).toMatchObject([{ errorCode: "PRIVATE_PAYLOAD_BLOCKED" }]);
+  expect(await db.select().from(receipts)).toEqual([]);
+});
+
+it("freezes the locally approved Utility template and rejects stale copy or totals", async () => {
+  const { workspaceId, invoice, occurrence } = await seed();
+  expect(await runWorker("reminders", env)).toMatchObject({ queued: 1 });
+  const [job] = await db.select().from(outbox);
+  expect(JSON.parse(job.frame!)).toMatchObject({
+    type: "template",
+    template: {
+      name: "cetld_invoice_details_professional_v1",
+      language: { code: "en" },
+      components: [
+        {
+          parameters: [
+            { text: "Synthetic recipient" },
+            { text: "Fixture Tools" },
+            { text: invoice.invoiceNumber },
+            { text: "INR 125.00" },
+            { text: "2020-01-01" },
+          ],
+        },
+      ],
+    },
+  });
+  await db
+    .update(workspaceSettings)
+    .set({ businessName: "Altered Fixture Tools" })
+    .where(eq(workspaceSettings.workspaceId, workspaceId));
+  expect(await dispatchOne(db)).toBe("blocked");
+  expect(await db.select().from(outbox)).toMatchObject([
+    { errorCode: "REMINDER_APPROVAL_CHANGED" },
+  ]);
+  expect(
+    await db.select().from(reminders).where(eq(reminders.id, occurrence.id)),
+  ).toMatchObject([{ state: "blocked" }]);
+  expect(await db.select().from(receipts)).toEqual([]);
+});
+
 it("rolls back a partial fake send and retries a typed failure with the same key", async () => {
   const { workspaceId, recipientId } = await seed();
   const key = randomUUID();
   const id = await db.transaction((tx) =>
-    enqueueReply(tx, { workspaceId, recipientId, key }),
+    stageTestReply(tx, { workspaceId, recipientId, key }),
   );
   await expect(
     dispatchOne(db, async (tx, job) => {
@@ -1277,7 +1661,7 @@ it("rolls back a partial fake send and retries a typed failure with the same key
   expect(await db.select().from(receipts)).toMatchObject([{ outboxId: id }]);
 
   await db.transaction((tx) =>
-    enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+    stageTestReply(tx, { workspaceId, recipientId, key: randomUUID() }),
   );
   expect(
     await dispatchOne(db, async () => {
@@ -1296,11 +1680,42 @@ it("rolls back a partial fake send and retries a typed failure with the same key
   });
 });
 
+it("retries a missing privacy snapshot without changing the serialized frame", async () => {
+  const { workspaceId, recipientId } = await seed();
+  const key = randomUUID();
+  const id = await db.transaction((tx) =>
+    stageTestReply(tx, { workspaceId, recipientId, key }),
+  );
+  const [original] = await db.select().from(outbox).where(eq(outbox.id, id));
+  await db
+    .delete(privacyFixtures)
+    .where(eq(privacyFixtures.recipientId, recipientId));
+  expect(await dispatchOne(db)).toBe("retry");
+  expect(await db.select().from(receipts)).toEqual([]);
+  expect(await db.select().from(outbox).where(eq(outbox.id, id))).toMatchObject(
+    [
+      {
+        frame: original.frame,
+        key,
+        state: "queued",
+        errorCode: "SNAPSHOT_UNAVAILABLE",
+        attempts: 1,
+      },
+    ],
+  );
+  await seedPrivacy(workspaceId, recipientId);
+  await db.update(outbox).set({ availableAt: past }).where(eq(outbox.id, id));
+  expect(await dispatchOne(db)).toBe("sent");
+  expect(await db.select().from(receipts)).toMatchObject([
+    { outboxId: id, frameDigest: frameDigest(original.frame!) },
+  ]);
+});
+
 it("deduplicates inbound events, persists STOP before acknowledgement, and retains unsupported work", async () => {
   const { workspaceId, recipientId } = await seed();
   const createReply = () =>
     db.transaction((tx) =>
-      enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+      stageTestReply(tx, { workspaceId, recipientId, key: randomUUID() }),
     );
   const accepted = await createReply();
   expect(await dispatchOne(db)).toBe("sent");

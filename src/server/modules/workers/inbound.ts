@@ -2,6 +2,8 @@ import "server-only";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, eq, isNull, notExists, or, sql } from "drizzle-orm";
 import { fixtureCustomerStatus } from "./customer-status";
+import { assertFixtureDelivery } from "./delivery-control";
+import { observeFixtureDelivery } from "./delivery-status";
 import type { WorkerDb, WorkerTx } from "./db";
 import { fixtureAuthority } from "./recipient-scope";
 import {
@@ -13,8 +15,7 @@ import {
 } from "./review-worker";
 import {
   inbox,
-  outbox,
-  receipts,
+  type DeliveryStatus,
   recipients,
   type FixtureAction,
 } from "./schema";
@@ -23,8 +24,8 @@ const clock = sql`clock_timestamp()`;
 
 type Event = Pick<
   typeof inbox.$inferInsert,
-  "workspaceId" | "recipientId" | "key" | "callbackDigest"
-> & { actionInput?: FixtureAction } & (
+  "workspaceId" | "recipientId" | "key" | "callbackDigest" | "providerTimestamp"
+> & { actionInput?: FixtureAction; deliveryStatus?: DeliveryStatus } & (
     | {
         kind: "delivery_observed";
         outboxId: string;
@@ -106,35 +107,15 @@ export async function enqueueInbound(tx: WorkerTx, event: Event) {
     existing.mediaId !== (event.mediaId ?? null) ||
     existing.mediaType !== (event.mediaType ?? null) ||
     existing.reviewChoice !== (event.reviewChoice ?? null) ||
+    existing.deliveryStatus !== (event.deliveryStatus ?? null) ||
+    !isDeepStrictEqual(
+      existing.providerTimestamp,
+      event.providerTimestamp ?? null,
+    ) ||
     !isDeepStrictEqual(existing.actionInput, event.actionInput ?? null)
   )
     throw new Error("INBOUND_IDEMPOTENCY_CONFLICT");
   return existing.id;
-}
-
-async function observeDelivery(tx: WorkerTx, event: typeof inbox.$inferSelect) {
-  if (!event.outboxId) return false;
-  const [job] = await tx
-    .select({ id: outbox.id })
-    .from(outbox)
-    .where(
-      and(
-        eq(outbox.id, event.outboxId),
-        eq(outbox.workspaceId, event.workspaceId),
-        eq(outbox.recipientId, event.recipientId),
-        eq(outbox.state, "sent"),
-      ),
-    );
-  if (!job) return false;
-
-  const [receipt] = await tx
-    .update(receipts)
-    .set({
-      observedAt: sql`coalesce(${receipts.observedAt}, clock_timestamp())`,
-    })
-    .where(eq(receipts.outboxId, job.id))
-    .returning({ id: receipts.outboxId });
-  return Boolean(receipt);
 }
 
 async function processCustomerStatus(
@@ -162,6 +143,7 @@ async function processCustomerStatus(
 
 export async function processInboundOne(db: WorkerDb, reviewSecret?: string) {
   return db.transaction(async (tx) => {
+    await assertFixtureDelivery(tx, true);
     const [event] = await tx
       .select()
       .from(inbox)
@@ -187,7 +169,8 @@ export async function processInboundOne(db: WorkerDb, reviewSecret?: string) {
         await revoke(tx, event);
         break;
       case "delivery_observed":
-        if (!(await observeDelivery(tx, event))) errorCode = "UNPROVEN_RECEIPT";
+        if (!(await observeFixtureDelivery(tx, event)))
+          errorCode = "UNPROVEN_RECEIPT";
         break;
       case "unsupported":
         errorCode = "UNSUPPORTED_EVENT";

@@ -1,10 +1,18 @@
 import "server-only";
-import { count, inArray, sql } from "drizzle-orm";
+import { and, count, eq, inArray, lte, sql } from "drizzle-orm";
 import { invoiceLifecycleProposals as proposals } from "@/server/db/schema/invoice-lifecycle";
 import { logger } from "@/server/lib/logger";
 import { workerEnabled, type WorkerEnv, type WorkerName } from "./config";
 import { openWorkerDatabase, type WorkerDb } from "./db";
-import { dispatchOne, previewDispatch } from "./dispatch";
+import {
+  dispatchOne,
+  previewDispatch,
+  quarantineExpiredHandoff,
+} from "./dispatch";
+import {
+  assertFixtureDelivery,
+  FixtureDeliveryUnavailable,
+} from "./delivery-control";
 import { processInboundOne } from "./inbound";
 import { scheduleOne } from "./reminders";
 import { expirePending, pendingActionsDue } from "./expiry";
@@ -20,6 +28,7 @@ type Outcome =
   | "blocked"
   | "failed"
   | "retry"
+  | "quarantined"
   | "sent";
 
 async function drain(processOne: () => Promise<Outcome>) {
@@ -47,22 +56,78 @@ async function withWorkerDb<T>(
   }
 }
 
+async function runFakeOutbound(db: WorkerDb) {
+  const recovered = await drain(() => quarantineExpiredHandoff(db));
+  const delivery = await drain(() => dispatchOne(db));
+  const quarantined =
+    (recovered.quarantined ?? 0) + (delivery.quarantined ?? 0);
+  return {
+    mode: "fake-send" as const,
+    ...delivery,
+    ...(quarantined ? { quarantined } : {}),
+  };
+}
+
+async function schedulerPreview(db: WorkerDb) {
+  const clock = sql`clock_timestamp()`;
+  return db.transaction(async (tx) => {
+    await assertFixtureDelivery(tx, true);
+    const [inbound] = await tx
+      .select({ count: count() })
+      .from(inbox)
+      .where(eq(inbox.state, "queued"));
+    const [scheduled] = await tx
+      .select({ count: count() })
+      .from(reminders)
+      .where(
+        and(eq(reminders.state, "pending"), lte(reminders.scheduledFor, clock)),
+      );
+    const [outbound] = await tx
+      .select({ count: count() })
+      .from(outbox)
+      .where(and(eq(outbox.state, "queued"), lte(outbox.availableAt, clock)));
+    return {
+      mode: "dry-run" as const,
+      inbound: inbound.count,
+      reminders: scheduled.count,
+      outbound: outbound.count,
+    };
+  });
+}
+
+const deliveryWorkers = ["inbound", "reminders", "outbound"] as const;
+function enabled(name: WorkerName, env: WorkerEnv) {
+  return (
+    workerEnabled(name, env) &&
+    (name !== "scheduler" ||
+      deliveryWorkers.every((worker) => workerEnabled(worker, env)))
+  );
+}
+
 export async function runWorker(
   name: WorkerName,
   env: WorkerEnv,
   options: { fakeSend?: boolean } = {},
 ) {
-  if (!workerEnabled(name, env)) return { status: "disabled" as const };
+  if (!enabled(name, env)) return { status: "disabled" as const };
   try {
     const result = await withWorkerDb(env, async (db) => {
       switch (name) {
         case "outbound":
           return options.fakeSend
-            ? {
-                mode: "fake-send" as const,
-                ...(await drain(() => dispatchOne(db))),
-              }
+            ? runFakeOutbound(db)
             : previewDispatch(db, batchSize);
+        case "scheduler":
+          if (!options.fakeSend) return schedulerPreview(db);
+          await db.transaction((tx) => assertFixtureDelivery(tx));
+          return {
+            mode: "fake-send" as const,
+            inbound: await drain(() =>
+              processInboundOne(db, env.NEWAPP_WHATSAPP_APP_SECRET),
+            ),
+            reminders: await drain(() => scheduleOne(db)),
+            outbound: await runFakeOutbound(db),
+          };
         case "inbound":
           return drain(() =>
             processInboundOne(db, env.NEWAPP_WHATSAPP_APP_SECRET),
@@ -76,13 +141,24 @@ export async function runWorker(
       }
     });
     const needsReview =
-      "failed" in result || "review" in result || "blocked" in result;
+      "failed" in result ||
+      "review" in result ||
+      "blocked" in result ||
+      "quarantined" in result;
     logger[needsReview ? "warn" : "info"](
       { worker: name, ...result },
       "Test worker tick",
     );
     return { status: "ok" as const, ...result };
-  } catch {
+  } catch (error) {
+    if (error instanceof FixtureDeliveryUnavailable)
+      return {
+        status:
+          error.code === "DELIVERY_PAUSED"
+            ? ("paused" as const)
+            : ("unavailable" as const),
+        reason: error.code,
+      };
     logger.error(
       { worker: name, code: "WORKER_TICK_FAILED" },
       "Test worker tick failed",
@@ -91,17 +167,26 @@ export async function runWorker(
   }
 }
 
-async function healthCounts(db: WorkerDb, name: WorkerName) {
+async function healthCounts(
+  db: WorkerDb,
+  name: WorkerName,
+): Promise<{ pending: number; review: number }> {
   const queued = { pending: count(), review: sql<number>`0`.mapWith(Number) };
   switch (name) {
     case "outbound": {
       const [row] = await db
         .select({
-          pending: count(sql`case when ${outbox.state} = 'queued' then 1 end`),
-          review: count(sql`case when ${outbox.state} = 'failed' then 1 end`),
+          pending: count(
+            sql`case when ${outbox.state} in ('queued','handoff') then 1 end`,
+          ),
+          review: count(
+            sql`case when ${outbox.state} in ('failed','quarantined') then 1 end`,
+          ),
         })
         .from(outbox)
-        .where(inArray(outbox.state, ["queued", "failed"]));
+        .where(
+          inArray(outbox.state, ["queued", "handoff", "failed", "quarantined"]),
+        );
       return row;
     }
     case "inbound": {
@@ -121,11 +206,21 @@ async function healthCounts(db: WorkerDb, name: WorkerName) {
             sql`case when ${reminders.state} in ('pending','queued') then 1 end`,
           ),
           review: count(
-            sql`case when ${reminders.state} in ('failed','blocked') then 1 end`,
+            sql`case when ${reminders.state} in ('failed','blocked','quarantined') then 1 end`,
           ),
         })
         .from(reminders);
       return row;
+    }
+    case "scheduler": {
+      // Occurrences and transport jobs represent separate queue stages.
+      const counts = await Promise.all(
+        deliveryWorkers.map((worker) => healthCounts(db, worker)),
+      );
+      return {
+        pending: counts.reduce((sum, row) => sum + row.pending, 0),
+        review: counts.reduce((sum, row) => sum + row.review, 0),
+      };
     }
     case "expiry": {
       const [row] = await db
@@ -142,9 +237,16 @@ async function healthCounts(db: WorkerDb, name: WorkerName) {
 }
 
 export async function workerHealth(name: WorkerName, env: WorkerEnv) {
-  if (!workerEnabled(name, env)) return { status: "disabled" as const };
+  if (!enabled(name, env)) return { status: "disabled" as const };
   try {
-    const counts = await withWorkerDb(env, (db) => healthCounts(db, name));
+    const counts = await withWorkerDb(env, async (db) => {
+      if (
+        name === "scheduler" ||
+        deliveryWorkers.some((worker) => worker === name)
+      )
+        await db.transaction((tx) => assertFixtureDelivery(tx, true));
+      return healthCounts(db, name);
+    });
     return {
       ...counts,
       status: counts.review ? ("degraded" as const) : ("ok" as const),

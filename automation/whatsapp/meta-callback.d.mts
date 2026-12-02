@@ -15,6 +15,7 @@ export function parseMetaMessages(
   message_text: string;
   interactionId?: string;
   reply_context_id?: string;
+  provider_timestamp?: string | null;
   media_id?: string;
   media_mime_type?: string;
 }[];

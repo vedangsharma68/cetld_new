@@ -5,6 +5,7 @@ export const workerFlags = {
   outbound: "NEWAPP_WORKER_OUTBOUND",
   inbound: "NEWAPP_WORKER_INBOUND",
   reminders: "NEWAPP_WORKER_REMINDERS",
+  scheduler: "NEWAPP_WORKER_SCHEDULER",
   expiry: "NEWAPP_WORKER_EXPIRY",
   retention: "NEWAPP_WORKER_RETENTION",
 } as const;

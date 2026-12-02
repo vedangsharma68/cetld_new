@@ -2,6 +2,7 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   customType,
   foreignKey,
@@ -22,6 +23,50 @@ import type { OwnerReviewButton } from "../../../../automation/whatsapp/owner-ac
 
 export const workerFixtureSchema = pgSchema("worker_fixture");
 const time = (name: string) => timestamp(name, { withTimezone: true });
+export const deliveryStatuses = [
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+] as const;
+export type DeliveryStatus = (typeof deliveryStatuses)[number];
+type PrivacyFixture = {
+  terms: string[];
+  localTerms: string[];
+  values: string[];
+  identifiers: string[];
+};
+export type ReminderApproval = {
+  revision: string;
+  phone: string;
+  catalog: {
+    found: true;
+    name: string;
+    language: string;
+    status: "APPROVED";
+    category: "UTILITY";
+    components: { type: "BODY"; text: string }[];
+  };
+  parameters: string[];
+  body: string;
+};
+export const deliveryControl = workerFixtureSchema
+  .table(
+    "delivery_control",
+    {
+      id: integer().primaryKey(),
+      admissionRevision: text("admission_revision").notNull(),
+      paused: boolean().notNull().default(false),
+    },
+    (t) => [
+      check("single_delivery_control", sql`${t.id} = 1`),
+      check(
+        "fixture_admission_hash",
+        sql`${t.admissionRevision} ~ '^[a-f0-9]{64}$'`,
+      ),
+    ],
+  )
+  .enableRLS();
 export const consentCategories = [
   "invoice_updates",
   "customer_service",
@@ -95,6 +140,24 @@ export const consentEvidence = workerFixtureSchema
     },
     (t) => [
       foreignKey({
+        columns: [t.workspaceId, t.recipientId],
+        foreignColumns: [recipients.workspaceId, recipients.id],
+      }),
+    ],
+  )
+  .enableRLS();
+
+export const privacyFixtures = workerFixtureSchema
+  .table(
+    "privacy_snapshots",
+    {
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").primaryKey(),
+      snapshot: jsonb().$type<PrivacyFixture>().notNull(),
+    },
+    (t) => [
+      foreignKey({
+        name: "fixture_privacy_recipient_fk",
         columns: [t.workspaceId, t.recipientId],
         foreignColumns: [recipients.workspaceId, recipients.id],
       }),
@@ -192,8 +255,17 @@ export const reminders = workerFixtureSchema
       scheduledFor: time("scheduled_for").notNull(),
       revision: integer().notNull(),
       epoch: bigint({ mode: "bigint" }).notNull(),
+      approval: jsonb().$type<ReminderApproval>(),
       state: text({
-        enum: ["pending", "queued", "sent", "blocked", "failed", "cancelled"],
+        enum: [
+          "pending",
+          "queued",
+          "sent",
+          "blocked",
+          "failed",
+          "cancelled",
+          "quarantined",
+        ],
       })
         .notNull()
         .default("pending"),
@@ -215,7 +287,7 @@ export const reminders = workerFixtureSchema
         .where(sql`${t.state} = 'pending'`),
       check(
         "reminder_state",
-        sql`${t.state} in ('pending','queued','sent','blocked','failed','cancelled')`,
+        sql`${t.state} in ('pending','queued','sent','blocked','failed','cancelled','quarantined')`,
       ),
     ],
   )
@@ -231,10 +303,15 @@ export const outbox = workerFixtureSchema
       reminderId: uuid("reminder_id"),
       kind: text({ enum: ["reply", "reminder"] }).notNull(),
       key: uuid("idempotency_key").notNull(),
-      state: text({ enum: ["queued", "sent", "blocked", "failed"] })
+      state: text({
+        enum: ["queued", "handoff", "sent", "blocked", "failed", "quarantined"],
+      })
         .notNull()
         .default("queued"),
       attempts: integer().notNull().default(0),
+      frame: text(),
+      leaseToken: uuid("lease_token"),
+      leaseUntil: time("lease_until"),
       availableAt: time("available_at").notNull().defaultNow(),
       finishedAt: time("finished_at"),
       errorCode: text("error_code"),
@@ -254,13 +331,21 @@ export const outbox = workerFixtureSchema
       index()
         .on(t.availableAt, t.id)
         .where(sql`${t.state} = 'queued'`),
+      index()
+        .on(t.leaseUntil, t.id)
+        .where(sql`${t.state} = 'handoff'`),
       check(
         "outbox_kind",
         sql`(${t.kind} = 'reply' and ${t.reminderId} is null) or (${t.kind} = 'reminder' and ${t.reminderId} = ${t.key} and ${t.reminderId} is not null)`,
       ),
       check(
         "outbox_state",
-        sql`${t.state} in ('queued','sent','blocked','failed')`,
+        sql`${t.state} in ('queued','handoff','sent','blocked','failed','quarantined')`,
+      ),
+      check(
+        "outbox_handoff_lease",
+        sql`(${t.state} = 'handoff' and ${t.leaseToken} is not null and ${t.leaseUntil} is not null)
+         or (${t.state} <> 'handoff' and ${t.leaseToken} is null and ${t.leaseUntil} is null)`,
       ),
     ],
   )
@@ -275,6 +360,8 @@ export const receipts = workerFixtureSchema
       .notNull()
       .default(sql`clock_timestamp()`),
     observedAt: time("observed_at"),
+    deliveryStatus: text("delivery_status", { enum: deliveryStatuses }),
+    frameDigest: text("frame_digest"),
   })
   .enableRLS();
 
@@ -288,6 +375,8 @@ export const inbox = workerFixtureSchema
       outboxId: uuid("outbox_id"),
       key: uuid("event_key").notNull(),
       callbackDigest: text("callback_digest"),
+      providerTimestamp: time("provider_timestamp"),
+      deliveryStatus: text("delivery_status", { enum: deliveryStatuses }),
       mediaId: text("media_id"),
       mediaType: text("media_type"),
       invoiceReview: jsonb("invoice_review").$type<OfflineInvoiceReview>(),
@@ -358,6 +447,11 @@ export const inbox = workerFixtureSchema
             and coalesce((${t.kind} = 'customer_status' and ${t.actionInput}->>'kind' = 'customer_status')
               or (${t.kind} = 'review_action' and ${t.actionInput}->>'kind' in ('button','confirm','correction')), false))
           or (${t.kind} not in ('review_action','customer_status') and ${t.actionInput} is null)`,
+      ),
+      check(
+        "inbox_delivery_status",
+        sql`${t.deliveryStatus} is null or
+        (${t.kind} = 'delivery_observed' and ${t.deliveryStatus} in ('sent','delivered','read','failed'))`,
       ),
       check(
         "inbox_review_choice",

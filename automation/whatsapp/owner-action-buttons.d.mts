@@ -1,6 +1,7 @@
 import type { OfflineInvoiceReview } from "../../ai/offline-invoice-review.mjs";
 
 export type OwnerReviewButton = { id: string; title: string };
+export function isOfflineReviewChoiceList(choices: unknown): boolean;
 type OwnerReviewRef = {
   scope: { workspaceId: string; phone: string };
   action: {
