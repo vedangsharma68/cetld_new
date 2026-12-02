@@ -16,6 +16,7 @@ import {
 import { workerDatabaseUrl, workerEnabled, type WorkerEnv } from "./config";
 import { openWorkerDatabase, type WorkerTx } from "./db";
 import { enqueueInbound } from "./inbound";
+import { suppressFixturePhone, verifiedFixtureOwner } from "./recipient-scope";
 import { outbox, recipients } from "./schema";
 
 const configSchema = z.object({
@@ -77,10 +78,7 @@ async function recipientForPhone(
   phone: string,
 ) {
   const [recipient] = await tx
-    .select({
-      id: recipients.id,
-      fixtureReviewOwner: recipients.fixtureReviewOwner,
-    })
+    .select()
     .from(recipients)
     .where(
       and(
@@ -114,6 +112,20 @@ async function acceptCallbacks(
       workspaceId,
       message.sender_phone,
     );
+    const text =
+      message.message_type === "text" ? message.message_text.trim() : "";
+    const owner = Boolean(
+      recipient && (await verifiedFixtureOwner(tx, recipient)),
+    );
+    // Bare cancel belongs to a verified owner review. STOP and other
+    // explicit opt-outs apply phone-wide, even before any binding exists.
+    const stop = isOptOut(text) && !(owner && /^cancel[.!\s]*$/i.test(text));
+    if (stop)
+      await suppressFixturePhone(
+        tx,
+        message.sender_phone,
+        message.provider_message_id,
+      );
     if (!recipient) continue;
     const identity = {
       workspaceId,
@@ -121,9 +133,14 @@ async function acceptCallbacks(
       key: eventKey(phoneId, "inbound", message.provider_message_id),
       callbackDigest: digest(message),
     };
+    if (stop) {
+      await enqueueInbound(tx, { ...identity, kind: "opt_out" });
+      continue;
+    }
     const mediaId = message.media_id;
     const mediaType = message.media_mime_type;
     if (
+      owner &&
       (message.message_type === "image" ||
         message.message_type === "document") &&
       mediaId &&
@@ -138,19 +155,7 @@ async function acceptCallbacks(
         mediaType,
       });
     } else {
-      const text =
-        message.message_type === "text" ? message.message_text.trim() : "";
-      // Only a fixture owner can use bare "cancel" to discard a review.
-      // Explicit opt-outs always keep their before-acknowledgement behavior.
-      const ownerCancel =
-        recipient.fixtureReviewOwner && /^cancel[.!\s]*$/i.test(text);
-      if (isOptOut(text) && !ownerCancel) {
-        await enqueueInbound(tx, { ...identity, kind: "opt_out" });
-        continue;
-      }
-      const reviewChoice = recipient.fixtureReviewOwner
-        ? fixtureReviewChoice(text)
-        : null;
+      const reviewChoice = owner ? fixtureReviewChoice(text) : null;
       if (reviewChoice) {
         await enqueueInbound(tx, {
           ...identity,

@@ -21,6 +21,7 @@ import {
 import { OFFLINE_SUPPLIER_REPLY } from "../../../../automation/whatsapp/public-reply-copy.mjs";
 import type { WorkerDb, WorkerTx } from "./db";
 import { enqueueReply } from "./dispatch";
+import { fixtureAuthority } from "./recipient-scope";
 import { inbox, mediaFixtures, outbox, receipts, recipients } from "./schema";
 
 const clock = sql`clock_timestamp()`;
@@ -171,30 +172,11 @@ async function reviewFixtureInvoice(
   } catch {
     return "OFFLINE_REVIEW_UNAVAILABLE";
   }
-  if (!(await fixtureReviewConsent(tx, event))) return "CONSENT_UNVERIFIED";
+  const authority = await fixtureAuthority(tx, event, "customer_service");
+  if (authority.error) return authority.error;
+  if (authority.audience !== "owner") return "BINDING_UNVERIFIED";
   await queueReviewReply(tx, event, invoiceReview, replyText);
   return null;
-}
-
-async function fixtureReviewConsent(
-  tx: WorkerTx,
-  event: Pick<Event, "workspaceId" | "recipientId">,
-  requireOwner = false,
-) {
-  const [recipient] = await tx
-    .select({ id: recipients.id })
-    .from(recipients)
-    .where(
-      and(
-        eq(recipients.workspaceId, event.workspaceId),
-        eq(recipients.id, event.recipientId),
-        isNull(recipients.revokedAt),
-        sql`${recipients.consentedAt} <= clock_timestamp()`,
-        requireOwner ? eq(recipients.fixtureReviewOwner, true) : undefined,
-      ),
-    )
-    .for("share");
-  return Boolean(recipient);
 }
 
 async function queueReviewReply(
@@ -218,8 +200,9 @@ async function applyFixtureReviewChoice(
   tx: WorkerTx,
   event: typeof inbox.$inferSelect,
 ) {
-  if (!(await fixtureReviewConsent(tx, event, true)))
-    return "CONSENT_UNVERIFIED";
+  const authority = await fixtureAuthority(tx, event, "customer_service");
+  if (authority.error) return authority.error;
+  if (authority.audience !== "owner") return "BINDING_UNVERIFIED";
   const [previous] = await tx
     .select({ invoiceReview: earlierReview.invoiceReview })
     .from(earlierReview)

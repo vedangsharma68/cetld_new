@@ -15,6 +15,7 @@ import {
   invoices,
   invoiceLifecycleProposals,
   users,
+  workspaceMembers,
   workspaces,
 } from "@/server/db/schema";
 import { workerFlags, type WorkerEnv } from "@/server/modules/workers/config";
@@ -26,14 +27,18 @@ import {
   TransportError,
 } from "@/server/modules/workers/dispatch";
 import { getWorkerHealth } from "@/server/modules/workers/health";
+import { mapSyntheticWhatsApp } from "@/server/modules/workers/fixture-mapping";
 import { enqueueInbound } from "@/server/modules/workers/inbound";
 import {
   inbox,
+  consentEvidence,
   mediaFixtures,
   outbox,
   receipts,
   recipients,
   reminders,
+  retainedQueue,
+  suppressions,
 } from "@/server/modules/workers/schema";
 import { runWorker } from "@/server/modules/workers/runtime";
 import { handleTestWhatsAppWebhook } from "@/server/modules/workers/whatsapp-webhook";
@@ -106,7 +111,9 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table public.users cascade`);
+  await db.execute(
+    sql`truncate table public.users, worker_fixture.phone_suppressions cascade`,
+  );
 });
 
 async function seed() {
@@ -119,9 +126,12 @@ async function seed() {
     .values({ name: "Fixture", ownerId: owner.id })
     .returning();
   const workspaceId = workspace.id;
+  await db
+    .insert(workspaceMembers)
+    .values({ workspaceId, userId: owner.id, role: "owner" });
   const [customer] = await db
     .insert(customers)
-    .values({ workspaceId, name: "Synthetic recipient" })
+    .values({ workspaceId, name: "Synthetic recipient", phone: fixturePhone })
     .returning();
   const [recipient] = await db
     .insert(recipients)
@@ -159,6 +169,7 @@ async function seed() {
   return {
     workspaceId,
     recipientId: recipient.id,
+    customerId: customer.id,
     ownerId: owner.id,
     invoice,
     occurrence,
@@ -171,6 +182,41 @@ const phoneNumberId = "9876543210";
 const callbackSecret = "synthetic-meta-signature-only-secret";
 const verifyToken = "synthetic-meta-verification-only-token";
 const webhookUrl = "http://127.0.0.1/api/whatsapp";
+
+function fixtureSnapshot(workspaceId: string) {
+  return {
+    format: "synthetic-whatsapp-fixture/v1",
+    workspace_id: workspaceId,
+    configured_owner_phone: fixturePhone,
+    bindings: [],
+    global_suppressions: [],
+    queue: [],
+  };
+}
+
+function ownerBinding(ownerId: string) {
+  return {
+    id: randomUUID(),
+    audience: "owner",
+    phone: fixturePhone,
+    verification: {
+      id: randomUUID(),
+      phone: fixturePhone,
+      requested_by: ownerId,
+      verified_at: past.toISOString(),
+      expires_at: "2020-01-01T00:10:00Z",
+    },
+  };
+}
+
+async function registerOwner(scope: { workspaceId: string; ownerId: string }) {
+  const owner = ownerBinding(scope.ownerId);
+  await mapSyntheticWhatsApp(env, {
+    ...fixtureSnapshot(scope.workspaceId),
+    bindings: [owner],
+  });
+  return owner.id;
+}
 
 function webhookEnv(workspaceId: string) {
   return {
@@ -344,13 +390,181 @@ it("deduplicates signed opt-outs and revokes consent before acknowledging the ca
   expect(await db.select().from(outbox)).toEqual([]);
 });
 
+it("maps synthetic verified owners, customer consent and non-runnable queue history atomically", async () => {
+  const scope = await seed();
+  const owner = ownerBinding(scope.ownerId);
+  const customerPhone = "+12025550125";
+  await db
+    .update(customers)
+    .set({ phone: customerPhone })
+    .where(eq(customers.id, scope.customerId));
+  const consentId = randomUUID();
+  const customer = {
+    id: randomUUID(),
+    audience: "customer",
+    phone: customerPhone,
+    customer_id: scope.customerId,
+    consent: {
+      id: consentId,
+      categories: ["customer_service"],
+      source: "inbound_message",
+      consent_text_version: "fixture-v1",
+      consented_at: past.toISOString(),
+      revoked_at: null,
+      revoked_via: null,
+    },
+  };
+  const queueScope = {
+    created_at: past.toISOString(),
+    attempts: 2,
+    next_attempt_at: future.toISOString(),
+  };
+  const input = {
+    ...fixtureSnapshot(scope.workspaceId),
+    bindings: [owner, customer],
+    queue: [
+      {
+        ...queueScope,
+        direction: "inbound",
+        recipient_id: owner.id,
+        phone: fixturePhone,
+        source_id: "2147483648",
+        provider_message_id: "fixture-received",
+        status: "processing",
+      },
+      {
+        ...queueScope,
+        direction: "outbound",
+        recipient_id: customer.id,
+        phone: customerPhone,
+        source_id: randomUUID(),
+        provider_message_id: null,
+        idempotency_key: "reply:fixture-received",
+        status: "unknown",
+      },
+      {
+        ...queueScope,
+        direction: "outbound",
+        recipient_id: customer.id,
+        phone: customerPhone,
+        source_id: randomUUID(),
+        provider_message_id: "fixture-delivered",
+        idempotency_key: "reply:fixture-old",
+        status: "delivered",
+      },
+    ],
+  };
+  const forged = {
+    ...owner,
+    verification: {
+      ...owner.verification,
+      requested_by: randomUUID(),
+    },
+  };
+  await expect(
+    mapSyntheticWhatsApp(env, { ...input, bindings: [forged, customer] }),
+  ).rejects.toThrow("FIXTURE_OWNER_UNVERIFIED");
+  await expect(
+    mapSyntheticWhatsApp(env, {
+      ...input,
+      queue: [{ ...input.queue[0], phone: customerPhone }],
+    }),
+  ).rejects.toThrow("FIXTURE_QUEUE_SCOPE_MISMATCH");
+  expect(await db.select().from(consentEvidence)).toEqual([]);
+  expect(await db.select().from(retainedQueue)).toEqual([]);
+  expect(await mapSyntheticWhatsApp(env, input)).toEqual({
+    bindings: 2,
+    held: 2,
+    terminal: 1,
+  });
+  expect(await db.select().from(consentEvidence)).toMatchObject([
+    {
+      id: consentId,
+      recipientId: customer.id,
+      source: "inbound_message",
+      categories: ["customer_service"],
+    },
+  ]);
+  expect(await db.select().from(retainedQueue)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        sourceId: "2147483648",
+        providerMessageId: "fixture-received",
+        sourceState: "processing",
+        attempts: 2,
+        disposition: "held",
+      }),
+      expect.objectContaining({
+        sourceKey: "reply:fixture-received",
+        sourceState: "unknown",
+        disposition: "held",
+      }),
+      expect.objectContaining({
+        sourceKey: "reply:fixture-old",
+        sourceState: "delivered",
+        disposition: "terminal",
+      }),
+    ]),
+  );
+  expect(await db.select().from(inbox)).toEqual([]);
+  expect(await db.select().from(outbox)).toEqual([]);
+  await db
+    .update(reminders)
+    .set({ recipientId: customer.id })
+    .where(eq(reminders.id, scope.occurrence.id));
+  await db.transaction((tx) =>
+    enqueueReply(tx, {
+      workspaceId: scope.workspaceId,
+      recipientId: customer.id,
+      key: randomUUID(),
+    }),
+  );
+  expect(await runWorker("reminders", env)).toMatchObject({ queued: 1 });
+  expect(await runWorker("outbound", env, { fakeSend: true })).toMatchObject({
+    sent: 1,
+    blocked: 1,
+  });
+  expect(
+    await db.select().from(outbox).where(eq(outbox.kind, "reminder")),
+  ).toMatchObject([{ errorCode: "CONSENT_UNVERIFIED" }]);
+});
+
+it("keeps a signed STOP from an unbound phone effective after a synthetic binding", async () => {
+  const scope = await seed();
+  const settings = webhookEnv(scope.workspaceId);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [incomingText("STOP")] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(await db.select().from(suppressions)).toMatchObject([
+    { phone: fixturePhone, sourceMessageId: "wamid.test-message" },
+  ]);
+  expect(await db.select().from(inbox)).toEqual([]);
+  const ownerId = await registerOwner(scope);
+  await db.transaction((tx) =>
+    enqueueReply(tx, {
+      workspaceId: scope.workspaceId,
+      recipientId: ownerId,
+      key: randomUUID(),
+    }),
+  );
+  expect(
+    await runWorker("outbound", settings, { fakeSend: true }),
+  ).toMatchObject({ blocked: 1 });
+  expect(await db.select().from(outbox)).toMatchObject([
+    { errorCode: "CONSENT_REVOKED" },
+  ]);
+  expect(await db.select().from(receipts)).toEqual([]);
+});
+
 it("reviews an invoice reference with no media in the verified recipient scope", async () => {
   const recipient = await seed();
   const foreign = await seed();
-  await db
-    .update(recipients)
-    .set({ fixturePhone })
-    .where(eq(recipients.id, recipient.recipientId));
+  await registerOwner(recipient);
   const mediaId = "fixture-foreign-media";
   await db.insert(mediaFixtures).values({
     workspaceId: foreign.workspaceId,
@@ -386,11 +600,9 @@ it("reviews an invoice reference with no media in the verified recipient scope",
 });
 
 it("wires a signed image through local OCR, the review database, fake dispatch and delivery callbacks", async () => {
-  const { workspaceId, recipientId, invoice } = await seed();
-  await db
-    .update(recipients)
-    .set({ fixturePhone, fixtureReviewOwner: true })
-    .where(eq(recipients.id, recipientId));
+  const scope = await seed();
+  const { workspaceId, invoice } = scope;
+  const recipientId = await registerOwner(scope);
   const settings = webhookEnv(workspaceId);
   const mediaId = "synthetic-media-id";
   await db.insert(mediaFixtures).values({
@@ -572,10 +784,7 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
 it("keeps review choices behind the fixture owner binding and recipient scope", async () => {
   const first = await seed();
   const other = await seed();
-  await db
-    .update(recipients)
-    .set({ fixturePhone, fixtureReviewOwner: true })
-    .where(eq(recipients.id, first.recipientId));
+  const firstOwner = await registerOwner(first);
   await db
     .update(recipients)
     .set({ fixturePhone })
@@ -584,7 +793,7 @@ it("keeps review choices behind the fixture owner binding and recipient scope", 
   // cannot supply a draft. Use a processed fixture event to seed its scope.
   await db.insert(inbox).values({
     workspaceId: first.workspaceId,
-    recipientId: first.recipientId,
+    recipientId: firstOwner,
     key: randomUUID(),
     kind: "invoice_review",
     state: "done",
@@ -609,8 +818,9 @@ it("keeps review choices behind the fixture owner binding and recipient scope", 
   };
   await db
     .update(recipients)
-    .set({ fixtureReviewOwner: true })
+    .set({ fixturePhone: null })
     .where(eq(recipients.id, other.recipientId));
+  await registerOwner(other);
   expect(
     (
       await handleTestWhatsAppWebhook(
@@ -658,7 +868,7 @@ it("keeps review choices behind the fixture owner binding and recipient scope", 
       "This review is for issued invoices. Nothing was saved for the supplier invoice.",
   });
   expect(await db.select().from(outbox)).toMatchObject([
-    { workspaceId: first.workspaceId, recipientId: first.recipientId },
+    { workspaceId: first.workspaceId, recipientId: firstOwner },
   ]);
 });
 

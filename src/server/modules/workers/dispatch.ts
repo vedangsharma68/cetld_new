@@ -1,7 +1,8 @@
 import "server-only";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { WorkerDb, WorkerTx } from "./db";
-import { outbox, receipts, recipients } from "./schema";
+import { outbox, receipts } from "./schema";
+import { fixtureAuthority } from "./recipient-scope";
 import { checkReminderForDispatch, finishReminder } from "./reminders";
 
 const clock = sql`clock_timestamp()`;
@@ -93,21 +94,12 @@ export async function dispatchOne(
       : null;
     if (reminderError) return finish("blocked", reminderError);
 
-    const [recipient] = await tx
-      .select({
-        consented: sql<boolean>`${recipients.consentedAt} <= clock_timestamp()`,
-        revokedAt: recipients.revokedAt,
-      })
-      .from(recipients)
-      .where(
-        and(
-          eq(recipients.workspaceId, job.workspaceId),
-          eq(recipients.id, job.recipientId),
-        ),
-      )
-      .for("share");
-    if (recipient?.revokedAt) return finish("blocked", "CONSENT_REVOKED");
-    if (!recipient?.consented) return finish("blocked", "CONSENT_UNVERIFIED");
+    const authority = await fixtureAuthority(
+      tx,
+      job,
+      job.kind === "reminder" ? "invoice_updates" : "customer_service",
+    );
+    if (authority.error) return finish("blocked", authority.error);
 
     try {
       // Roll back the fake effect before recording any typed failure.

@@ -22,6 +22,13 @@
       "when": 1796214095307,
       "tag": "0002_whatsapp_fixture_review_choices",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796217024473,
+      "tag": "0003_whatsapp_fixture_mapping",
+      "breakpoints": true
     }
   ]
 }

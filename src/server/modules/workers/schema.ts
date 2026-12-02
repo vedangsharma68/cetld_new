@@ -2,7 +2,6 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   customType,
   foreignKey,
@@ -17,27 +16,38 @@ import {
 } from "drizzle-orm/pg-core";
 import { customers } from "@/server/db/schema/customers";
 import { invoices } from "@/server/db/schema/invoices";
+import { workspaces } from "@/server/db/schema/workspaces";
 import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
 
 export const workerFixtureSchema = pgSchema("worker_fixture");
 const time = (name: string) => timestamp(name, { withTimezone: true });
+export const consentCategories = [
+  "invoice_updates",
+  "customer_service",
+] as const;
+export type ConsentCategory = (typeof consentCategories)[number];
 export const recipients = workerFixtureSchema
   .table(
     "recipients",
     {
       id: uuid().primaryKey().defaultRandom(),
       workspaceId: uuid("workspace_id").notNull(),
-      customerId: uuid("customer_id").notNull(),
+      customerId: uuid("customer_id"),
       fixturePhone: text("fixture_phone"),
-      fixtureReviewOwner: boolean("fixture_review_owner")
+      ownerId: uuid("owner_id"),
+      verificationId: uuid("verification_id").unique(),
+      verifiedAt: time("verified_at"),
+      categories: text({ enum: consentCategories })
+        .array()
         .notNull()
-        .default(false),
-      consentedAt: time("consented_at").notNull(),
+        .default(sql`array['invoice_updates','customer_service']::text[]`),
+      consentedAt: time("consented_at"),
       revokedAt: time("revoked_at"),
     },
     (t) => [
       unique().on(t.workspaceId, t.id),
       unique().on(t.workspaceId, t.fixturePhone),
+      unique().on(t.workspaceId, t.ownerId),
       check(
         "fixture_phone_e164",
         sql`${t.fixturePhone} ~ '^\\+[1-9][0-9]{6,14}$'`,
@@ -45,6 +55,79 @@ export const recipients = workerFixtureSchema
       foreignKey({
         columns: [t.workspaceId, t.customerId],
         foreignColumns: [customers.workspaceId, customers.id],
+      }),
+      foreignKey({
+        columns: [t.workspaceId, t.ownerId],
+        foreignColumns: [workspaces.id, workspaces.ownerId],
+      }),
+      check(
+        "fixture_recipient_subject",
+        sql`(${t.customerId} is not null and ${t.ownerId} is null and ${t.verificationId} is null and ${t.verifiedAt} is null)
+          or (${t.customerId} is null and ${t.ownerId} is not null and ${t.fixturePhone} is not null and ${t.verificationId} is not null and ${t.verifiedAt} is not null)`,
+      ),
+      check(
+        "fixture_consent_categories",
+        sql`${t.categories} <@ array['invoice_updates','customer_service']::text[] and array_position(${t.categories}, null) is null`,
+      ),
+    ],
+  )
+  .enableRLS();
+
+export const consentEvidence = workerFixtureSchema
+  .table(
+    "consent_evidence",
+    {
+      id: uuid().primaryKey(),
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      source: text().notNull(),
+      textVersion: text("text_version").notNull(),
+      categories: text({ enum: consentCategories }).array().notNull(),
+      consentedAt: time("consented_at").notNull(),
+      revokedAt: time("revoked_at"),
+      revokedVia: text("revoked_via"),
+    },
+    (t) => [
+      foreignKey({
+        columns: [t.workspaceId, t.recipientId],
+        foreignColumns: [recipients.workspaceId, recipients.id],
+      }),
+    ],
+  )
+  .enableRLS();
+
+export const suppressions = workerFixtureSchema
+  .table("phone_suppressions", {
+    phone: text().primaryKey(),
+    sourceMessageId: text("source_message_id"),
+    suppressedAt: time("suppressed_at").notNull(),
+  })
+  .enableRLS();
+
+// Retained queue evidence is outside both runnable queues. In-flight and
+// ambiguous work must be reconciled before any future replay.
+export const retainedQueue = workerFixtureSchema
+  .table(
+    "retained_queue",
+    {
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      direction: text({ enum: ["inbound", "outbound"] }).notNull(),
+      sourceId: text("source_id").notNull(),
+      sourceKey: text("source_key").notNull(),
+      providerMessageId: text("provider_message_id"),
+      sourceState: text("source_state").notNull(),
+      attempts: integer().notNull(),
+      createdAt: time("created_at").notNull(),
+      nextAttemptAt: time("next_attempt_at"),
+      disposition: text({ enum: ["held", "terminal"] }).notNull(),
+    },
+    (t) => [
+      unique().on(t.workspaceId, t.direction, t.sourceId),
+      unique().on(t.workspaceId, t.direction, t.sourceKey),
+      foreignKey({
+        columns: [t.workspaceId, t.recipientId],
+        foreignColumns: [recipients.workspaceId, recipients.id],
       }),
     ],
   )
