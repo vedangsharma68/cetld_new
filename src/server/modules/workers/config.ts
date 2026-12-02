@@ -1,5 +1,6 @@
 import "server-only";
 import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 
 export const workerFlags = {
   outbound: "NEWAPP_WORKER_OUTBOUND",
@@ -33,6 +34,41 @@ export function workerEnabled(name: WorkerName, env: WorkerEnv) {
 export function fixtureInvoiceSaveEnabled(env: WorkerEnv) {
   return (
     workerEnabled("inbound", env) && env.NEWAPP_WORKER_INVOICE_SAVE === "true"
+  );
+}
+
+export function fixtureSaveOptions(env: WorkerEnv) {
+  const save = fixtureInvoiceSaveEnabled(env);
+  const accounting = save && env.NEWAPP_WORKER_ACCOUNTING === "true";
+  let accountingBinding: AccountingBinding | null = null;
+  if (accounting && env.NEWAPP_WORKER_ACCOUNTING_BINDING) {
+    try {
+      accountingBinding = accountingBindingSchema.parse(
+        JSON.parse(env.NEWAPP_WORKER_ACCOUNTING_BINDING),
+      );
+    } catch {
+      throw Error("Invalid fixture accounting binding");
+    }
+  }
+  return {
+    save,
+    privateBucket: save && env.NEWAPP_WORKER_PRIVATE_BUCKET === "true",
+    accounting,
+    accountingBinding,
+  };
+}
+const accountingBindingSchema = z.strictObject({
+  workspaceId: z.uuid(),
+  accountId: z.string().regex(/^\d{1,40}$/),
+  epochId: z.uuid(),
+  region: z.enum(["com", "eu", "in", "com.au", "jp", "ca", "com.cn", "sa"]),
+});
+export type AccountingBinding = z.infer<typeof accountingBindingSchema>;
+
+export function fixtureInvoiceActionsEnabled(env: WorkerEnv) {
+  return (
+    workerEnabled("inbound", env) &&
+    env.NEWAPP_WORKER_INVOICE_ACTIONS === "true"
   );
 }
 

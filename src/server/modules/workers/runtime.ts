@@ -3,7 +3,8 @@ import { and, count, eq, inArray, lte, sql } from "drizzle-orm";
 import { invoiceLifecycleProposals as proposals } from "@/server/db/schema/invoice-lifecycle";
 import { logger } from "@/server/lib/logger";
 import {
-  fixtureInvoiceSaveEnabled,
+  fixtureSaveOptions,
+  fixtureInvoiceActionsEnabled,
   workerEnabled,
   type WorkerEnv,
   type WorkerName,
@@ -23,6 +24,15 @@ import { scheduleOne } from "./reminders";
 import { expirePending, pendingActionsDue } from "./expiry";
 import { archiveTerminalPings, archivablePings } from "./retention";
 import { inbox, outbox, reminders } from "./schema";
+import { loopbackPrivateInvoiceWriter } from "@/server/lib/private-invoice-original";
+import {
+  processInvoiceAccounting,
+  processPrivateInvoiceOriginal,
+} from "./invoice-effects";
+import {
+  protectedAccountingHandoff,
+  type ProtectedAccounting,
+} from "./protected-accounting";
 
 const batchSize = 20;
 type Outcome =
@@ -112,31 +122,61 @@ function enabled(name: WorkerName, env: WorkerEnv) {
 export async function runWorker(
   name: WorkerName,
   env: WorkerEnv,
-  options: { fakeSend?: boolean } = {},
+  options: {
+    fakeSend?: boolean;
+    accounting?: ProtectedAccounting;
+  } = {},
 ) {
   if (!enabled(name, env)) return { status: "disabled" as const };
   try {
     const result = await withWorkerDb(env, async (db) => {
+      const effects = fixtureSaveOptions(env);
       const inbound = () =>
         processInboundOne(
           db,
           env.NEWAPP_WHATSAPP_APP_SECRET,
-          fixtureInvoiceSaveEnabled(env),
+          effects,
+          fixtureInvoiceActionsEnabled(env),
         );
       switch (name) {
         case "outbound":
           return options.fakeSend
             ? runFakeOutbound(db)
             : previewDispatch(db, batchSize);
-        case "scheduler":
+        case "scheduler": {
           if (!options.fakeSend) return schedulerPreview(db);
           await db.transaction((tx) => assertFixtureDelivery(tx));
+          const inboundResult = await drain(inbound);
+          const storageUrl = env.NEWAPP_WORKER_STORAGE_FIXTURE_URL;
+          const write =
+            effects.privateBucket && storageUrl
+              ? await loopbackPrivateInvoiceWriter(storageUrl)
+              : null;
+          const handoff =
+            effects.accounting && options.accounting
+              ? protectedAccountingHandoff(options.accounting)
+              : null;
+          const privateFiles = write
+            ? await drain(() => processPrivateInvoiceOriginal(db, write))
+            : null;
+          const accounting = handoff
+            ? await drain(() =>
+                processInvoiceAccounting(
+                  db,
+                  handoff,
+                  effects.accountingBinding,
+                ),
+              )
+            : null;
           return {
             mode: "fake-send" as const,
-            inbound: await drain(inbound),
+            inbound: inboundResult,
+            ...(privateFiles ? { privateFiles } : {}),
+            ...(accounting ? { accounting } : {}),
             reminders: await drain(() => scheduleOne(db)),
             outbound: await runFakeOutbound(db),
           };
+        }
         case "inbound":
           return drain(inbound);
         case "reminders":

@@ -7,6 +7,8 @@ import { customers, invoices } from "@/server/db/schema";
 import { invoiceFileExtension } from "@/shared/invoice-file-types";
 import { moneyUnits, moneyString } from "@/shared/schemas/exact-money";
 import type { WorkerTx } from "./db";
+import type { fixtureSaveOptions } from "./config";
+import { accountingFacts } from "./invoice-effects";
 import {
   admitFixtureFrame,
   fixtureServiceReply,
@@ -16,6 +18,7 @@ import { fixtureFileFingerprint, fixtureFilePath } from "./invoice-files";
 import {
   fixtureInvoiceFiles,
   inbox,
+  invoiceEffects,
   mediaFixtures,
   outbox,
   receipts,
@@ -151,6 +154,10 @@ export async function saveFixtureInvoice(
     phone: string;
   },
   draft: OfflineInvoiceReview,
+  effects: Pick<
+    ReturnType<typeof fixtureSaveOptions>,
+    "privateBucket" | "accounting" | "accountingBinding"
+  >,
 ) {
   let approved: ReturnType<typeof validateAssistantInvoice>;
   let amount: string;
@@ -238,36 +245,42 @@ export async function saveFixtureInvoice(
 
   const invoiceId = randomUUID();
   const path = fixtureFilePath(scope.ownerId, invoiceId, file.mimeType);
-  await tx.insert(invoices).values({
-    id: invoiceId,
-    workspaceId: scope.workspaceId,
-    ownerId: scope.ownerId,
-    customerId: customer.id,
-    invoiceNumber: approved.invoiceNumber,
-    issueDate: approved.invoiceDate,
-    dueDate: approved.dueDate,
-    currency: approved.currency,
-    amount,
-    amountPaid: "0.00",
-    notes: approved.notes,
-    status: "uploaded",
-    filePath: path,
-    fileSize: file.size,
-    mimeType: file.mimeType,
-    originalFileName: file.originalFileName,
-    uploadedAt: sql`clock_timestamp()`,
-    financialStatus: "draft",
-    followupState: "paused",
-    lifecycleRiskVerified: true,
-    metadata: {
-      invoice_direction: "receivable",
-      printed_invoice_number: printed,
-      source_invoice_number: approved.invoiceNumber,
-      subtotal: approved.subtotal,
-      tax: approved.tax,
-      line_items: approved.lineItems,
-    },
-  });
+  const [saved] = await tx
+    .insert(invoices)
+    .values({
+      id: invoiceId,
+      workspaceId: scope.workspaceId,
+      ownerId: scope.ownerId,
+      customerId: customer.id,
+      invoiceNumber: approved.invoiceNumber,
+      issueDate: approved.invoiceDate,
+      dueDate: approved.dueDate,
+      currency: approved.currency,
+      amount,
+      amountPaid: "0.00",
+      notes: approved.notes,
+      status: effects.privateBucket ? "pending_upload" : "uploaded",
+      filePath: effects.privateBucket ? null : path,
+      fileSize: effects.privateBucket ? null : file.size,
+      mimeType: effects.privateBucket ? null : file.mimeType,
+      originalFileName: effects.privateBucket ? null : file.originalFileName,
+      uploadedAt: effects.privateBucket ? null : sql`clock_timestamp()`,
+      financialStatus: "draft",
+      followupState: "paused",
+      lifecycleRiskVerified: true,
+      metadata: {
+        invoice_direction: "receivable",
+        printed_invoice_number: printed,
+        source_invoice_number: approved.invoiceNumber,
+        subtotal: approved.subtotal,
+        tax: approved.tax,
+        line_items: approved.lineItems,
+        ...(effects.privateBucket
+          ? { worker_private_original_pending: true }
+          : {}),
+      },
+    })
+    .returning();
   await tx.insert(fixtureInvoiceFiles).values({
     workspaceId: scope.workspaceId,
     invoiceId,
@@ -275,5 +288,27 @@ export async function saveFixtureInvoice(
     path,
     ...file,
   });
+  if (effects.privateBucket)
+    await tx.insert(invoiceEffects).values({
+      workspaceId: scope.workspaceId,
+      recipientId: scope.recipientId,
+      invoiceId,
+      kind: "private_bucket",
+      state: "pending",
+      expectedFacts: file.sha256,
+    });
+  if (effects.accounting)
+    await tx.insert(invoiceEffects).values({
+      workspaceId: scope.workspaceId,
+      recipientId: scope.recipientId,
+      invoiceId,
+      kind: "accounting",
+      state: "awaiting_approval",
+      expectedFacts: accountingFacts(saved, customer),
+      accountingBinding:
+        effects.accountingBinding?.workspaceId === scope.workspaceId
+          ? effects.accountingBinding
+          : null,
+    });
   return { error: null, invoiceId } as const;
 }

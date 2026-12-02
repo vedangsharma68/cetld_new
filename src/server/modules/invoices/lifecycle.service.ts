@@ -11,7 +11,7 @@ export function createLifecycleService(repository = lifecycleRepository) {
       const result = await repository.withLockedInvoice(
         userId,
         id,
-        async ({ invoice, now, store }) => {
+        async ({ invoice, now, store, deliveryRisk }) => {
           if (!invoice.lifecycleRiskVerified)
             throw new ConflictError(
               "LIFECYCLE_RISK_UNKNOWN",
@@ -23,8 +23,8 @@ export function createLifecycleService(repository = lifecycleRepository) {
               !!ledger ||
               invoice.financialStatus === "paid" ||
               moneyUnits(invoice.amountPaid) > 0n,
-            hadSentReminder: false,
-            activeDispatch: false,
+            hadSentReminder: deliveryRisk?.hadSentReminder ?? false,
+            activeDispatch: deliveryRisk?.activeDispatch ?? false,
           };
 
           if (input.action === "prepare") {

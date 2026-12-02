@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -19,6 +20,9 @@ import {
   customers,
   invoices,
   invoiceLifecycleProposals,
+  invoiceCorrectionAudits,
+  invoiceReopeningProposals,
+  paymentReversals,
   payments,
   users,
   workspaceMembers,
@@ -51,6 +55,8 @@ import {
   consentEvidence,
   deliveryControl,
   fixtureInvoiceFiles,
+  invoiceEffects,
+  invoiceTurns,
   mediaFixtures,
   outbox,
   privacyFixtures,
@@ -1315,6 +1321,506 @@ it("rehearses an atomic snapshot transfer and reconciles IDs, exact decimals and
   );
   expect(await db.select().from(invoices)).toHaveLength(3);
   expect(await db.select().from(fixtureInvoiceFiles)).toHaveLength(3);
+}, 60_000);
+
+function commandHarness(workspaceId: string, extra: WorkerEnv = {}) {
+  const settings = {
+    ...webhookEnv(workspaceId),
+    NEWAPP_WORKER_INVOICE_ACTIONS: "true",
+    ...extra,
+  };
+  const submit = async (message: Record<string, unknown>) => {
+    expect(
+      (
+        await handleTestWhatsAppWebhook(
+          callback({ messages: [message] }),
+          settings,
+        )
+      ).status,
+    ).toBe(200);
+  };
+  const run = async (
+    message: Record<string, unknown>,
+    outcome: "done" | "review" = "done",
+  ) => {
+    await submit(message);
+    expect(await runWorker("inbound", settings)).toMatchObject({
+      [outcome]: 1,
+    });
+    const [event] = await db
+      .select()
+      .from(inbox)
+      .where(eq(inbox.workspaceId, workspaceId))
+      .orderBy(desc(inbox.createdAt), desc(inbox.id))
+      .limit(1);
+    return event;
+  };
+  const text = (body: string, context?: string, from = fixturePhone) => ({
+    ...incomingText(body, from),
+    id: randomUUID(),
+    ...(context ? { context: { id: context } } : {}),
+  });
+  const publish = async (event: typeof inbox.$inferSelect) => {
+    await runWorker("outbound", settings, { fakeSend: true });
+    const [job] = await db
+      .select()
+      .from(outbox)
+      .where(eq(outbox.key, event.id));
+    expect(job.state, job.errorCode ?? "delivery status").toBe("sent");
+    return `fixture-wamid.${job.id}`;
+  };
+  return { settings, submit, run, text, publish };
+}
+
+it("confirms exact scoped existing-invoice actions and drops stale or foreign quotes", async () => {
+  const scope = await seed();
+  const other = await seed();
+  await registerOwner(scope);
+  await registerOwner(other);
+  const { run, publish, settings, text, submit } = commandHarness(
+    scope.workspaceId,
+  );
+  const foreign = commandHarness(other.workspaceId);
+  const flagOff = commandHarness(scope.workspaceId, {
+    NEWAPP_WORKER_INVOICE_ACTIONS: "false",
+  });
+  const number = scope.invoice.invoiceNumber;
+  const current = async () =>
+    (
+      await db.select().from(invoices).where(eq(invoices.id, scope.invoice.id))
+    )[0];
+  const propose = async (body: string, context?: string) =>
+    publish(await run(text(body, context)));
+  expect(
+    (await flagOff.run(text(`invoice status ${number}`), "review")).errorCode,
+  ).toBe("UNSUPPORTED_EVENT");
+  const status = await propose(`invoice status ${number}`);
+  expect(
+    (await foreign.run(text("status of this invoice", status), "review"))
+      .errorCode,
+  ).toBe("INVOICE_REFERENCE_UNAVAILABLE");
+  const date = await propose(
+    "set due date for this invoice to 2026-12-15",
+    status,
+  );
+  expect((await current()).dueDate).toBe("2020-01-01");
+  expect((await run(text("yes"), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_UNAVAILABLE",
+  );
+  await run(text("yes", date));
+  expect(await current()).toMatchObject({
+    dueDate: "2026-12-15",
+    followupState: "paused",
+    nextFollowUpAt: null,
+  });
+  expect(
+    (await run(text("status of this invoice", status), "review")).errorCode,
+  ).toBe("INVOICE_REFERENCE_UNAVAILABLE");
+  const prior = await propose(`set total 125.10 INR for invoice ${number}`);
+  const newer = await propose(`set total 125.11 INR for invoice ${number}`);
+  expect((await run(text("yes", prior), "review")).errorCode).toBe(
+    "INVOICE_PROPOSAL_CHANGED",
+  );
+  await run(text("cancel", newer));
+  expect((await current()).amount).toBe("125.00");
+  const changedProposal = await run(
+    text(`set total 125.12 INR for invoice ${number}`),
+  );
+  const changedContext = await publish(changedProposal);
+  await db
+    .update(invoiceTurns)
+    .set({ request: { action: "total", currency: "INR", amount: "999.00" } })
+    .where(eq(invoiceTurns.eventId, changedProposal.id));
+  expect((await run(text("yes", changedContext), "review")).errorCode).toBe(
+    "INVOICE_PROPOSAL_CHANGED",
+  );
+  expect((await current()).amount).toBe("125.00");
+  const total = await propose(`set total 125.10 INR for invoice ${number}`);
+  await run(text("yes", total));
+  const audits = await db
+    .select()
+    .from(invoiceCorrectionAudits)
+    .where(eq(invoiceCorrectionAudits.invoiceId, scope.invoice.id))
+    .orderBy(invoiceCorrectionAudits.createdAt);
+  expect(audits).toMatchObject([
+    {
+      sourceKind: "whatsapp",
+      beforeSnapshot: { due_date: "2020-01-01" },
+      afterSnapshot: { due_date: "2026-12-15" },
+    },
+    {
+      sourceKind: "whatsapp",
+      beforeSnapshot: { amount: "125.00" },
+      afterSnapshot: { amount: "125.10" },
+    },
+  ]);
+  const pay = await propose(`record payment 0.01 INR for invoice ${number}`);
+  const decision = text("yes", pay);
+  await run(decision);
+  await submit(decision);
+  expect(await runWorker("inbound", settings)).toEqual({ status: "ok" });
+  expect((await run(text("yes", pay), "review")).errorCode).toBe(
+    "INVOICE_PROPOSAL_CHANGED",
+  );
+  const settle = await propose(`mark invoice ${number} paid`);
+  await run(text("yes", settle));
+  expect(await current()).toMatchObject({
+    amountPaid: "125.10",
+    financialStatus: "paid",
+    followupState: "cancelled",
+  });
+  const reopening = await propose(`reopen invoice ${number}`);
+  await run(text("yes", reopening));
+  const [record] = await db
+    .select()
+    .from(invoiceReopeningProposals)
+    .where(eq(invoiceReopeningProposals.invoiceId, scope.invoice.id));
+  expect(record).toMatchObject({
+    state: "confirmed",
+    amount: "125.10",
+    result: { cashRefund: false, paymentHistoryPreserved: true },
+  });
+  expect(
+    (await db.select().from(paymentReversals))
+      .map((r) => [r.proposalId, r.amount])
+      .sort(),
+  ).toEqual([
+    [record.id, "0.01"],
+    [record.id, "125.09"],
+  ]);
+  expect(await current()).toMatchObject({
+    amountPaid: "0.00",
+    followupState: "paused",
+  });
+  const deletion = await propose(`delete invoice ${number}`);
+  expect((await run(text("yes", deletion), "review")).errorCode).toBe(
+    "EXACT_CONFIRMATION_REQUIRED",
+  );
+  await run(text(`DELETE ${number}`, deletion));
+  expect((await current()).deletedBy).toBe(scope.ownerId);
+  const restoration = await propose(`restore invoice ${number}`);
+  await run(text("yes", restoration));
+  expect(await current()).toMatchObject({
+    deletedAt: null,
+    followupState: "paused",
+  });
+  expect(await db.select().from(payments)).toHaveLength(2);
+  const pausedProposal = await propose(`pause reminders for invoice ${number}`);
+  expect(
+    (
+      await run(
+        {
+          id: randomUUID(),
+          from: fixturePhone.slice(1),
+          type: "image",
+          image: { id: "new-missing-fixture-photo", mime_type: "image/png" },
+        },
+        "review",
+      )
+    ).errorCode,
+  ).toBe("FIXTURE_MEDIA_UNAVAILABLE");
+  expect((await run(text("yes", pausedProposal), "review")).errorCode).toBe(
+    "INVOICE_PROPOSAL_CHANGED",
+  );
+  expect(
+    await db.select().from(invoices).where(eq(invoices.id, other.invoice.id)),
+  ).toEqual([other.invoice]);
+}, 30_000);
+
+it("queues a reviewed reminder and records only receipt-bound customer responses", async () => {
+  const scope = await seed();
+  await registerOwner(scope);
+  const customerPhone = "+12025550125";
+  await db
+    .update(customers)
+    .set({ phone: customerPhone })
+    .where(eq(customers.id, scope.customerId));
+  await db
+    .update(recipients)
+    .set({ fixturePhone: customerPhone })
+    .where(eq(recipients.id, scope.recipientId));
+  await db.delete(reminders).where(eq(reminders.id, scope.occurrence.id));
+  const { run, settings, text, publish } = commandHarness(scope.workspaceId);
+  const number = scope.invoice.invoiceNumber;
+  const preview = await run(text(`preview reminder for invoice ${number}`));
+  expect(preview.replyText).toContain("INR 125.00");
+  const approval = await publish(preview);
+  expect(await db.select().from(reminders)).toEqual([]);
+  await db
+    .update(customers)
+    .set({ name: "Different name" })
+    .where(eq(customers.id, scope.customerId));
+  expect((await run(text("yes", approval), "review")).errorCode).toBe(
+    "REMINDER_APPROVAL_CHANGED",
+  );
+  await db
+    .update(customers)
+    .set({ name: "Synthetic recipient" })
+    .where(eq(customers.id, scope.customerId));
+  await run(text("yes", approval));
+  expect(await runWorker("reminders", settings)).toMatchObject({ queued: 1 });
+  await runWorker("outbound", settings, { fakeSend: true });
+  const [delivery] = await db
+    .select()
+    .from(outbox)
+    .where(eq(outbox.kind, "reminder"));
+  expect(delivery.state).toBe("sent");
+  const context = `fixture-wamid.${delivery.id}`;
+  expect(
+    (
+      await run(
+        text("I paid", `fixture-wamid.${randomUUID()}`, customerPhone),
+        "review",
+      )
+    ).errorCode,
+  ).toBe("REMINDER_REPLY_UNPROVEN");
+  const status = await run(
+    text("status of this invoice", context, customerPhone),
+  );
+  expect(status.replyText).toContain("Total INR 125.00");
+  const report = await run(text("I paid", context, customerPhone));
+  expect(report.replyText).toContain("recorded for review");
+  const repeat = await run(text("I paid", context, customerPhone));
+  expect(repeat.replyText).toBeNull();
+  await run(text("I need more time", context, customerPhone));
+  const responses = (
+    await db
+      .select()
+      .from(invoiceTurns)
+      .where(eq(invoiceTurns.subject, "reminder_reply"))
+  )
+    .map((row) => row.report)
+    .sort();
+  expect(responses).toEqual(["need_more_time", "reported_paid"]);
+  expect(await db.select().from(payments)).toEqual([]);
+  const [invoice] = await db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.id, scope.invoice.id));
+  expect(invoice.amountPaid).toBe(scope.invoice.amountPaid);
+  await run(text("STOP", context, customerPhone));
+  expect(
+    (
+      await run(
+        text("status of this invoice", context, customerPhone),
+        "review",
+      )
+    ).errorCode,
+  ).toBe("CONSENT_REVOKED");
+}, 30_000);
+
+it("writes a verified original through the private bucket SDK and fences the accounting handoff", async () => {
+  const scope = await seed();
+  const recipientId = await registerOwner(scope);
+  const bytes = await readFile(
+    new URL("../fixtures/smart-gst-invoice.png", import.meta.url),
+  );
+  const binding = {
+    workspaceId: scope.workspaceId,
+    accountId: "1234567890",
+    epochId: randomUUID(),
+    region: "in",
+  };
+  const { run, settings, text, publish } = commandHarness(scope.workspaceId, {
+    NEWAPP_WORKER_INVOICE_SAVE: "true",
+    NEWAPP_WORKER_PRIVATE_BUCKET: "true",
+    NEWAPP_WORKER_ACCOUNTING: "true",
+    NEWAPP_WORKER_ACCOUNTING_BINDING: JSON.stringify(binding),
+  });
+  await db.insert(mediaFixtures).values({
+    workspaceId: scope.workspaceId,
+    recipientId,
+    mediaId: "storage-fixture",
+    mimeType: "image/png",
+    bytes,
+  });
+  await run({
+    id: randomUUID(),
+    from: fixturePhone.slice(1),
+    type: "image",
+    image: { id: "storage-fixture", mime_type: "image/png" },
+  });
+  await run(text("Issued by me"));
+  const corrected = await run(text("set due date to 2026-12-15"));
+  const approved = corrected.invoiceReview!.invoice;
+  await db.insert(customers).values({
+    workspaceId: scope.workspaceId,
+    name: String(approved.clientName),
+    email:
+      typeof approved.clientEmail === "string" ? approved.clientEmail : null,
+    phone:
+      typeof approved.clientPhone === "string" ? approved.clientPhone : null,
+  });
+  await run(text("yes", await publish(corrected)));
+  const [confirmation] = await db.select().from(reviewConfirmations);
+  const invoiceId = confirmation.savedInvoiceId!;
+  const path = `${scope.ownerId}/${invoiceId}.png`;
+  const [pending] = await db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.id, invoiceId));
+  expect(pending).toMatchObject({
+    status: "pending_upload",
+    filePath: null,
+    amount: "4490.00",
+  });
+  expect(
+    await readFixtureInvoiceFile(settings, {
+      userId: scope.ownerId,
+      workspaceId: scope.workspaceId,
+      invoiceId,
+    }),
+  ).toBeNull();
+  const number = String(approved.invoiceNumber);
+  expect(
+    (
+      await run(
+        text(`prepare accounting export for invoice ${number}`),
+        "review",
+      )
+    ).errorCode,
+  ).toBe("ACCOUNTING_APPROVAL_UNAVAILABLE");
+
+  const records: { method: string; url: string; upsert: string | undefined }[] =
+    [];
+  let stored: Buffer | null = null;
+  let firstRead = true;
+  const server = createHttpServer(async (request, response) => {
+    records.push({
+      method: request.method!,
+      url: request.url!,
+      upsert: String(request.headers["x-upsert"] ?? ""),
+    });
+    const json = (status: number, data: object) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(data));
+    };
+    if (
+      request.headers.authorization !== "Bearer synthetic-worker-storage-token"
+    )
+      return json(401, { message: "Invalid fixture key" });
+    if (request.url === "/storage/v1/bucket/invoices")
+      return json(200, { id: "invoices", name: "invoices", public: false });
+    if (!request.url?.endsWith(`/invoices/${path}`))
+      return json(404, { message: "Unknown fixture object" });
+    if (request.method === "POST") {
+      if (stored)
+        return json(409, {
+          statusCode: "409",
+          error: "Duplicate",
+          message: "Object exists",
+        });
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      stored = Buffer.concat(chunks);
+      return json(200, { Key: `invoices/${path}` });
+    }
+    if (firstRead) {
+      firstRead = false;
+      return json(503, { message: "Synthetic read interruption" });
+    }
+    if (!stored) return json(404, { message: "Unknown fixture object" });
+    response.writeHead(200, { "Content-Type": "image/png" });
+    response.end(stored);
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw Error("Missing synthetic bucket address");
+  const storageSettings = {
+    ...settings,
+    NEWAPP_WORKER_STORAGE_FIXTURE_URL: `http://127.0.0.1:${address.port}`,
+  };
+  const effect = async (kind: "accounting" | "private_bucket") =>
+    (
+      await db
+        .select()
+        .from(invoiceEffects)
+        .where(
+          and(
+            eq(invoiceEffects.invoiceId, invoiceId),
+            eq(invoiceEffects.kind, kind),
+          ),
+        )
+    )[0];
+  try {
+    expect(await runWorker("scheduler", storageSettings)).toMatchObject({
+      mode: "dry-run",
+    });
+    expect(records).toEqual([]);
+    expect(
+      await runWorker("scheduler", storageSettings, { fakeSend: true }),
+    ).toMatchObject({ privateFiles: { retry: 1 } });
+    expect(await effect("private_bucket")).toMatchObject({
+      state: "pending",
+      attempts: 1,
+    });
+    expect(stored).toEqual(bytes);
+    await db
+      .update(invoiceEffects)
+      .set({ availableAt: past })
+      .where(eq(invoiceEffects.id, (await effect("private_bucket")).id));
+    expect(
+      await runWorker("scheduler", storageSettings, { fakeSend: true }),
+    ).toMatchObject({ privateFiles: { done: 1 } });
+    expect(
+      records.filter((r) => r.method === "POST").map((r) => r.upsert),
+    ).toEqual(["false", "false"]);
+    expect(
+      (await db.select().from(invoices).where(eq(invoices.id, invoiceId)))[0],
+    ).toMatchObject({ status: "uploaded", filePath: path, amount: "4490.00" });
+    expect(await effect("accounting")).toMatchObject({
+      state: "awaiting_approval",
+      accountingBinding: binding,
+    });
+    const stage = await publish(
+      await run(text(`prepare accounting export for invoice ${number}`)),
+    );
+    const approvedEvent = await run(text("yes", stage));
+    expect(await effect("accounting")).toMatchObject({
+      state: "pending",
+      approvedEventId: approvedEvent.id,
+    });
+    const runNewZohoExportProtocol = vi.fn(async () => null);
+    const accounting = { runNewZohoExportProtocol };
+    await setFixtureDeliveryPaused(settings, true);
+    expect(
+      await runWorker("scheduler", storageSettings, {
+        fakeSend: true,
+        accounting,
+      }),
+    ).toMatchObject({ status: "paused" });
+    expect(runNewZohoExportProtocol).not.toHaveBeenCalled();
+    await setFixtureDeliveryPaused(settings, false);
+    expect(
+      await runWorker("scheduler", storageSettings, {
+        fakeSend: true,
+        accounting,
+      }),
+    ).toMatchObject({ accounting: { review: 1 } });
+    // The existing provider uses one total line and cannot preserve this GST
+    // document's printed tax and item amounts. It must see no call at all.
+    expect(runNewZohoExportProtocol).not.toHaveBeenCalled();
+    expect(await effect("accounting")).toMatchObject({
+      state: "review",
+      errorCode: "ACCOUNTING_HANDOFF_UNVERIFIED",
+      attempts: 1,
+    });
+    await runWorker("scheduler", storageSettings, {
+      fakeSend: true,
+      accounting,
+    });
+    expect(runNewZohoExportProtocol).not.toHaveBeenCalled();
+    expect(
+      (await db.select().from(invoices).where(eq(invoices.id, invoiceId)))[0],
+    ).toMatchObject({
+      externalInvoiceId: null,
+      financialStatus: "draft",
+      followupState: "paused",
+    });
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
 }, 60_000);
 
 it("saves a confirmed photo once with exact amounts, a scoped customer and private original", async () => {

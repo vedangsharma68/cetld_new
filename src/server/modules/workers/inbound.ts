@@ -2,10 +2,15 @@ import "server-only";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, eq, isNull, notExists, or, sql } from "drizzle-orm";
 import { fixtureCustomerStatus } from "./customer-status";
-import { assertFixtureDelivery } from "./delivery-control";
+import {
+  assertFixtureDelivery,
+  FixtureDeliveryUnavailable,
+} from "./delivery-control";
 import { observeFixtureDelivery } from "./delivery-status";
 import type { WorkerDb, WorkerTx } from "./db";
+import type { fixtureSaveOptions } from "./config";
 import { fixtureAuthority } from "./recipient-scope";
+import { applyInvoiceCommand } from "./invoice-actions";
 import {
   applyFixtureReview,
   earlierQueuedReview,
@@ -48,7 +53,7 @@ type Event = Pick<
         mediaType?: never;
       }
     | {
-        kind: "review_action" | "customer_status";
+        kind: "review_action" | "customer_status" | "invoice_command";
         actionInput: FixtureAction;
         outboxId?: never;
         mediaId?: never;
@@ -143,8 +148,9 @@ async function processCustomerStatus(
 
 export async function processInboundOne(
   db: WorkerDb,
-  reviewSecret?: string,
-  saveInvoice = false,
+  reviewSecret: string | undefined,
+  effects: ReturnType<typeof fixtureSaveOptions>,
+  invoiceActions: boolean,
 ) {
   return db.transaction(async (tx) => {
     await assertFixtureDelivery(tx, true);
@@ -184,15 +190,27 @@ export async function processInboundOne(
         break;
       case "review_choice":
       case "review_action":
-        errorCode = await applyFixtureReview(
-          tx,
-          event,
-          reviewSecret,
-          saveInvoice,
-        );
+        errorCode = await applyFixtureReview(tx, event, reviewSecret, effects);
         break;
       case "customer_status":
         errorCode = await processCustomerStatus(tx, event);
+        break;
+      case "invoice_command":
+        if (!invoiceActions) {
+          errorCode = "INVOICE_ACTIONS_DISABLED";
+          break;
+        }
+        try {
+          await assertFixtureDelivery(tx);
+          errorCode = await applyInvoiceCommand(tx, event, effects.accounting);
+        } catch (error) {
+          if (
+            !(error instanceof FixtureDeliveryUnavailable) ||
+            error.code !== "DELIVERY_PAUSED"
+          )
+            throw error;
+          errorCode = "INVOICE_ACTIONS_PAUSED";
+        }
         break;
       case "ping":
         break;

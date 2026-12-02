@@ -183,6 +183,8 @@ export const invoiceRepository = {
         )
         .for("update");
       if (!current) return null;
+      if (current.metadata.worker_private_original_pending === true)
+        return null;
       if (
         current.fileSize !== null &&
         (current.fileSize !== input.size ||
@@ -220,6 +222,7 @@ export const invoiceRepository = {
           scope(userId),
           isNull(invoices.deletedAt),
           eq(invoices.status, "pending_upload"),
+          sql`coalesce(${invoices.metadata}->>'worker_private_original_pending','false') <> 'true'`,
         ),
       )
       .returning(publicColumns);

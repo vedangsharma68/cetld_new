@@ -20,6 +20,8 @@ import { invoices } from "@/server/db/schema/invoices";
 import { workspaces } from "@/server/db/schema/workspaces";
 import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
 import type { OwnerReviewButton } from "../../../../automation/whatsapp/owner-action-buttons.mjs";
+import type { InvoiceCommand, InvoiceRequest } from "./invoice-command";
+import type { AccountingBinding } from "./config";
 
 export const workerFixtureSchema = pgSchema("worker_fixture");
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -76,7 +78,8 @@ export type FixtureAction =
   | { kind: "button"; id: string; contextId?: string }
   | { kind: "confirm"; contextId?: string }
   | { kind: "correction"; text: string; contextId?: string }
-  | { kind: "customer_status"; invoiceNumber: string };
+  | { kind: "customer_status"; invoiceNumber: string }
+  | InvoiceCommand;
 export const recipients = workerFixtureSchema
   .table(
     "recipients",
@@ -442,6 +445,7 @@ export const inbox = workerFixtureSchema
           "review_choice",
           "review_action",
           "customer_status",
+          "invoice_command",
         ],
       }).notNull(),
       state: text({ enum: ["queued", "done", "review"] })
@@ -474,7 +478,7 @@ export const inbox = workerFixtureSchema
       index()
         .on(t.workspaceId, t.recipientId, t.createdAt, t.id)
         .where(
-          sql`${t.kind} in ('invoice_review','review_choice','review_action')`,
+          sql`${t.kind} in ('invoice_review','review_choice','review_action','invoice_command','customer_status')`,
         ),
       index()
         .on(t.finishedAt, t.id)
@@ -483,14 +487,15 @@ export const inbox = workerFixtureSchema
         ),
       check(
         "inbox_kind",
-        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review','review_choice','review_action','customer_status') and ${t.outboxId} is null)`,
+        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review','review_choice','review_action','customer_status','invoice_command') and ${t.outboxId} is null)`,
       ),
       check(
         "inbox_action_input",
-        sql`(${t.kind} in ('review_action','customer_status') and ${t.actionInput} is not null and jsonb_typeof(${t.actionInput}) = 'object'
+        sql`(${t.kind} in ('review_action','customer_status','invoice_command') and ${t.actionInput} is not null and jsonb_typeof(${t.actionInput}) = 'object'
             and coalesce((${t.kind} = 'customer_status' and ${t.actionInput}->>'kind' = 'customer_status')
+              or (${t.kind} = 'invoice_command' and ${t.actionInput}->>'kind' in ('invoice_command','invoice_decision','reminder_reply'))
               or (${t.kind} = 'review_action' and ${t.actionInput}->>'kind' in ('button','confirm','correction')), false))
-          or (${t.kind} not in ('review_action','customer_status') and ${t.actionInput} is null)`,
+          or (${t.kind} not in ('review_action','customer_status','invoice_command') and ${t.actionInput} is null)`,
       ),
       check(
         "inbox_delivery_status",
@@ -553,6 +558,118 @@ export const reviewConfirmations = workerFixtureSchema
         columns: [t.workspaceId, t.recipientId, t.confirmationEventId],
         foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
       }),
+    ],
+  )
+  .enableRLS();
+
+export const invoiceEffects = workerFixtureSchema
+  .table(
+    "invoice_effects",
+    {
+      id: uuid().primaryKey().defaultRandom(),
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      invoiceId: uuid("invoice_id").notNull(),
+      kind: text({ enum: ["private_bucket", "accounting"] }).notNull(),
+      state: text({
+        enum: ["awaiting_approval", "pending", "dispatching", "done", "review"],
+      }).notNull(),
+      expectedFacts: text("expected_facts").notNull(),
+      accountingBinding: jsonb("accounting_binding").$type<AccountingBinding>(),
+      approvedEventId: uuid("approved_event_id"),
+      attempts: integer().notNull().default(0),
+      availableAt: time("available_at")
+        .notNull()
+        .default(sql`clock_timestamp()`),
+      errorCode: text("error_code"),
+    },
+    (t) => [
+      unique().on(t.invoiceId, t.kind),
+      foreignKey({
+        name: "fixture_effect_invoice_fk",
+        columns: [t.workspaceId, t.invoiceId],
+        foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
+      foreignKey({
+        name: "fixture_effect_recipient_fk",
+        columns: [t.workspaceId, t.recipientId],
+        foreignColumns: [recipients.workspaceId, recipients.id],
+      }),
+      foreignKey({
+        name: "fixture_effect_approval_fk",
+        columns: [t.workspaceId, t.recipientId, t.approvedEventId],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
+      check(
+        "fixture_invoice_effect_facts",
+        sql`${t.expectedFacts} ~ '^[a-f0-9]{64}$' and ${t.attempts} between 0 and 5`,
+      ),
+      check(
+        "fixture_invoice_effect_state",
+        sql`
+    (${t.kind} = 'private_bucket' and ${t.state} in ('pending','done','review') and ${t.approvedEventId} is null and ${t.accountingBinding} is null)
+    or (${t.kind} = 'accounting' and (
+      (${t.state} = 'awaiting_approval' and ${t.approvedEventId} is null)
+      or (${t.state} in ('pending','dispatching','done','review') and ${t.approvedEventId} is not null and ${t.accountingBinding} is not null)
+    ))`,
+      ),
+    ],
+  )
+  .enableRLS();
+
+export const invoiceTurns = workerFixtureSchema
+  .table(
+    "invoice_turns",
+    {
+      eventId: uuid("event_id").primaryKey(),
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      invoiceId: uuid("invoice_id").notNull(),
+      revision: integer().notNull(),
+      subject: text({
+        enum: ["reference", "proposal", "reminder_reply"],
+      }).notNull(),
+      contentDigest: text("content_digest").notNull(),
+      request: jsonb().$type<InvoiceRequest>(),
+      reminderId: uuid("reminder_id"),
+      report: text({ enum: ["reported_paid", "need_more_time"] }),
+      decidedBy: uuid("decided_by").unique(),
+      expiresAt: time("expires_at").notNull(),
+    },
+    (t) => [
+      foreignKey({
+        name: "fixture_turn_event_fk",
+        columns: [t.workspaceId, t.recipientId, t.eventId],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
+      foreignKey({
+        name: "fixture_turn_decision_fk",
+        columns: [t.workspaceId, t.recipientId, t.decidedBy],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
+      foreignKey({
+        name: "fixture_turn_invoice_fk",
+        columns: [t.workspaceId, t.invoiceId],
+        foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
+      foreignKey({
+        name: "fixture_turn_reminder_fk",
+        columns: [t.workspaceId, t.reminderId],
+        foreignColumns: [reminders.workspaceId, reminders.id],
+      }),
+      unique().on(t.reminderId, t.report),
+      check(
+        "fixture_turn_content_digest",
+        sql`${t.contentDigest} ~ '^[a-f0-9]{64}$'`,
+      ),
+      check(
+        "fixture_turn_shape",
+        sql`
+    (${t.subject} = 'reference' and ${t.request} is null and ${t.report} is null and ${t.reminderId} is null and ${t.decidedBy} is null)
+    or (${t.subject} = 'proposal' and ${t.request} is not null and ${t.report} is null and ${t.reminderId} is null)
+    or (${t.subject} = 'reminder_reply' and ${t.request} is null and ${t.report} is not null and ${t.report} in ('reported_paid','need_more_time') and ${t.reminderId} is not null and ${t.decidedBy} is null)
+  `,
+      ),
     ],
   )
   .enableRLS();

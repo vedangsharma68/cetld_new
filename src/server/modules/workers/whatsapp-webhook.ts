@@ -14,10 +14,21 @@ import {
   parseMetaStatuses,
   verifyMetaSignature,
 } from "../../../../automation/whatsapp/meta-callback.mjs";
-import { workerDatabaseUrl, workerEnabled, type WorkerEnv } from "./config";
+import {
+  fixtureInvoiceActionsEnabled,
+  workerDatabaseUrl,
+  workerEnabled,
+  type WorkerEnv,
+} from "./config";
 import { fixtureCustomerInvoiceNumber } from "./customer-status";
 import { openWorkerDatabase, type WorkerTx } from "./db";
 import { enqueueInbound } from "./inbound";
+import {
+  fixtureInvoiceCommand,
+  fixtureReminderReply,
+  type InvoiceCommand,
+} from "./invoice-command";
+import { knownInvoiceReply } from "./invoice-context";
 import { suppressFixturePhone, verifiedFixtureOwner } from "./recipient-scope";
 import { isFixtureCorrection } from "./review-controls";
 import { outbox, recipients, retainedQueue } from "./schema";
@@ -108,6 +119,7 @@ async function acceptCallbacks(
   phoneId: string,
   messages: Messages,
   statuses: Statuses,
+  invoiceActions: boolean,
 ) {
   for (const message of messages) {
     const recipient = await recipientForPhone(
@@ -176,6 +188,43 @@ async function acceptCallbacks(
         mediaType,
       });
     } else {
+      if (invoiceActions && message.message_type === "text") {
+        const contextId = message.reply_context_id ?? undefined;
+        const command = fixtureInvoiceCommand(text, contextId);
+        let action: InvoiceCommand | null = null;
+        if (owner) {
+          if (
+            contextId &&
+            (/^yes$/i.test(text) ||
+              /^DELETE [A-Za-z0-9][A-Za-z0-9/_.-]{0,99}$/.test(text) ||
+              OFFLINE_CANCEL_REPLY.test(text)) &&
+            (await knownInvoiceReply(tx, identity, contextId))
+          ) {
+            action = {
+              kind: "invoice_decision",
+              accepted: !OFFLINE_CANCEL_REPLY.test(text),
+              contextId,
+              confirmation: text,
+            };
+          } else action = command;
+        } else if (recipient.customerId) {
+          action =
+            command?.kind === "invoice_command" &&
+            command.request.action === "status"
+              ? command
+              : contextId
+                ? fixtureReminderReply(text, contextId)
+                : null;
+        }
+        if (action) {
+          await enqueueInbound(tx, {
+            ...identity,
+            kind: "invoice_command",
+            actionInput: action,
+          });
+          continue;
+        }
+      }
       const reviewChoice = owner ? fixtureReviewChoice(text) : null;
       if (reviewChoice) {
         await enqueueInbound(tx, {
@@ -346,6 +395,7 @@ export async function handleTestWhatsAppWebhook(
             config.NEWAPP_WHATSAPP_PHONE_NUMBER_ID,
             messages,
             statuses,
+            fixtureInvoiceActionsEnabled(env),
           ),
         );
       } finally {

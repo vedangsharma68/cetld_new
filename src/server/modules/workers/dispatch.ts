@@ -12,6 +12,7 @@ import {
 import { outbox, receipts } from "./schema";
 import { fixtureAuthority } from "./recipient-scope";
 import { fixtureCustomerStatus } from "./customer-status";
+import { invoiceTurnStillCurrent } from "./invoice-context";
 import { checkReminderForDispatch, finishReminder } from "./reminders";
 
 const clock = sql`clock_timestamp()`;
@@ -176,6 +177,17 @@ async function authorizeFrame(tx: WorkerTx, job: Job) {
     if (!reply) return { error: "OUTBOUND_INTENT_INVALID" };
     if (!reply.inWindow) return { error: "SERVICE_WINDOW_CLOSED" };
     if (reply.frame !== job.frame) return { error: "OUTBOUND_INTENT_CHANGED" };
+    if (
+      (reply.input?.kind === "invoice_command" ||
+        reply.input?.kind === "reminder_reply") &&
+      !(await invoiceTurnStillCurrent(
+        tx,
+        job,
+        authority.recipient,
+        reply.body!,
+      ))
+    )
+      return { error: "INVOICE_CONTEXT_CHANGED" };
     if (reply.input?.kind === "customer_status") {
       const customerId = authority.recipient.customerId;
       if (

@@ -13,8 +13,13 @@ import {
   OFFLINE_SUPPLIER_REPLY,
 } from "../../../../automation/whatsapp/public-reply-copy.mjs";
 import type { WorkerTx } from "./db";
+import type { fixtureSaveOptions } from "./config";
 import { enqueueReply } from "./dispatch";
 import { fixtureFileFingerprint } from "./invoice-files";
+import {
+  assertFixtureDelivery,
+  FixtureDeliveryUnavailable,
+} from "./delivery-control";
 import { saveFixtureInvoice } from "./invoice-save";
 import { fixtureAuthority } from "./recipient-scope";
 import {
@@ -34,7 +39,7 @@ import {
 
 type Inbound = typeof inbox.$inferSelect;
 const earlierReview = alias(inbox, "earlier_review");
-export const reviewKinds = sql`('invoice_review','review_choice','review_action')`;
+export const reviewKinds = sql`('invoice_review','review_choice','review_action','invoice_command','customer_status')`;
 const earlierInScope = and(
   eq(earlierReview.workspaceId, inbox.workspaceId),
   eq(earlierReview.recipientId, inbox.recipientId),
@@ -214,8 +219,8 @@ async function acceptedReference(
 export async function applyFixtureReview(
   tx: WorkerTx,
   event: Inbound,
-  secret?: string,
-  saveInvoice = false,
+  secret: string | undefined,
+  effects: ReturnType<typeof fixtureSaveOptions>,
 ) {
   const authority = await fixtureAuthority(tx, event, "customer_service");
   if (authority.error) return authority.error;
@@ -230,7 +235,7 @@ export async function applyFixtureReview(
   if (!expiresAt || expiresAt.getTime() <= Date.now())
     return "FIXTURE_REVIEW_EXPIRED";
   const control = { phone, expiresAt, secret };
-  const saveOwnerId = saveInvoice ? authority.recipient.ownerId : null;
+  const saveOwnerId = effects.save ? authority.recipient.ownerId : null;
   const input = event.actionInput;
   if (input?.kind === "customer_status") return "BINDING_UNVERIFIED";
 
@@ -281,6 +286,7 @@ export async function applyFixtureReview(
         draft,
         control,
         saveOwnerId,
+        effects,
       );
     choice =
       decision === "issued_by_me"
@@ -306,6 +312,7 @@ export async function applyFixtureReview(
       draft,
       control,
       saveOwnerId,
+      effects,
     );
   }
   if (input?.kind === "correction") {
@@ -360,6 +367,7 @@ async function confirmFixtureReview(
   draft: OfflineInvoiceReview,
   control: { phone: string; expiresAt: Date; secret?: string },
   saveOwnerId: string | null,
+  effects: ReturnType<typeof fixtureSaveOptions>,
 ) {
   if (
     draft.stage !== "proposal" ||
@@ -367,6 +375,18 @@ async function confirmFixtureReview(
     !visibleFixtureReview(draft, previous.replyText)
   )
     return "FIXTURE_REVIEW_INCOMPLETE";
+  if (saveOwnerId) {
+    try {
+      await assertFixtureDelivery(tx);
+    } catch (error) {
+      if (
+        !(error instanceof FixtureDeliveryUnavailable) ||
+        error.code !== "DELIVERY_PAUSED"
+      )
+        throw error;
+      return "FIXTURE_SAVE_PAUSED";
+    }
+  }
   const saved = saveOwnerId
     ? await saveFixtureInvoice(
         tx,
@@ -378,6 +398,7 @@ async function confirmFixtureReview(
           phone: control.phone,
         },
         draft,
+        effects,
       )
     : null;
   if (saved?.error) return saved.error;
@@ -403,7 +424,9 @@ async function confirmFixtureReview(
     { ...draft, stage: "saved" },
     control,
     saved
-      ? "Invoice saved in the test workspace."
+      ? effects.privateBucket
+        ? "Invoice draft saved in the test workspace. The original file is awaiting verification."
+        : "Invoice saved in the test workspace."
       : "Invoice confirmation recorded in the test ledger.",
   );
 }

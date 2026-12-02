@@ -50,6 +50,13 @@
       "when": 1796229145905,
       "tag": "0006_whatsapp_fixture_invoice_save",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796245243587,
+      "tag": "0007_whatsapp_invoice_actions_and_effects",
+      "breakpoints": true
     }
   ]
 }
