@@ -4,7 +4,7 @@ import {access} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {rupeeAmountInWords,corroboratedInvoiceTotal} from './offline-invoice-words.mjs';
 import {invoiceRows, layoutText, invoiceLayoutRegions, invoicePartyDetails, invoiceTable, invoiceTaxSummary,
-  normalizedBillingName, billingNameCandidates} from './offline-invoice-layout.mjs';
+  hasGstProductHeader, normalizedBillingName, billingNameCandidates} from './offline-invoice-layout.mjs';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PIXELS = 12_000_000;
@@ -159,6 +159,12 @@ function summaryAmount(payload, totalLabel) {
   const clean = printedAmount(tail.match(moneyPattern)?.[1]);
   if (clean !== null) return totalLabel && tail!==payload
     ? {value:null,noisyValue:clean} : {value:clean,noisyValue:null};
+  // A lone closing bracket can come from the item's ruling line. Keep the
+  // digits as a candidate that still requires independent corroboration.
+  if (tail.endsWith(')')) {
+    const candidate=printedAmount(tail.slice(0,-1).trimEnd().match(moneyPattern)?.[1]);
+    if (candidate!==null) return {value:null,noisyValue:candidate};
+  }
   // Only discard a single known glyph in the currency position. Keep the
   // entire digit token, including precision, subject to the normal grammar.
   const glyph = tail.match(/^([gS%]) *(?=\d)/i);
@@ -171,7 +177,7 @@ function monetaryPayload(text) {
 }
 
 export function isOfflineItemHeader(line) {
-  return /\b(?:item|description|particulars)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line)
+  return hasGstProductHeader(line) || /\b(?:item|description|particulars)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line)
     && /\b(?:unit\s*price|rate)\b/i.test(line) && /\b(?:amount|total|taxable value)\b/i.test(line);
 }
 
@@ -182,7 +188,7 @@ function parseLineItems(lines, itemTotalLines) {
   if (headerIndex < 0) return {items:[],gst:false,complete:false};
   const header = lines[headerIndex];
   const numbered = /\b(?:sr|s\.?\s*no|sl\.?\s*no)\b/i.test(header);
-  const gst = /\b(?:HSN|SAC)\b.*\b(?:qty|quantity)\b/i.test(header);
+  const gst = hasGstProductHeader(header) || /\b(?:HSN|SAC)\b.*\b(?:qty|quantity)\b/i.test(header);
   const hsn = gst ? String.raw` +(?<hsn>\d{4,8})` : '';
   const unit = gst ? String.raw`(?: *(?<unit>pcs?\.?|nos?\.?|units?|kg))?` : String.raw`(?: +(?:pcs?|nos?\.?|units?|kg))?`;
   const itemPattern = new RegExp(String.raw`^(?<description>[\p{L}\p{N}][\p{L}\p{N} &'().,/+-]{0,119}?)${hsn} +(?<quantity>\d+(?:\.\d{1,4})?)${unit} +(?:${moneyPrefix} *)?(?<unitPrice>${amountDigits}) +(?:${moneyPrefix} *)?(?<amount>${amountDigits})$`, 'iu');
@@ -413,7 +419,9 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       const rate = match[0].match(/(\d+(?:[.,]\d+)?) *%/)?.[1];
       spans.push({label,...amount,rate:rate ? Number(rate.replace(',','.')) : null,indices,text:indices.length===1 ? line.slice(match.index,end).trim() : indices.map(i=>rawLines[i]).join('\n')});
       if (summaryLabels.includes(label) || dueLabels.includes(label) || label==='balance due' || label.startsWith('currency')) {
-        for (const code of offlineCurrencyCodes(payload,{allowRupeeSymbol})) currencyEvidence.add(code);
+        const codes=offlineCurrencyCodes(payload,{allowRupeeSymbol});
+        for (const code of codes) currencyEvidence.add(code);
+        if (codes.length) for (const index of indices) currencyEvidenceLines.add(index);
       }
     }
   }
@@ -778,8 +786,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     reviewRequired: true,
     monetaryEvidence, unresolvedFields, conflictingFields, conflictingValues,
     currencyCodes:[...currencyEvidence],
-    currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line,{allowRupeeSymbol}).length
-      || currencyEvidenceLines.has(index)).join('\n'),
+    currencyEvidenceText:rawLines.filter((_,index)=>currencyEvidenceLines.has(index)).join('\n'),
     customerNameCandidates:customerNames,
     ...(photoLayout ? {invoiceDetails: {
       supplier:parties.supplier, customer:{...parties.customer,name:customerName},
@@ -931,15 +938,16 @@ function readLayoutTotal(text) {
   return amount.value!==null || amount.noisyValue!==null ? {text,...amount} : null;
 }
 
+const readLayoutMoney = text=>printedAmount(text.match(moneyPattern)?.[1]);
+
 function readPhotoPass(data, dimensions) {
   const rows = invoiceRows(data.tsv);
   if (!rows.length) return null;
   const text = layoutText(rows);
-  const readMoney = text=>printedAmount(text.match(moneyPattern)?.[1]);
-  const table = invoiceTable(rows,readMoney);
-  const {entries:taxSummary,total:taxSummaryTotal} = invoiceTaxSummary(rows,readMoney);
+  const table = invoiceTable(rows,readLayoutMoney,{dimensions});
+  const {entries:taxSummary,total:taxSummaryTotal} = invoiceTaxSummary(rows,readLayoutMoney);
   const regions=invoiceLayoutRegions(rows,dimensions);
-  return {text,table,taxSummary,taxSummaryTotal,parties:invoicePartyDetails(text),regions,
+  return {text,rows,table,taxSummary,taxSummaryTotal,parties:invoicePartyDetails(text),regions,
     totalRow:readLayoutTotal(regions.totalText?.replace(/ +/g,' ')),confidence:data.confidence};
 }
 
@@ -1030,7 +1038,7 @@ function isCorroboratedPhoto(pass, parsed) {
     && (taxablePlusTax===minor(total.value) || Math.round(taxablePlusTax/100)===total.value);
 }
 
-async function readPhoto(first, dimensions, recognize) {
+async function readPhoto(first, dimensions, recognize, remaining) {
   const parsePass = (pass, totalRow = pass.totalRow) =>
     parseInvoiceText(pass.text,{ocrConfidence:pass.confidence,photoLayout:{...pass,totalRow}});
   const primary = readPhotoPass(first,dimensions);
@@ -1060,7 +1068,18 @@ async function readPhoto(first, dimensions, recognize) {
       }
     }
   }
-  const parsed=passes.map(pass=>parsePass(pass));
+  let parsed=passes.map(pass=>parsePass(pass));
+  const numericRegion=passes.find(pass=>pass.table?.numericRegion)?.table.numericRegion;
+  if (numericRegion && parsed.every(pass=>!pass.lineItems.value.length) && remaining()>2000) {
+    const reread=await recognize({rectangle:numericRegion,tessedit_pageseg_mode:'6',rotateRadians});
+    const numericRows=invoiceRows(reread.tsv);
+    if (numericRows.length) {
+      for (const pass of passes) {
+        if (pass.table?.gst) pass.table=invoiceTable(pass.rows,readLayoutMoney,{numericRows});
+      }
+      parsed=passes.map(pass=>parsePass(pass));
+    }
+  }
   const total = regionSource.regions.total;
   if (total && parsed.every(pass=>pass.total.value===null)) {
     const reread=await recognize({rectangle:total,tessedit_pageseg_mode:'7',rotateRadians});
@@ -1093,7 +1112,7 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
       const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:'6'});
       if (!workerFactory || first.tsv) {
         const size = dimensions ?? await (await import('sharp')).default(bitmap).metadata();
-        const photo = await readPhoto(first,size,recognize);
+        const photo = await readPhoto(first,size,recognize,remaining);
         if (signal?.aborted || remaining()<=0) throw ocrTimeout('OCR execution deadline expired');
         if (!workerFactory) {
           cacheWorker(worker);

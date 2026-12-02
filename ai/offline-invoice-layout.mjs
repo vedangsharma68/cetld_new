@@ -22,8 +22,14 @@ const median = values => [...values].sort((a,b) => a-b)[Math.floor(values.length
 const billingLabel = /^(?:(?:customer|buyer|client|recipient)(?:\s+details?)?|bill(?:ed|ing)?\s+to|sold\s+to|invoice\s+to|to(?=\s*:))\s*(?::\s*|$)/i;
 const supplierLabel = /^(?:supplier|seller|vendor|from)(?:\s+(?:name|details?))?\s*:\s*/i;
 const referenceLabel = /^(?:invoice (?:no\.?|number|date)|due date|challan|e[- ]?way|place of supply|ship to|currency)\b/i;
-const hasTableHeader = line => /\b(?:qty|quantity|hours)\b/i.test(line) && /\b(?:rate|price)\b/i.test(line)
-  && /\b(?:amount|total|taxable value)\b/i.test(line) && /\b(?:description|particulars|items?|HSN|SAC)\b/i.test(line);
+// The product heading and the four distinct GST columns make the OCR
+// variant "aty" identifiable without treating it as quantity in other prose.
+export const hasGstProductHeader = line => /\bname\s+of\s+(?:product|goods)\b/i.test(line)
+  && /\bHSN\s*\/\s*SAC\b/i.test(line) && /\b(?:qty|aty|quantity)\b/i.test(line)
+  && /\brate\b/i.test(line) && /\btaxable\s+(?:value|amount)\b/i.test(line);
+const hasTableHeader = line => hasGstProductHeader(line) || /\b(?:qty|quantity|hours)\b/i.test(line)
+  && /\b(?:rate|price)\b/i.test(line) && /\b(?:amount|total|taxable value)\b/i.test(line)
+  && /\b(?:description|particulars|items?|HSN|SAC)\b/i.test(line);
 const tableStop = /^(?:taxable|sub\s*total|grand total|invoice total|net payable|total|[ICS]?GST|VAT|tax)\b/i;
 const gstin = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i;
 const pan = /^[A-Z]{5}\d{4}[A-Z]$/i;
@@ -174,16 +180,52 @@ export function invoiceLayoutRegions(rows, dimensions) {
   return {customer,total:totalRow,totalText:total ? textOf(total) : null};
 }
 
-export function invoiceTable(rows, readMoney) {
+function tableCells(row, columns) {
+  const cells = {};
+  for (const word of row) {
+    // Right-aligned values can start to the left of their column heading.
+    const column = columns.findLast(({x})=>word.x+word.height*1.7>=x) ?? columns[0];
+    (cells[column.key] ||= []).push(word);
+  }
+  return cells;
+}
+
+const cellText = words => (words || []).map(wordText).join(' ');
+const quantityPattern = /^(\d+(?:\.\d{1,4})?)(?:\s*([A-Za-z.]+))?$/;
+const amountsAgree = ({qty,unitPrice,amount})=>Boolean(qty && unitPrice!==null && amount!==null
+  && Math.round(Number(qty[1])*unitPrice*100)===Math.round(amount*100));
+
+function itemAmounts(cells, readMoney) {
+  const unitPrice = readMoney(cellText(cells.unitPrice));
+  const amount = readMoney(cellText(cells.amount));
+  let qty = cellText(cells.quantity).match(quantityPattern);
+  const rawQty = (cells.quantity || []).map(word=>word.text).join(' ').match(quantityPattern);
+  if (!qty && unitPrice>0 && amountsAgree({qty:rawQty,unitPrice,amount})) qty=rawQty;
+  return {qty,unitPrice,amount};
+}
+
+function itemNumericRegion(body, quantityHeading, dimensions) {
+  if (!body.length || !dimensions || !quantityHeading) return null;
+  const words=body.flat();
+  const pad=Math.max(6,Math.ceil(median(words.map(word=>word.height))*0.75));
+  const left=Math.max(0,quantityHeading.x-Math.max(2*pad,Math.ceil(quantityHeading.height*1.45)));
+  const top=Math.max(0,quantityHeading.y+quantityHeading.height-4,Math.min(...words.map(word=>word.y))-pad);
+  const rightEdge=Math.min(dimensions.width,Math.max(...words.map(right))+pad);
+  const bottom=Math.min(dimensions.height,Math.max(...words.map(word=>word.y+word.height))+pad);
+  return rightEdge>left && bottom>top ? {left,top,width:rightEdge-left,height:bottom-top} : null;
+}
+
+export function invoiceTable(rows, readMoney, {dimensions,numericRows=[]}={}) {
   const headerIndex = rows.findIndex(row => hasTableHeader(textOf(row)));
   if (headerIndex < 0) return null;
   const header = rows[headerIndex];
+  const namedGst = hasGstProductHeader(textOf(header));
   const headings = header.map(word=>word.text.replace(/^[‘'|]+|[:|]+$/g,''));
   const taxableIndex = headings.findIndex((word,index)=>/^taxable$/i.test(word) && /^(?:value|amount)$/i.test(headings[index+1]));
   const columns = Object.entries({
     rowNumber:/^(?:sr\.?|sl\.?|s\.no|no\.)$/i,
     description:/^(?:description|particulars|item)s?$/i,
-    hsn:/^(?:HSN|SAC)(?:\/SAC)?$/i, quantity:/^(?:qty\.?|quantity|hours)$/i,
+    hsn:/^(?:HSN|SAC)(?:\/SAC)?$/i, quantity:namedGst ? /^(?:qty\.?|aty|quantity)$/i : /^(?:qty\.?|quantity|hours)$/i,
     unit:/^(?:unit|uom|per)$/i, unitPrice:/^(?:rate|price)$/i, amount:/^(?:amount|total)$/i,
   }).flatMap(([key,pattern]) => {
     const index = key==='amount' && taxableIndex>=0 ? taxableIndex : headings.findIndex(heading=>pattern.test(heading));
@@ -199,22 +241,22 @@ export function invoiceTable(rows, readMoney) {
     columns.sort((a,b)=>a.x-b.x);
   }
   if (!['description','quantity','unitPrice','amount'].every(key=>columns.some(column=>column.key===key))) return null;
+  const gst=columns.some(column=>column.key==='hsn');
+  const quantityHeading=header.find(word=>word.x===columns.find(column=>column.key==='quantity').x);
   const items = [];
+  const body = [];
   let complete = true;
   let continuation = [];
-  for (const row of rows.slice(headerIndex+1)) {
+  for (const [index,row] of rows.slice(headerIndex+1).entries()) {
     const line = textOf(row);
     if (tableStop.test(line)) break;
-    const cells = {};
-    const rawQuantity = [];
-    for (const word of row) {
-      // The first/last words are assigned using each column's left edge, with
-      // tolerance for a right-aligned number wider than its column heading.
-      const column = columns.findLast(({x})=>word.x+word.height*1.7>=x) ?? columns[0];
-      (cells[column.key] ||= []).push(wordText(word));
-      if (column.key==='quantity') rawQuantity.push(word.text);
-    }
-    const cell = key => (cells[key] || []).join(' ');
+    const cells = tableCells(row,columns);
+    const cell = key => cellText(cells[key]);
+    const next = rows[headerIndex+index+2];
+    // This unlabelled amount can delimit the item table at the start of the
+    // tax section. It supplies no invoice subtotal.
+    if (gst && items.length && Object.keys(cells).length===1 && cells.amount && readMoney(cell('amount'))!==null
+      && next && tableStop.test(textOf(next))) break;
     const description = cell('description').replace(/^(?:\d+[.)]?|\?{3}) /,'').trim();
     if (!columns.some(({key})=>!['description','rowNumber'].includes(key) && cell(key)) && description) {
       if (items.length && !continuation.length && row[0].y-items.at(-1).bottom < row[0].height*1.15)
@@ -222,27 +264,37 @@ export function invoiceTable(rows, readMoney) {
       else continuation.push(description);
       continue;
     }
-    const qtyPattern = /^(\d+(?:\.\d{1,4})?)(?:\s*([A-Za-z.]+))?$/;
-    let qty = cell('quantity').match(qtyPattern);
-    const amount = readMoney(cell('amount'));
-    const unitPrice = readMoney(cell('unitPrice'));
-    const rawQty = rawQuantity.join(' ').match(qtyPattern);
-    if (!qty && rawQty && unitPrice>0 && amount!==null
-      && Math.round(Number(rawQty[1])*unitPrice*100)===Math.round(amount*100)) qty=rawQty;
     const fullDescription = [...continuation,description].filter(Boolean).join(' ');
     continuation = [];
     if (!fullDescription || !/\p{L}/u.test(fullDescription) || fullDescription.length>500) {
       complete = false;
       continue;
     }
+    body.push([...(cells.quantity || []),...(cells.unitPrice || []),...(cells.amount || [])]);
+    let amounts = itemAmounts(cells,readMoney);
+    if (gst && !amountsAgree(amounts) && amounts.amount!==null) {
+      const matches=numericRows.filter(candidate=>Math.abs(center(candidate[0])-center(row[0]))<=0.6*Math.max(candidate[0].height,row[0].height));
+      if (matches.length===1) {
+        const reread=itemAmounts(tableCells(matches[0],columns),readMoney);
+        // The crop must agree with the extended amount on the full page and
+        // with any other readable cells. Arithmetic verifies printed values.
+        if (reread.amount===amounts.amount && amountsAgree(reread)
+          && (amounts.qty===null || Number(amounts.qty[1])===Number(reread.qty[1]))
+          && (amounts.unitPrice===null || amounts.unitPrice===reread.unitPrice)) amounts=reread;
+      }
+    }
+    const {qty,unitPrice,amount} = amounts;
     items.push({description:fullDescription, hsn:/^\d{4,8}$/.test(cell('hsn'))?cell('hsn'):null,
       quantity:qty && Number.isFinite(Number(qty[1])) ? Number(qty[1]) : null,
       unit:/^[a-z.]{1,12}$/i.test(cell('unit'))?cell('unit'):qty?.[2] || null,
       unitPrice,amount,bottom:Math.max(...row.map(word=>word.y+word.height))});
     if (items.length >= 100) { complete=false; break; }
   }
-  return {lineItems:items.map(({bottom,...item})=>item),complete:complete && continuation.length===0,
-    gst:columns.some(column=>column.key==='hsn')};
+  complete = complete && continuation.length===0;
+  const needsReread = gst && complete && items.some(({amount,quantity,unitPrice})=>
+    amount!==null && (quantity===null || unitPrice===null));
+  return {lineItems:items.map(({bottom,...item})=>item),complete,gst,
+    numericRegion:needsReread ? itemNumericRegion(body.filter(row=>row.length),quantityHeading,dimensions) : null};
 }
 
 export function invoiceTaxSummary(rows, readMoney) {
