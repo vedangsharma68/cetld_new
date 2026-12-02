@@ -7,7 +7,12 @@ import {
   workspaces,
 } from "@/server/db/schema";
 import type { WorkerTx } from "./db";
-import { recipients, suppressions, type ConsentCategory } from "./schema";
+import {
+  recipients,
+  suppressions,
+  workspaceSuppressions,
+  type ConsentCategory,
+} from "./schema";
 
 export type FixtureRecipient = typeof recipients.$inferSelect;
 type Scope = Pick<FixtureRecipient, "workspaceId"> & { recipientId: string };
@@ -87,19 +92,16 @@ export async function fixtureAuthority(
     .for("share");
   const recipient = row?.recipient;
   if (!recipient) return { error: "BINDING_UNVERIFIED" } as const;
-  if (
-    recipient.revokedAt ||
-    (recipient.fixturePhone &&
-      (
-        await tx
-          .select({
-            phone: suppressions.phone,
-          })
-          .from(suppressions)
-          .where(eq(suppressions.phone, recipient.fixturePhone))
-      ).length)
-  )
-    return { error: "CONSENT_REVOKED" } as const;
+  if (recipient.revokedAt) return { error: "CONSENT_REVOKED" } as const;
+  if (recipient.fixturePhone) {
+    const [suppression] = await tx.execute<{ active: boolean }>(sql`
+      select exists (select 1 from ${suppressions}
+                     where ${suppressions.phone} = ${recipient.fixturePhone})
+          or exists (select 1 from ${workspaceSuppressions}
+                     where ${workspaceSuppressions.workspaceId} = ${recipient.workspaceId}
+                     and ${workspaceSuppressions.phone} = ${recipient.fixturePhone}) as active`);
+    if (suppression.active) return { error: "CONSENT_REVOKED" } as const;
+  }
   if (!row.consented || !recipient.categories.includes(category))
     return { error: "CONSENT_UNVERIFIED" } as const;
   const audience = recipient.ownerId ? "owner" : "customer";

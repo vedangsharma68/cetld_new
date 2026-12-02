@@ -1,8 +1,9 @@
 import "server-only";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { WorkerDb, WorkerTx } from "./db";
-import { outbox, receipts } from "./schema";
+import { inbox, outbox, receipts } from "./schema";
 import { fixtureAuthority } from "./recipient-scope";
+import { fixtureCustomerStatus } from "./customer-status";
 import { checkReminderForDispatch, finishReminder } from "./reminders";
 
 const clock = sql`clock_timestamp()`;
@@ -100,6 +101,35 @@ export async function dispatchOne(
       job.kind === "reminder" ? "invoice_updates" : "customer_service",
     );
     if (authority.error) return finish("blocked", authority.error);
+    if (job.kind === "reply" && authority.audience === "customer") {
+      const [reply] = await tx
+        .select({
+          input: inbox.actionInput,
+          body: inbox.replyText,
+        })
+        .from(inbox)
+        .where(
+          and(
+            eq(inbox.id, job.key),
+            eq(inbox.workspaceId, job.workspaceId),
+            eq(inbox.recipientId, job.recipientId),
+            eq(inbox.kind, "customer_status"),
+          ),
+        );
+      if (reply?.input?.kind === "customer_status") {
+        const customerId = authority.recipient.customerId;
+        if (
+          !customerId ||
+          (await fixtureCustomerStatus(
+            tx,
+            job.workspaceId,
+            customerId,
+            reply.input.invoiceNumber,
+          )) !== reply.body
+        )
+          return finish("blocked", "CUSTOMER_INVOICE_CHANGED");
+      }
+    }
 
     try {
       // Roll back the fake effect before recording any typed failure.

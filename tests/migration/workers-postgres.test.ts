@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
@@ -37,8 +37,10 @@ import {
   receipts,
   recipients,
   reminders,
+  reviewConfirmations,
   retainedQueue,
   suppressions,
+  workspaceSuppressions,
 } from "@/server/modules/workers/schema";
 import { runWorker } from "@/server/modules/workers/runtime";
 import { handleTestWhatsAppWebhook } from "@/server/modules/workers/whatsapp-webhook";
@@ -508,6 +510,16 @@ it("maps synthetic verified owners, customer consent and non-runnable queue hist
   );
   expect(await db.select().from(inbox)).toEqual([]);
   expect(await db.select().from(outbox)).toEqual([]);
+  const replay = { ...incomingText("ping"), id: "fixture-received" };
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [replay] }),
+        webhookEnv(scope.workspaceId),
+      )
+    ).status,
+  ).toBe(200);
+  expect(await db.select().from(inbox)).toEqual([]);
   await db
     .update(reminders)
     .set({ recipientId: customer.id })
@@ -559,6 +571,48 @@ it("keeps a signed STOP from an unbound phone effective after a synthetic bindin
     { errorCode: "CONSENT_REVOKED" },
   ]);
   expect(await db.select().from(receipts)).toEqual([]);
+});
+
+it("retains a workspace suppression separately from a global STOP", async () => {
+  const first = await seed();
+  const other = await seed();
+  const owner = ownerBinding(first.ownerId);
+  await mapSyntheticWhatsApp(env, {
+    ...fixtureSnapshot(first.workspaceId),
+    bindings: [owner],
+    workspace_suppressions: [
+      {
+        phone: fixturePhone,
+        suppressed_at: past.toISOString(),
+        source_message_id: "fixture-workspace-stop",
+        reason: "manual",
+      },
+    ],
+  });
+  const otherOwner = await registerOwner(other);
+  for (const [workspaceId, recipientId] of [
+    [first.workspaceId, owner.id],
+    [other.workspaceId, otherOwner],
+  ]) {
+    await db.transaction((tx) =>
+      enqueueReply(tx, { workspaceId, recipientId, key: randomUUID() }),
+    );
+  }
+  expect(await runWorker("outbound", env, { fakeSend: true })).toMatchObject({
+    sent: 1,
+    blocked: 1,
+  });
+  expect(await db.select().from(workspaceSuppressions)).toMatchObject([
+    {
+      workspaceId: first.workspaceId,
+      sourceMessageId: "fixture-workspace-stop",
+      reason: "manual",
+    },
+  ]);
+  expect(await db.select().from(suppressions)).toEqual([]);
+  expect(
+    await db.select().from(outbox).where(eq(outbox.recipientId, owner.id)),
+  ).toMatchObject([{ errorCode: "CONSENT_REVOKED" }]);
 });
 
 it("reviews an invoice reference with no media in the verified recipient scope", async () => {
@@ -799,8 +853,10 @@ it("keeps review choices behind the fixture owner binding and recipient scope", 
     state: "done",
     mediaId: "fixture-a",
     mediaType: "image/png",
+    reviewExpiresAt: future,
     invoiceReview: {
       type: "invoice_review_draft",
+      extractionRoute: "offline",
       sourceMessageId: randomUUID(),
       stage: "incomplete",
       invoice: { direction: "uncertain" },
@@ -870,6 +926,288 @@ it("keeps review choices behind the fixture owner binding and recipient scope", 
   expect(await db.select().from(outbox)).toMatchObject([
     { workspaceId: first.workspaceId, recipientId: firstOwner },
   ]);
+});
+
+it("binds signed review buttons, exact corrections and one confirmation to the current delivered draft", async () => {
+  const scope = await seed();
+  const recipientId = await registerOwner(scope);
+  const settings = webhookEnv(scope.workspaceId);
+  const mediaId = "fixture-signed-review";
+  await db.insert(mediaFixtures).values({
+    workspaceId: scope.workspaceId,
+    recipientId,
+    mediaId,
+    mimeType: "image/png",
+    bytes: await readFile(
+      new URL("../fixtures/smart-gst-invoice.png", import.meta.url),
+    ),
+  });
+  const send = async (
+    message: Record<string, unknown>,
+    outcome: "done" | "review",
+  ) => {
+    expect(
+      (
+        await handleTestWhatsAppWebhook(
+          callback({ messages: [message] }),
+          settings,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await runWorker("inbound", settings)).toMatchObject({
+      [outcome]: 1,
+    });
+    const [turn] = await db
+      .select()
+      .from(inbox)
+      .where(eq(inbox.recipientId, recipientId))
+      .orderBy(desc(inbox.createdAt))
+      .limit(1);
+    return turn;
+  };
+  const publish = async (turnId: string) => {
+    await runWorker("outbound", settings, { fakeSend: true });
+    const [job] = await db.select().from(outbox).where(eq(outbox.key, turnId));
+    expect(job.state).toBe("sent");
+    return `fixture-wamid.${job.id}`;
+  };
+  const token = (turn: typeof inbox.$inferSelect, title: string) => {
+    const found = turn.replyButtons?.find((button) => button.title === title);
+    expect(found, title).toBeDefined();
+    return found!.id;
+  };
+  const button = (id: string, context?: string) => ({
+    id: randomUUID(),
+    from: fixturePhone.slice(1),
+    type: "interactive",
+    ...(context ? { context: { id: context } } : {}),
+    interactive: {
+      type: "list_reply",
+      list_reply: { id, title: "Untrusted display title" },
+    },
+  });
+  const text = (body: string, context?: string) => ({
+    ...incomingText(body),
+    id: randomUUID(),
+    ...(context ? { context: { id: context } } : {}),
+  });
+  const photo = await send(
+    {
+      id: randomUUID(),
+      from: fixturePhone.slice(1),
+      type: "image",
+      image: { id: mediaId, mime_type: "image/png" },
+    },
+    "done",
+  );
+  expect(photo.replyButtons?.map((choice) => choice.title)).not.toContain(
+    "Confirm",
+  );
+  const issuedToken = token(photo, "Issued by me");
+  expect((await send(button(issuedToken), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_CHOICE_INVALID",
+  );
+  const photoReceipt = await publish(photo.id);
+  expect(
+    (
+      await send(
+        button(
+          issuedToken.slice(0, -1) + (issuedToken.endsWith("A") ? "B" : "A"),
+          photoReceipt,
+        ),
+        "review",
+      )
+    ).errorCode,
+  ).toBe("FIXTURE_REVIEW_CHOICE_INVALID");
+  const issued = await send(button(issuedToken, photoReceipt), "done");
+  expect(issued.replyText).not.toContain("Did you issue this invoice");
+  const issuedReceipt = await publish(issued.id);
+  const staleConfirm = token(issued, "Confirm");
+
+  const prompt = await send(
+    button(token(issued, "Edit amount"), issuedReceipt),
+    "done",
+  );
+  expect(prompt).toMatchObject({
+    promptForReviewId: issued.id,
+    invoiceReview: null,
+  });
+  const promptReceipt = await publish(prompt.id);
+  expect(
+    (await send(text("set total to 684,90 INR", promptReceipt), "review"))
+      .errorCode,
+  ).toBe("FIXTURE_CORRECTION_INVALID");
+  expect(
+    (await send(text("set due date to 2026-02-31", promptReceipt), "review"))
+      .errorCode,
+  ).toBe("FIXTURE_CORRECTION_INVALID");
+  const corrected = await send(
+    text("set total to 4,489.90 INR", promptReceipt),
+    "done",
+  );
+  expect(corrected.invoiceReview).toMatchObject({
+    invoice: {
+      total: 4489.9,
+      tax: 684.9,
+      currency: "INR",
+      lineItems: [{ amount: 2535 }, { amount: 1270 }],
+    },
+    printedEvidence: { total: { value: 4490 } },
+    ownerProvidedFacts: {
+      total: { value: 4489.9, sourceMessageId: corrected.id },
+    },
+  });
+  const correctedReceipt = await publish(corrected.id);
+  expect((await send(text("yes"), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_CONTEXT_REQUIRED",
+  );
+  expect((await send(text("yes", issuedReceipt), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_CONTEXT_REQUIRED",
+  );
+  expect(
+    (await send(button(staleConfirm, issuedReceipt), "review")).errorCode,
+  ).toBe("FIXTURE_REVIEW_CHOICE_INVALID");
+  expect(await db.select().from(reviewConfirmations)).toEqual([]);
+
+  const confirm = button(token(corrected, "Confirm"), correctedReceipt);
+  const confirmed = await send(confirm, "done");
+  expect(confirmed.replyText).toBe(
+    "Invoice confirmation recorded in the test ledger.",
+  );
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [confirm] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toEqual({ status: "ok" });
+  expect((await send(text("yes", correctedReceipt), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_CLOSED",
+  );
+  expect(await db.select().from(reviewConfirmations)).toMatchObject([
+    {
+      sourceId: photo.id,
+      approvedReviewId: corrected.id,
+      confirmationEventId: confirmed.id,
+      invoice: corrected.invoiceReview?.invoice,
+    },
+  ]);
+  expect(await db.select().from(invoices)).toEqual([scope.invoice]);
+
+  const nextPhoto = await send(
+    {
+      id: randomUUID(),
+      from: fixturePhone.slice(1),
+      type: "image",
+      image: { id: mediaId, mime_type: "image/png" },
+    },
+    "done",
+  );
+  const newReceipt = await publish(nextPhoto.id);
+  expect((await send(text("yes", newReceipt), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_INCOMPLETE",
+  );
+  const nextDirection = await send(text("Issued by me"), "done");
+  const nextReceipt = await publish(nextDirection.id);
+  const queuedConfirmation = text("yes", nextReceipt);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [queuedConfirmation] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  await db
+    .update(workspaceMembers)
+    .set({ role: "member" })
+    .where(eq(workspaceMembers.workspaceId, scope.workspaceId));
+  expect(await runWorker("inbound", settings)).toMatchObject({ review: 1 });
+  expect(await db.select().from(reviewConfirmations)).toHaveLength(1);
+  await db
+    .update(workspaceMembers)
+    .set({ role: "owner" })
+    .where(eq(workspaceMembers.workspaceId, scope.workspaceId));
+  const typedConfirmation = await send(text("yes", nextReceipt), "done");
+  expect(
+    await db
+      .select()
+      .from(reviewConfirmations)
+      .where(eq(reviewConfirmations.sourceId, nextPhoto.id)),
+  ).toMatchObject([
+    {
+      approvedReviewId: nextDirection.id,
+      confirmationEventId: typedConfirmation.id,
+    },
+  ]);
+  expect(await db.select().from(invoices)).toEqual([scope.invoice]);
+}, 60_000);
+
+it("gives customers scoped exact invoice status and rechecks ownership and evidence before fake dispatch", async () => {
+  const scope = await seed();
+  const foreign = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, scope.recipientId));
+  const settings = webhookEnv(scope.workspaceId);
+  const messages = [
+    incomingText(`invoice status ${scope.invoice.invoiceNumber}`),
+    {
+      ...incomingText(`invoice status ${foreign.invoice.invoiceNumber}`),
+      id: randomUUID(),
+    },
+    { ...incomingText("set total to 5.00 INR"), id: randomUUID() },
+    { ...incomingText("confirm"), id: randomUUID() },
+    {
+      id: randomUUID(),
+      from: fixturePhone.slice(1),
+      type: "interactive",
+      interactive: {
+        type: "button_reply",
+        button_reply: { id: "oab1.fixture", title: "Confirm" },
+      },
+    },
+  ];
+  expect(
+    (await handleTestWhatsAppWebhook(callback({ messages }), settings)).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({
+    done: 2,
+    review: 3,
+  });
+  const replies = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.kind, "customer_status"))
+    .orderBy(inbox.createdAt);
+  expect(replies[0].replyText).toContain("Total INR 125.00.");
+  expect(replies[1].replyText).toBe(
+    "I couldn’t find that invoice in this WhatsApp account.",
+  );
+  expect(await db.select().from(reviewConfirmations)).toEqual([]);
+  const [replacement] = await db
+    .insert(customers)
+    .values({
+      workspaceId: scope.workspaceId,
+      name: "Different fixture customer",
+    })
+    .returning();
+  await db
+    .update(invoices)
+    .set({ customerId: replacement.id })
+    .where(eq(invoices.id, scope.invoice.id));
+  expect(
+    await runWorker("outbound", settings, { fakeSend: true }),
+  ).toMatchObject({ sent: 1, blocked: 1 });
+  expect(
+    await db
+      .select()
+      .from(outbox)
+      .where(and(eq(outbox.key, replies[0].id), eq(outbox.state, "blocked"))),
+  ).toMatchObject([{ errorCode: "CUSTOMER_INVOICE_CHANGED" }]);
 });
 
 it("reuses an outbound key, never mutates data during dry run, and claims only one send concurrently", async () => {

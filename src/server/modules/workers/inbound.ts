@@ -1,44 +1,30 @@
 import "server-only";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  isNotNull,
-  isNull,
-  notExists,
-  or,
-  sql,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
-import {
-  correctOfflineReview,
-  offlineReviewClarification,
-  offlineReviewDraft,
-  type OfflineInvoiceReview,
-} from "../../../../ai/offline-invoice-review.mjs";
-import { OFFLINE_SUPPLIER_REPLY } from "../../../../automation/whatsapp/public-reply-copy.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { and, asc, eq, isNull, notExists, or, sql } from "drizzle-orm";
+import { fixtureCustomerStatus } from "./customer-status";
 import type { WorkerDb, WorkerTx } from "./db";
-import { enqueueReply } from "./dispatch";
 import { fixtureAuthority } from "./recipient-scope";
-import { inbox, mediaFixtures, outbox, receipts, recipients } from "./schema";
+import {
+  applyFixtureReview,
+  earlierQueuedReview,
+  queueFixtureReply,
+  reviewFixtureInvoice,
+  reviewKinds,
+} from "./review-worker";
+import {
+  inbox,
+  outbox,
+  receipts,
+  recipients,
+  type FixtureAction,
+} from "./schema";
 
 const clock = sql`clock_timestamp()`;
-const reviewKinds = sql`('invoice_review','review_choice')`;
-const earlierReview = alias(inbox, "earlier_review");
-const earlierInScope = and(
-  eq(earlierReview.workspaceId, inbox.workspaceId),
-  eq(earlierReview.recipientId, inbox.recipientId),
-  sql`${earlierReview.kind} in ${reviewKinds}`,
-  sql`(${earlierReview.createdAt}, ${earlierReview.id}) < (${inbox.createdAt}, ${inbox.id})`,
-);
 
 type Event = Pick<
   typeof inbox.$inferInsert,
   "workspaceId" | "recipientId" | "key" | "callbackDigest"
-> &
-  (
+> & { actionInput?: FixtureAction } & (
     | {
         kind: "delivery_observed";
         outboxId: string;
@@ -59,6 +45,14 @@ type Event = Pick<
         outboxId?: never;
         mediaId?: never;
         mediaType?: never;
+      }
+    | {
+        kind: "review_action" | "customer_status";
+        actionInput: FixtureAction;
+        outboxId?: never;
+        mediaId?: never;
+        mediaType?: never;
+        reviewChoice?: never;
       }
     | {
         kind: "opt_out" | "ping" | "unsupported";
@@ -111,7 +105,8 @@ export async function enqueueInbound(tx: WorkerTx, event: Event) {
     existing.callbackDigest !== (event.callbackDigest ?? null) ||
     existing.mediaId !== (event.mediaId ?? null) ||
     existing.mediaType !== (event.mediaType ?? null) ||
-    existing.reviewChoice !== (event.reviewChoice ?? null)
+    existing.reviewChoice !== (event.reviewChoice ?? null) ||
+    !isDeepStrictEqual(existing.actionInput, event.actionInput ?? null)
   )
     throw new Error("INBOUND_IDEMPOTENCY_CONFLICT");
   return existing.id;
@@ -142,113 +137,30 @@ async function observeDelivery(tx: WorkerTx, event: typeof inbox.$inferSelect) {
   return Boolean(receipt);
 }
 
-async function reviewFixtureInvoice(
-  tx: WorkerTx,
-  event: typeof inbox.$inferSelect,
-) {
-  if (!event.mediaId || !event.mediaType) return "FIXTURE_MEDIA_UNAVAILABLE";
-  const [media] = await tx
-    .select()
-    .from(mediaFixtures)
-    .where(
-      and(
-        eq(mediaFixtures.workspaceId, event.workspaceId),
-        eq(mediaFixtures.recipientId, event.recipientId),
-        eq(mediaFixtures.mediaId, event.mediaId),
-        eq(mediaFixtures.mimeType, event.mediaType),
-      ),
-    );
-  if (!media) return "FIXTURE_MEDIA_UNAVAILABLE";
-  let invoiceReview: OfflineInvoiceReview;
-  let replyText: string;
-  try {
-    const extracted = await extractInvoiceOffline({
-      bytes: media.bytes,
-      mimeType: media.mimeType,
-      deadlineAt: Date.now() + 18_000,
-    });
-    invoiceReview = offlineReviewDraft(extracted, event.id);
-    replyText = offlineReviewClarification(invoiceReview);
-  } catch {
-    return "OFFLINE_REVIEW_UNAVAILABLE";
-  }
-  const authority = await fixtureAuthority(tx, event, "customer_service");
-  if (authority.error) return authority.error;
-  if (authority.audience !== "owner") return "BINDING_UNVERIFIED";
-  await queueReviewReply(tx, event, invoiceReview, replyText);
-  return null;
-}
-
-async function queueReviewReply(
-  tx: WorkerTx,
-  event: typeof inbox.$inferSelect,
-  invoiceReview: OfflineInvoiceReview,
-  replyText: string,
-) {
-  await tx
-    .update(inbox)
-    .set({ invoiceReview, replyText })
-    .where(eq(inbox.id, event.id));
-  await enqueueReply(tx, {
-    workspaceId: event.workspaceId,
-    recipientId: event.recipientId,
-    key: event.id,
-  });
-}
-
-async function applyFixtureReviewChoice(
+async function processCustomerStatus(
   tx: WorkerTx,
   event: typeof inbox.$inferSelect,
 ) {
   const authority = await fixtureAuthority(tx, event, "customer_service");
   if (authority.error) return authority.error;
-  if (authority.audience !== "owner") return "BINDING_UNVERIFIED";
-  const [previous] = await tx
-    .select({ invoiceReview: earlierReview.invoiceReview })
-    .from(earlierReview)
-    .innerJoin(inbox, eq(inbox.id, event.id))
-    .where(
-      and(
-        earlierInScope,
-        // An unreadable new photo still supersedes the preceding review.
-        or(
-          eq(earlierReview.kind, "invoice_review"),
-          isNotNull(earlierReview.invoiceReview),
-        ),
-      ),
-    )
-    .orderBy(desc(earlierReview.createdAt), desc(earlierReview.id))
-    .limit(1);
-  const draft = previous?.invoiceReview;
-  if (!draft) return "FIXTURE_REVIEW_UNAVAILABLE";
-
-  let next = draft;
-  let message: string | undefined;
-  if (draft.stage !== "canceled") {
-    if (event.reviewChoice === "issued") {
-      next =
-        correctOfflineReview(draft, "Issued by me", {
-          parseCorrection: () => null,
-          messageId: event.id,
-        }) ?? draft;
-    } else {
-      next = { ...draft, stage: "canceled" };
-      message =
-        event.reviewChoice === "supplier"
-          ? OFFLINE_SUPPLIER_REPLY
-          : "Invoice review canceled. Nothing was saved.";
-    }
-  }
-  await queueReviewReply(
+  const customerId = authority.recipient.customerId;
+  if (
+    authority.audience !== "customer" ||
+    !customerId ||
+    event.actionInput?.kind !== "customer_status"
+  )
+    return "BINDING_UNVERIFIED";
+  const replyText = await fixtureCustomerStatus(
     tx,
-    event,
-    next,
-    message ?? offlineReviewClarification(next),
+    event.workspaceId,
+    customerId,
+    event.actionInput.invoiceNumber,
   );
+  await queueFixtureReply(tx, event, { replyText });
   return null;
 }
 
-export async function processInboundOne(db: WorkerDb) {
+export async function processInboundOne(db: WorkerDb, reviewSecret?: string) {
   return db.transaction(async (tx) => {
     const [event] = await tx
       .select()
@@ -260,12 +172,7 @@ export async function processInboundOne(db: WorkerDb) {
             sql`${inbox.kind} not in ${reviewKinds}`,
             // SKIP LOCKED can advance other recipients, never overtake an
             // earlier queued photo or choice for this recipient.
-            notExists(
-              tx
-                .select({ id: earlierReview.id })
-                .from(earlierReview)
-                .where(and(earlierInScope, eq(earlierReview.state, "queued"))),
-            ),
+            notExists(earlierQueuedReview(tx)),
           ),
         ),
       )
@@ -286,10 +193,14 @@ export async function processInboundOne(db: WorkerDb) {
         errorCode = "UNSUPPORTED_EVENT";
         break;
       case "invoice_review":
-        errorCode = await reviewFixtureInvoice(tx, event);
+        errorCode = await reviewFixtureInvoice(tx, event, reviewSecret);
         break;
       case "review_choice":
-        errorCode = await applyFixtureReviewChoice(tx, event);
+      case "review_action":
+        errorCode = await applyFixtureReview(tx, event, reviewSecret);
+        break;
+      case "customer_status":
+        errorCode = await processCustomerStatus(tx, event);
         break;
       case "ping":
         break;

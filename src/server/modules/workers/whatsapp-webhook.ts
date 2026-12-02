@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   offlineDirectionEvidence,
   OFFLINE_CANCEL_REPLY,
+  OFFLINE_CONFIRMATION_REPLY,
   OFFLINE_SUPPLIER_REPLY_INPUT,
 } from "../../../../ai/offline-invoice-review.mjs";
 import {
@@ -14,10 +15,12 @@ import {
   verifyMetaSignature,
 } from "../../../../automation/whatsapp/meta-callback.mjs";
 import { workerDatabaseUrl, workerEnabled, type WorkerEnv } from "./config";
+import { fixtureCustomerInvoiceNumber } from "./customer-status";
 import { openWorkerDatabase, type WorkerTx } from "./db";
 import { enqueueInbound } from "./inbound";
 import { suppressFixturePhone, verifiedFixtureOwner } from "./recipient-scope";
-import { outbox, recipients } from "./schema";
+import { isFixtureCorrection } from "./review-controls";
+import { outbox, recipients, retainedQueue } from "./schema";
 
 const configSchema = z.object({
   NEWAPP_WHATSAPP_APP_SECRET: z.string().min(32),
@@ -127,6 +130,21 @@ async function acceptCallbacks(
         message.provider_message_id,
       );
     if (!recipient) continue;
+    const [retained] = await tx
+      .select({ recipientId: retainedQueue.recipientId })
+      .from(retainedQueue)
+      .where(
+        and(
+          eq(retainedQueue.workspaceId, workspaceId),
+          eq(retainedQueue.direction, "inbound"),
+          eq(retainedQueue.sourceKey, message.provider_message_id),
+        ),
+      );
+    if (retained) {
+      if (retained.recipientId !== recipient.id)
+        throw new Error("INBOUND_IDEMPOTENCY_CONFLICT");
+      continue;
+    }
     const identity = {
       workspaceId,
       recipientId: recipient.id,
@@ -163,6 +181,49 @@ async function acceptCallbacks(
           reviewChoice,
         });
         continue;
+      }
+      if (owner) {
+        const context = message.reply_context_id
+          ? { contextId: message.reply_context_id }
+          : {};
+        if (message.message_type === "interactive" && message.interactionId) {
+          await enqueueInbound(tx, {
+            ...identity,
+            kind: "review_action",
+            actionInput: {
+              kind: "button",
+              id: message.interactionId,
+              ...context,
+            },
+          });
+          continue;
+        }
+        if (OFFLINE_CONFIRMATION_REPLY.test(text)) {
+          await enqueueInbound(tx, {
+            ...identity,
+            kind: "review_action",
+            actionInput: { kind: "confirm", ...context },
+          });
+          continue;
+        }
+        if (isFixtureCorrection(text)) {
+          await enqueueInbound(tx, {
+            ...identity,
+            kind: "review_action",
+            actionInput: { kind: "correction", text, ...context },
+          });
+          continue;
+        }
+      } else if (recipient.customerId) {
+        const invoiceNumber = fixtureCustomerInvoiceNumber(text);
+        if (invoiceNumber) {
+          await enqueueInbound(tx, {
+            ...identity,
+            kind: "customer_status",
+            actionInput: { kind: "customer_status", invoiceNumber },
+          });
+          continue;
+        }
       }
       await enqueueInbound(tx, {
         ...identity,

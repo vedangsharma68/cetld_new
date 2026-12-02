@@ -18,6 +18,7 @@ import { customers } from "@/server/db/schema/customers";
 import { invoices } from "@/server/db/schema/invoices";
 import { workspaces } from "@/server/db/schema/workspaces";
 import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
+import type { OwnerReviewButton } from "../../../../automation/whatsapp/owner-action-buttons.mjs";
 
 export const workerFixtureSchema = pgSchema("worker_fixture");
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -26,6 +27,11 @@ export const consentCategories = [
   "customer_service",
 ] as const;
 export type ConsentCategory = (typeof consentCategories)[number];
+export type FixtureAction =
+  | { kind: "button"; id: string; contextId?: string }
+  | { kind: "confirm"; contextId?: string }
+  | { kind: "correction"; text: string; contextId?: string }
+  | { kind: "customer_status"; invoiceNumber: string };
 export const recipients = workerFixtureSchema
   .table(
     "recipients",
@@ -102,6 +108,22 @@ export const suppressions = workerFixtureSchema
     sourceMessageId: text("source_message_id"),
     suppressedAt: time("suppressed_at").notNull(),
   })
+  .enableRLS();
+
+export const workspaceSuppressions = workerFixtureSchema
+  .table(
+    "workspace_suppressions",
+    {
+      workspaceId: uuid("workspace_id")
+        .notNull()
+        .references(() => workspaces.id),
+      phone: text().notNull(),
+      sourceMessageId: text("source_message_id"),
+      suppressedAt: time("suppressed_at").notNull(),
+      reason: text({ enum: ["stop", "refusal", "manual"] }).notNull(),
+    },
+    (t) => [unique().on(t.workspaceId, t.phone)],
+  )
   .enableRLS();
 
 // Retained queue evidence is outside both runnable queues. In-flight and
@@ -270,6 +292,10 @@ export const inbox = workerFixtureSchema
       mediaType: text("media_type"),
       invoiceReview: jsonb("invoice_review").$type<OfflineInvoiceReview>(),
       replyText: text("reply_text"),
+      replyButtons: jsonb("reply_buttons").$type<OwnerReviewButton[]>(),
+      reviewExpiresAt: time("review_expires_at"),
+      promptForReviewId: uuid("prompt_for_review_id"),
+      actionInput: jsonb("action_input").$type<FixtureAction>(),
       reviewChoice: text("review_choice", {
         enum: ["issued", "supplier", "cancel"],
       }),
@@ -281,6 +307,8 @@ export const inbox = workerFixtureSchema
           "unsupported",
           "invoice_review",
           "review_choice",
+          "review_action",
+          "customer_status",
         ],
       }).notNull(),
       state: text({ enum: ["queued", "done", "review"] })
@@ -293,6 +321,12 @@ export const inbox = workerFixtureSchema
     },
     (t) => [
       unique().on(t.workspaceId, t.key),
+      unique().on(t.workspaceId, t.recipientId, t.id),
+      foreignKey({
+        name: "inbox_review_prompt_scope_fk",
+        columns: [t.workspaceId, t.recipientId, t.promptForReviewId],
+        foreignColumns: [t.workspaceId, t.recipientId, t.id],
+      }),
       foreignKey({
         columns: [t.workspaceId, t.recipientId],
         foreignColumns: [recipients.workspaceId, recipients.id],
@@ -306,7 +340,9 @@ export const inbox = workerFixtureSchema
         .where(sql`${t.state} = 'queued'`),
       index()
         .on(t.workspaceId, t.recipientId, t.createdAt, t.id)
-        .where(sql`${t.kind} in ('invoice_review','review_choice')`),
+        .where(
+          sql`${t.kind} in ('invoice_review','review_choice','review_action')`,
+        ),
       index()
         .on(t.finishedAt, t.id)
         .where(
@@ -314,7 +350,14 @@ export const inbox = workerFixtureSchema
         ),
       check(
         "inbox_kind",
-        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review','review_choice') and ${t.outboxId} is null)`,
+        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review','review_choice','review_action','customer_status') and ${t.outboxId} is null)`,
+      ),
+      check(
+        "inbox_action_input",
+        sql`(${t.kind} in ('review_action','customer_status') and ${t.actionInput} is not null and jsonb_typeof(${t.actionInput}) = 'object'
+            and coalesce((${t.kind} = 'customer_status' and ${t.actionInput}->>'kind' = 'customer_status')
+              or (${t.kind} = 'review_action' and ${t.actionInput}->>'kind' in ('button','confirm','correction')), false))
+          or (${t.kind} not in ('review_action','customer_status') and ${t.actionInput} is null)`,
       ),
       check(
         "inbox_review_choice",
@@ -325,6 +368,40 @@ export const inbox = workerFixtureSchema
         sql`(${t.kind} = 'invoice_review' and ${t.mediaId} is not null and ${t.mediaType} is not null) or (${t.kind} <> 'invoice_review' and ${t.mediaId} is null and ${t.mediaType} is null)`,
       ),
       check("inbox_state", sql`${t.state} in ('queued','done','review')`),
+    ],
+  )
+  .enableRLS();
+
+export const reviewConfirmations = workerFixtureSchema
+  .table(
+    "review_confirmations",
+    {
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      sourceId: uuid("source_id").primaryKey(),
+      approvedReviewId: uuid("approved_review_id").notNull(),
+      confirmationEventId: uuid("confirmation_event_id").notNull().unique(),
+      confirmedAt: time("confirmed_at")
+        .notNull()
+        .default(sql`clock_timestamp()`),
+      invoice: jsonb().$type<OfflineInvoiceReview["invoice"]>().notNull(),
+    },
+    (t) => [
+      foreignKey({
+        name: "review_confirmation_source_scope_fk",
+        columns: [t.workspaceId, t.recipientId, t.sourceId],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
+      foreignKey({
+        name: "review_confirmation_approved_scope_fk",
+        columns: [t.workspaceId, t.recipientId, t.approvedReviewId],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
+      foreignKey({
+        name: "review_confirmation_event_scope_fk",
+        columns: [t.workspaceId, t.recipientId, t.confirmationEventId],
+        foreignColumns: [inbox.workspaceId, inbox.recipientId, inbox.id],
+      }),
     ],
   )
   .enableRLS();

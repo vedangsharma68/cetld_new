@@ -12,6 +12,7 @@ import {
   recipients,
   retainedQueue,
   suppressions,
+  workspaceSuppressions,
 } from "./schema";
 
 const uuid = z.uuid();
@@ -112,6 +113,17 @@ const snapshotSchema = z.strictObject({
       }),
     )
     .max(250),
+  workspace_suppressions: z
+    .array(
+      z.strictObject({
+        phone,
+        suppressed_at: instant,
+        source_message_id: key.nullable(),
+        reason,
+      }),
+    )
+    .max(250)
+    .default([]),
   queue: z.array(queue).max(1000),
 });
 
@@ -180,6 +192,15 @@ export async function mapSyntheticWhatsApp(env: WorkerEnv, input: unknown) {
           phone: row.phone,
           sourceMessageId: row.source_message_id,
           suppressedAt: row.suppressed_at,
+        });
+      }
+      for (const row of snapshot.workspace_suppressions) {
+        await tx.insert(workspaceSuppressions).values({
+          workspaceId,
+          phone: row.phone,
+          sourceMessageId: row.source_message_id,
+          suppressedAt: row.suppressed_at,
+          reason: row.reason,
         });
       }
       let held = 0;

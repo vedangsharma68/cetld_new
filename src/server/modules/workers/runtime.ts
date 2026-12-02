@@ -64,7 +64,9 @@ export async function runWorker(
               }
             : previewDispatch(db, batchSize);
         case "inbound":
-          return drain(() => processInboundOne(db));
+          return drain(() =>
+            processInboundOne(db, env.NEWAPP_WHATSAPP_APP_SECRET),
+          );
         case "reminders":
           return drain(() => scheduleOne(db));
         case "expiry":
