@@ -101,21 +101,26 @@ function amountFromLine(spans, labels, warnings, fieldName) {
 const integerDigits = String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)`;
 const amountDigits = String.raw`${integerDigits}(?:\.\d{1,2})?`;
 const moneyPrefix = String.raw`(?:INR|Rs\.?|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|[₹$€£])`;
-const gstComponents = ['cgst','sgst','igst'];
+const gstComponents = ['cgst','sgst','igst','utgst'];
 const taxRate = String.raw`(?:@? *\d{1,3}(?:[.,]\d{1,4})? *%|\( *\d{1,3}(?:[.,]\d{1,4})? *% *\))`;
 const moneyPattern = new RegExp(String.raw`^(?:${moneyPrefix} *)?(-?${integerDigits}(?:\.\d{1,2}|,\d{2})?)(?: *(?:INR|Rs\.?|₹))?$`, 'i');
 const totalLabels = ['grand total', 'invoice total', 'net total', 'net payable', 'total'];
 const dueLabels = ['amount due', 'total due', 'outstanding', 'outstanding amount'];
 const subtotalLabels = ['subtotal','sub total','taxable','taxable subtotal','taxable value','taxable amount','total taxable value','total taxable amount'];
-const aggregateTaxLabels = ['gst','sales tax','tax','vat','total tax','total tax amount','total gst','total gst amount'];
+const aggregateTaxLabels = ['gst','sales tax','tax','vat','tax amount','gst amount','tax total','gst total',
+  'total tax','total tax amount','total gst','total gst amount'];
+const taxLabels = [...gstComponents,...aggregateTaxLabels].sort((a,b)=>b.length-a.length).join('|');
 const summaryLabels = [...totalLabels,...subtotalLabels,...gstComponents,...aggregateTaxLabels];
 const labelOnly = new RegExp(`^(${[...summaryLabels].sort((a,b)=>b.length-a.length).join('|')})(?: ${taxRate})?(?= |[:|₹$€£]|$)`,'i');
 const rateSuffix = new RegExp(` ${taxRate}$`,'i');
 const quantity = /^(?:\d+(?:\.\d{1,4})?|\?{3}) *(?:nos?\.?|pcs?\.?|units?)(?= |[|;]|$)[ |;]*/i;
-const wordsLabel = /^(total tax(?: amount)?|(?:grand |invoice )?total(?: amount)?|amount) in words\b *:? */i;
+const wordsLabel = /^(total (?:tax|gst)(?: amount)?|(?:grand |invoice )?total(?: amount)?|amount(?: chargeable)?) *\(? *in words\b *\)? *:? */i;
 const wordsQualifier = /^(?:\( *E *& *O *E\b[ .,:)]*|\( *)/i;
 const rupeeWords = /\brupees?(?: +[a-z-]+)* +only[.]?$/i;
 const currencyCode = /(?<![a-z0-9])(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|Rs\.?)(?![a-z])|₹/gi;
+const currencyHeading = /\b(?:amount|rate|value|price|total|currency) *(?:\( *(?:INR|Rs\.?|₹) *\)|in (?:INR|Rs\.?|Indian Rupees?)\b)/gi;
+const itemCurrency = /(?:\b(?:INR|Rs\.?)|₹) *(?=\d)/gi;
+const amountUnit = new RegExp(String.raw`^\( *(${moneyPrefix}) *\) *:? *`,'i');
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
 
 export function offlineCurrencyCodes(text, {allowRupeeSymbol=true} = {}) {
@@ -160,12 +165,17 @@ function summaryAmount(payload, totalLabel) {
   return {value:null,noisyValue:glyph ? printedAmount(tail.slice(glyph[0].length).match(moneyPattern)?.[1]) : null};
 }
 
+function monetaryPayload(text) {
+  return text.trim().replace(/^[:|] */, '').replace(amountUnit,'$1 ')
+    .replace(/(?: *[|;/] *)+$/, '').trim();
+}
+
 export function isOfflineItemHeader(line) {
   return /\b(?:item|description|particulars)\b/i.test(line) && /\b(?:qty|quantity|hours)\b/i.test(line)
     && /\b(?:unit\s*price|rate)\b/i.test(line) && /\b(?:amount|total|taxable value)\b/i.test(line);
 }
 
-export const offlineSummaryLine = /^(?:sub\s*total|taxable|tax|[ICS]?GST|VAT|grand\s+total|invoice\s+total|net\s+(?:total|payable)|total|balance|amount\s+due|HSN\s*\/\s*SAC|(?:tax|GST)\s+summary)\b/i;
+export const offlineSummaryLine = /^(?:sub\s*total|taxable|tax|[ICS]?GST|UTGST|VAT|cess|grand\s+total|invoice\s+total|net\s+(?:total|payable)|total|balance|amount\s+due|HSN\s*\/\s*SAC|(?:tax|GST)\s+summary)\b/i;
 
 function parseLineItems(lines, itemTotalLines) {
   const headerIndex = lines.findIndex(isOfflineItemHeader);
@@ -244,7 +254,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
   const dateWordSource = `${dateQualifierSource}|actual|expected|estimated|original|revised|scheduled|requested|promised|planned|confirmed|final|initial|ship|completion`;
   const dateLabelSource = `(?:(?:(?:${dateWordSource})(?: ?- ?| ))+date|[a-z]+ ?- ?date|date)`;
   const boundarySource = `(?:${dateLabelSource}|invoice (?:no\\.?|number|#)|bill(?:ed)? to|recipient|buyer|ship to|supplier|seller|vendor|customer|client|(?:(?:billing|shipping|delivery|registered) )?address|GSTIN|GST no\\.?|phone|mobile)`;
-  const labelPattern = new RegExp(`\\b(${boundarySource}|labou?r total|parts? total|consumables? total|total taxable (?:value|amount)|taxable(?: subtotal| value| amount)?|sub ?total|total (?:tax(?: amount)?|GST(?: amount)?)|(?:CGST|SGST|IGST|GST|sales tax|tax|VAT)(?: ${taxRate})?|grand total|invoice total|net (?:total|payable)|total(?: due)?|balance due|amount due|outstanding(?: amount)?|rounding|currency(?: code)?)(?= |[:|₹$€£]|$)`, 'gi');
+  const labelPattern = new RegExp(`\\b(${boundarySource}|labou?r total|parts? total|consumables? total|total taxable (?:value|amount)|taxable(?: subtotal| value| amount)?|sub ?total|(?:${taxLabels})(?: ${taxRate})?|grand total|invoice total|net (?:total|payable)|total(?: due)?|balance due|amount due|outstanding(?: amount)?|rounding|currency(?: code)?)(?= |[:|₹$€£]|$)`, 'gi');
   // Whitespace alone is not evidence of a new field inside a printed name.
   // Undelimited identifiers/phones have recognizable payloads; other labels
   // need their explicit field delimiter.
@@ -309,7 +319,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     for (let index = candidates.length - 1; index >= 0; index--) {
       const match = candidates[index];
       const tail = line.slice(match.index + match[0].length, labels[0]?.index ?? line.length);
-      const payload = tail.trim().replace(/^\| */, '').replace(/(?: *[|;/] *)+$/, '').trim();
+      const payload = monetaryPayload(tail);
       const nameValue = inName && !/[|;/]/.test(line.slice(0, match.index)) || nameCandidates.has(match);
       const structured = /^(?:GSTIN|GST no\.?)$/i.test(match[0])
         ? /^\d{2}[a-z]{5}\d{4}[a-z][a-z0-9]Z[a-z0-9]$/i.test(payload)
@@ -330,12 +340,22 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     return labels;
   };
   const currencyEvidence = new Set();
+  const currencyEvidenceLines = new Set();
   const wordsEvidence = {total:[],tax:[]};
-  const wordsLines = [];
   const spans = [];
   let taxSummary = false;
+  let itemTable = false;
   for (const [lineIndex,{text: line, starts, sourceIndex}] of fieldLines.entries()) {
     if (itemTotalLines.has(lineIndex)) continue;
+    if (isOfflineItemHeader(line)) itemTable = true;
+    else if (offlineSummaryLine.test(line)) itemTable = false;
+    const currencyLabels = [...line.matchAll(currencyHeading),...(itemTable ? line.matchAll(itemCurrency) : [])];
+    for (const [label] of currencyLabels) {
+      const codes = offlineCurrencyCodes(label,{allowRupeeSymbol});
+      if (/\bIndian Rupees?\b/i.test(label)) codes.push('INR');
+      for (const code of codes) currencyEvidence.add(code);
+      if (codes.length) currencyEvidenceLines.add(sourceIndex);
+    }
     if (/^(?:(?:tax|gst) summary|hsn\s*\/\s*sac\b.*\btaxable)\b/i.test(line)) taxSummary = true;
     if (/^(?:grand total|invoice total|net (?:total|payable))\b/i.test(line)) taxSummary = false;
     const words = line.match(wordsLabel);
@@ -352,11 +372,11 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
         indices.push(next.sourceIndex);
       }
       const minor = rupeeAmountInWords(value);
-      if (rupeeWords.test(value) || minor !== null) {
+      if (rupeeWords.test(value) || /^(?:(?:indian )?rupees?|INR)\b/i.test(value) || minor !== null) {
         currencyEvidence.add('INR');
-        wordsLines.push(...indices);
+        for (const index of indices) currencyEvidenceLines.add(index);
       }
-      wordsEvidence[/tax/i.test(words[1]) ? 'tax' : 'total'].push({minor,value,indices:minor===null ? [sourceIndex] : indices});
+      wordsEvidence[/tax|gst/i.test(words[1]) ? 'tax' : 'total'].push({minor,value,indices:minor===null ? [sourceIndex] : indices});
       continue;
     }
     const labels = fieldLabels(line, starts);
@@ -369,8 +389,7 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       if (taxSummary && /^total$/i.test(match[0]) && match.index === 0) continue;
       const label = (match[1] ?? match[2]).toLowerCase().replace(rateSuffix, '');
       const end = labels[index + 1]?.index ?? line.length;
-      let payload = monetarySegment(line.slice(match.index + match[0].length, end))
-        .trim().replace(/^[:|] */, '').replace(/(?: *[|;/] *)+$/, '').trim();
+      let payload = monetaryPayload(monetarySegment(line.slice(match.index + match[0].length,end)));
       const totalLabel = totalLabels.includes(label);
       const indices = [sourceIndex];
       if (!payload && end === line.length && summaryLabels.includes(label)) {
@@ -398,17 +417,32 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       }
     }
   }
+  const summaryTotal = photoLayout?.taxSummaryTotal;
+  if (summaryTotal?.taxableValue != null && !spans.some(span=>subtotalLabels.includes(span.label))) {
+    spans.push({label:'total taxable value',value:summaryTotal.taxableValue,noisyValue:null,rate:null,
+      indices:[],text:summaryTotal.text});
+  }
+  if (summaryTotal?.hasTotalTax) {
+    spans.push({label:'total tax',value:summaryTotal.totalTax,noisyValue:null,rate:null,indices:[],text:summaryTotal.text});
+  }
+  for (const {type,amount,rate} of summaryTotal?.taxes || []) {
+    const label = type.toLowerCase();
+    if (!gstComponents.includes(label) || amount===null) continue;
+    spans.push({label,value:amount,noisyValue:null,rate,indices:[],text:summaryTotal.text});
+  }
   const subtotal = amountFromLine(spans, subtotalLabels, warnings, 'subtotal');
   const taxable = subtotal === null ? null : minor(subtotal);
   const itemSum = items => items.length && items.every(item=>item.amount!==null)
     ? items.reduce((sum,item)=>sum+minor(item.amount),0) : null;
-  const useTextGstTable = textTable.gst && textTable.complete && taxable!==null && itemSum(textTable.items)===taxable;
+  const matchesTaxable = printed => printed!==null && (taxable===null
+    ? !spans.some(span=>subtotalLabels.includes(span.label)) : printed===taxable);
+  const useTextGstTable = textTable.gst && textTable.complete && matchesTaxable(itemSum(textTable.items));
   const textItems = !textTable.gst || useTextGstTable ? textTable.items : [];
   const layoutTable = photoLayout?.table;
   const layoutItems = layoutTable?.lineItems ?? [];
   const layoutSum = itemSum(layoutItems);
   const gstTable = textTable.gst || layoutTable?.gst;
-  const layoutMatchesTaxable = taxable!==null && layoutTable?.complete && layoutSum===taxable
+  const layoutMatchesTaxable = layoutTable?.complete && matchesTaxable(layoutSum)
     && layoutItems.every(({quantity,unitPrice,amount})=>quantity>0 && unitPrice!==null && minor(quantity*unitPrice)===minor(amount));
   const useLayout = layoutItems.length && (!gstTable || layoutMatchesTaxable);
   const detailedItems = useLayout ? layoutItems.map(item=>{
@@ -448,7 +482,8 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
   const hasAggregateTax = spans.some(span=>aggregateTaxLabels.includes(span.label));
   const aggregateTax = amountFromLine(spans, aggregateTaxLabels, warnings, 'tax');
   let tax = conflictingComponent ? null : hasAggregateTax ? aggregateTax : componentValues.length === 1 ? componentValues[0] : null;
-  const hasGstTaxableSummary = spans.some(span => /^(?:total )?taxable\b/.test(span.label))
+  const hasGstTaxableSummary = Boolean(summaryTotal?.hasTotalTax)
+    || spans.some(span => /^(?:total )?taxable\b/.test(span.label))
     && (spans.some(span => /^(?:total )?[cis]?gst\b/.test(span.label))
       || lines.some(line => /^(?:total )?[cis]?gst\b/i.test(line)));
   const printedTotalLabels = hasTotal || wordsEvidence.total.length ? totalLabels
@@ -565,9 +600,10 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
       }
     }
     const indices = [...new Set(occurrences.flatMap(span=>span.indices).concat(words.flatMap(row=>row.indices)))].sort((a,b)=>a-b);
-    const evidenceText = [...new Set(indices.map(index=>rawLines[index]).concat(fieldName==='total' && layoutTotalValue !== null ? [layoutTotal.text] : []))].join('\n');
+    const evidenceText = [...new Set([...indices.map(index=>rawLines[index]),...occurrences.filter(span=>!span.indices.length).map(span=>span.text)])].join('\n');
     const value = fieldName==='total' ? total : fieldName==='tax' ? tax : null;
-    const corroborated = value!==null && !rejected.length && occurrences.some(span=>span.value===value && span.noisyValue===value);
+    const corroborated = value!==null && !rejected.length && occurrences.some(span=>span.value===value
+      && (span.noisyValue===value || fieldName==='tax' && span.text===summaryTotal?.text));
     monetaryEvidence[fieldName] = fieldName==='total' && photoLayout && total!==null
       ? {candidates:[total],rejected:[],text:evidenceText,corroborated:true}
       : {candidates,rejected,text:evidenceText,...(corroborated ? {corroborated:true} : {})};
@@ -742,7 +778,8 @@ function parseInvoiceText(text, {ocrConfidence,verifiedPrintedAdjustments=false,
     reviewRequired: true,
     monetaryEvidence, unresolvedFields, conflictingFields, conflictingValues,
     currencyCodes:[...currencyEvidence],
-    currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line,{allowRupeeSymbol}).length || wordsLines.includes(index)).join('\n'),
+    currencyEvidenceText:rawLines.filter((line,index)=>offlineCurrencyCodes(line,{allowRupeeSymbol}).length
+      || currencyEvidenceLines.has(index)).join('\n'),
     customerNameCandidates:customerNames,
     ...(photoLayout ? {invoiceDetails: {
       supplier:parties.supplier, customer:{...parties.customer,name:customerName},
@@ -900,9 +937,9 @@ function readPhotoPass(data, dimensions) {
   const text = layoutText(rows);
   const readMoney = text=>printedAmount(text.match(moneyPattern)?.[1]);
   const table = invoiceTable(rows,readMoney);
-  const taxSummary = invoiceTaxSummary(rows,readMoney);
+  const {entries:taxSummary,total:taxSummaryTotal} = invoiceTaxSummary(rows,readMoney);
   const regions=invoiceLayoutRegions(rows,dimensions);
-  return {text,table,taxSummary,parties:invoicePartyDetails(text),regions,
+  return {text,table,taxSummary,taxSummaryTotal,parties:invoicePartyDetails(text),regions,
     totalRow:readLayoutTotal(regions.totalText?.replace(/ +/g,' ')),confidence:data.confidence};
 }
 
@@ -916,7 +953,8 @@ function mergePhotoPasses(primary, alternate) {
   const result = {...primary};
   for (const key of UNCERTAIN_FIELDS.filter(key=>!['direction','lineItems'].includes(key))) {
     const first=primary[key], second=alternate[key];
-    const value=agreeingValue(first.value,second.value);
+    const conflictingTax=key==='tax' && [primary,alternate].some(pass=>pass.conflictingFields.includes('tax'));
+    const value=conflictingTax ? null : agreeingValue(first.value,second.value);
     result[key]=value===null ? field(null,null) : first.value===value ? first : second;
     const evidence = [primary.monetaryEvidence[key],alternate.monetaryEvidence[key]];
     if (evidence.some(Boolean)) {

@@ -338,8 +338,6 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
     };
     if (offlineTurn) {
       const reviewAction = pendingAtStart?.action;
-      const inputIssue=!scope.interactionId && reviewAction?.extractionRoute==='offline' && offlineCorrectionInputIssue(message,{parseCorrection:parseInvoiceCorrection,clock});
-      if(inputIssue)return {offlineReview:true,answer:inputIssue};
       let result, supplier = false;
       if (scope.interactionId) {
         const choice = verifyOwnerActionButton({id:scope.interactionId,scope:{workspaceId,phone},action:pendingAtStart,env,clock});
@@ -364,6 +362,8 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
         }
       } else if (reviewAction?.extractionRoute === 'offline') {
         if (reviewAction.stage === 'canceled') return {offlineReview:true,answer:'That review was canceled. Send a new photo to start again.'};
+        const inputIssue=offlineCorrectionInputIssue(message,{parseCorrection:parseInvoiceCorrection,clock});
+        if(inputIssue)return {offlineReview:true,answer:inputIssue};
         supplier = OFFLINE_SUPPLIER_REPLY_INPUT.test(message);
         if (supplier || OFFLINE_CANCEL_REPLY.test(message)) result = await tools.execute('workspaceData',{operation:'cancel'},{signal});
         else if (OFFLINE_CONFIRMATION_REPLY.test(message) && ['proposal','saving'].includes(reviewAction.stage))
@@ -726,7 +726,7 @@ export function createOwnerMessageHandler({supabase,env=process.env,fetchImpl=fe
           // Persist before processing. Missing schema/storage blocks all owner
           // work; customer handlers never construct this owner repository.
           await conversation.append({key:`wa:${scope.messageId}:user`,role:'user',content:String(scope.message||`[${scope.messageType||(scope.media?.mimeType==='application/pdf'?'document':'image')} attachment]`).slice(0,4000)});
-          const choice=scope.interactionId?null:ownerActionDecision(scope.message);
+          const choice=scope.interactionId||scope.media||scope.mediaError?null:ownerActionDecision(scope.message);
           if(choice!==null){
             const pending=await conversation.pending();
             if(pending){

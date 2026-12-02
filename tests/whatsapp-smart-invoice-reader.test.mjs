@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
 import {extractInvoiceFromImage} from '../ai/image-text.mjs';
 import {extractInvoiceOffline} from '../ai/extraction.mjs';
+import {offlineReviewDraft,offlineReviewClarification} from '../ai/offline-invoice-review.mjs';
 import {rupeeAmountInWords,corroboratedInvoiceTotal} from '../ai/offline-invoice-words.mjs';
 import {smartGstInvoice,softSmartGstInvoice} from './fixtures/smart-gst-invoice.mjs';
 
@@ -36,6 +38,53 @@ test('offline OCR reads the ruled GST invoice at phone resolution',async()=>{
   assert.deepEqual(read.unresolvedFields,[]);
 });
 
+test('offline OCR reads a printed GST summary total and itemized taxable values',async()=>{
+  const lines=[
+    'TAX INVOICE',
+    'Invoice No: GST-QA-92',
+    'Invoice Date: 2026-10-21',
+    'Bill To: Juniper Tools',
+    '',
+    'No.   Description          HSN/SAC    Qty     Rate (Rs.)    Taxable Value',
+    '1     Bench Clamp          8205       2       250.25        500.50',
+    '2     Driver Set           8207       1       504.50        504.50',
+    '',
+    'Invoice Total: 1,185.90',
+    '',
+    'HSN/SAC     Taxable Value    CGST Amount    SGST Amount    Total Tax Amount',
+    '8205        500.50           45.05          45.05          90.10',
+    '8207        504.50           45.40          45.40          90.80',
+    'Total       1,005.00         90.45          90.45          180.90',
+  ];
+  const photo = async lines => {
+    const text = lines.map((line,index)=>`<text x="25" y="${30+index*32}">${line}</text>`).join('');
+    return sharp(Buffer.from(`<svg width="1180" height="540" xmlns="http://www.w3.org/2000/svg">
+      <rect width="100%" height="100%" fill="white"/>
+      <g font-family="monospace" font-size="23" xml:space="preserve">${text}</g>
+    </svg>`)).png().toBuffer();
+  };
+  const result=await extract(await photo(lines));
+  for (const [key,value] of Object.entries({currency:'INR',subtotal:1005,tax:180.9,total:1185.9}))
+    assert.equal(result[key].value,value,key);
+  assert.deepEqual(result.lineItems.value.map(({description,quantity,unitPrice,amount})=>[description,quantity,unitPrice,amount]),[
+    ['Bench Clamp',2,250.25,500.5],['Driver Set',1,504.5,504.5],
+  ]);
+  assert.match(result.printedEvidence.tax,/Total Tax Amount[\s\S]*180\.90/);
+  assert.deepEqual(result.unresolvedFields,[]);
+  const reply=offlineReviewClarification(offlineReviewDraft(result,'photo-with-tax-summary'));
+  assert.match(reply,/Currency: INR\n💰 Tax: INR 180\.9\n💰 Total: INR 1185\.9/);
+  assert.match(reply,/Bench Clamp · qty 2 · rate 250\.25 · amount 500\.5/);
+
+  const taxHeaderIndex=lines.length-4;
+  const taxColumn=lines[taxHeaderIndex].indexOf('Total Tax Amount');
+  const withoutAggregate=lines.map((line,index)=>index<taxHeaderIndex ? line : line.slice(0,taxColumn).trimEnd());
+  const missingTax=await extract(await photo(withoutAggregate));
+  assert.equal(missingTax.total.value,1185.9);
+  assert.equal(missingTax.tax.value,null,'component amounts do not supply an unprinted aggregate');
+  assert.match(offlineReviewClarification(offlineReviewDraft(missingTax,'photo-with-split-tax')),
+    /Tax: CGST INR 90\.45 · SGST INR 90\.45/);
+});
+
 test('blur and washed-out print leave conflicting or unreadable numbers blank',async()=>{
   const read=await extract(await softSmartGstInvoice());
   for(const [key,value] of Object.entries(fields)) assert.ok([null,value].includes(read[key].value),key);
@@ -60,6 +109,7 @@ test('amount words support Indian and international scales with paise',()=>{
   assert.equal(rupeeAmountInWords('Two million nine hundred thousand rupees and twenty-one paise'),290000021);
   assert.equal(rupeeAmountInWords('Four thousand seventy hundred rupees'),null);
   assert.equal(rupeeAmountInWords('Four rupees and one hundred paise'),null);
+  assert.equal(rupeeAmountInWords('INR One thousand one hundred and eighty only'),118000);
 });
 
 test('only a uniquely corroborated printed total is accepted',()=>{

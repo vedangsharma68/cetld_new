@@ -22,7 +22,7 @@ export const OFFLINE_REVIEW_LABELS = {
 
 export const OFFLINE_SUMMARY_LABELS = {
   invoiceNumber:'🧾 Invoice no.: ', customerName:'👤 Customer: ', invoiceDate:'🗓️ Invoice date: ',
-  dueDate:'⏳ Due date: ', tax:'💰 Tax: ', total:'💰 Total: ', lineItems:'Line items: ',
+  dueDate:'⏳ Due date: ', currency:'Currency: ', tax:'💰 Tax: ', total:'💰 Total: ', lineItems:'Line items: ',
 };
 export const OFFLINE_CAPTION_NOTE = ' (from your caption)';
 export const OFFLINE_MISSING_VALUE = 'not found';

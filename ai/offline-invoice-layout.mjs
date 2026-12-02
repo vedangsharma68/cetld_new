@@ -23,12 +23,13 @@ const billingLabel = /^(?:(?:customer|buyer|client|recipient)(?:\s+details?)?|bi
 const supplierLabel = /^(?:supplier|seller|vendor|from)(?:\s+(?:name|details?))?\s*:\s*/i;
 const referenceLabel = /^(?:invoice (?:no\.?|number|date)|due date|challan|e[- ]?way|place of supply|ship to|currency)\b/i;
 const hasTableHeader = line => /\b(?:qty|quantity|hours)\b/i.test(line) && /\b(?:rate|price)\b/i.test(line)
-  && /\b(?:amount|total)\b/i.test(line) && /\b(?:description|particulars|item|HSN|SAC)\b/i.test(line);
+  && /\b(?:amount|total|taxable value)\b/i.test(line) && /\b(?:description|particulars|items?|HSN|SAC)\b/i.test(line);
 const tableStop = /^(?:taxable|sub\s*total|grand total|invoice total|net payable|total|[ICS]?GST|VAT|tax)\b/i;
 const gstin = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i;
 const pan = /^[A-Z]{5}\d{4}[A-Z]$/i;
 const footerStart = /^(?:bank|upi|tax summary|[ICS]?GST summary|total(?: tax)? in words)\b/i;
 const dataLabel = /^(?:GSTIN|GST\s*(?:no\.?|number)|PAN|(?:contact |mobile |telephone )?phone|mobile|tel\.?|email|address|place of supply)\s*:?\s*/i;
+const taxTypeHeading = /^(?:IGST|CGST|SGST|UTGST|GST|VAT|CESS)$/i;
 
 export const stripTradingPrefix = name => name.replace(/^M\s*\/\s*S\.?\s+/i,'').trim();
 const customerDetail = /^customer details?\b/i;
@@ -177,15 +178,18 @@ export function invoiceTable(rows, readMoney) {
   const headerIndex = rows.findIndex(row => hasTableHeader(textOf(row)));
   if (headerIndex < 0) return null;
   const header = rows[headerIndex];
+  const headings = header.map(word=>word.text.replace(/^[‘'|]+|[:|]+$/g,''));
+  const taxableIndex = headings.findIndex((word,index)=>/^taxable$/i.test(word) && /^(?:value|amount)$/i.test(headings[index+1]));
   const columns = Object.entries({
     rowNumber:/^(?:sr\.?|sl\.?|s\.no|no\.)$/i,
     description:/^(?:description|particulars|item)s?$/i,
-    hsn:/^(?:HSN|SAC)(?:\/SAC)?$/i, quantity:/^(?:qty|quantity|hours)$/i,
-    unit:/^(?:unit|uom)$/i, unitPrice:/^(?:rate|price)$/i, amount:/^(?:amount|total)$/i,
+    hsn:/^(?:HSN|SAC)(?:\/SAC)?$/i, quantity:/^(?:qty\.?|quantity|hours)$/i,
+    unit:/^(?:unit|uom|per)$/i, unitPrice:/^(?:rate|price)$/i, amount:/^(?:amount|total)$/i,
   }).flatMap(([key,pattern]) => {
-    const word = header.find(word => pattern.test(word.text.replace(/^[‘'|]+/,'')));
+    const index = key==='amount' && taxableIndex>=0 ? taxableIndex : headings.findIndex(heading=>pattern.test(heading));
+    const word = header[index];
     // "Unit price" is a single column.
-    if (!word || key==='unit' && /^price$/i.test(header[header.indexOf(word)+1]?.text)) return [];
+    if (!word || key==='unit' && /^price$/i.test(headings[index+1])) return [];
     return [{key,x:word.x}];
   }).sort((a,b) => a.x-b.x);
   if (!columns.some(column=>column.key==='description') && columns.some(column=>column.key==='hsn')) {
@@ -242,23 +246,42 @@ export function invoiceTable(rows, readMoney) {
 }
 
 export function invoiceTaxSummary(rows, readMoney) {
-  const headerIndex=rows.findIndex(row=>/^[_|]*HSN(?: *\/ *SAC)?\b/i.test(textOf(row)) && /\btaxable\b/i.test(textOf(row)));
-  if (headerIndex<0) return [];
+  const headerIndex=rows.findIndex(row=>/^[_|]*(?:HSN(?: *\/ *SAC)?|SAC)\b/i.test(textOf(row)) && /\btaxable\b/i.test(textOf(row)));
+  if (headerIndex<0) return {entries:[],total:null};
   const header=rows[headerIndex];
   const columns=[];
+  const groups=[];
   for (const [index,word] of header.entries()) {
     const following=header.slice(index,index+3).map(word=>word.text).join(' ');
-    const taxType=following.match(/^(IGST|CGST|SGST|GST|VAT|CESS) (rate|amount|tax|%)/i);
-    if (index===0 && /HSN/i.test(word.text)) columns.push({key:'hsn',x:word.x});
+    const taxType=following.match(/^(IGST|CGST|SGST|UTGST|GST|VAT|CESS) (rate\b|amount\b|tax\b|%)/i);
+    if (index===0) columns.push({key:'hsn',x:word.x});
     else if (/^taxable\b/i.test(word.text)) columns.push({key:'taxableValue',x:word.x});
     else if (taxType) columns.push({key:taxType[0].toUpperCase(),x:word.x});
-    else if (/^total(?: tax)?\b/i.test(following)) columns.push({key:'totalTax',x:word.x});
+    else if (taxTypeHeading.test(word.text)) groups.push(word);
+    else if (/^total tax\b/i.test(following) || /^tax (?:amount|total)\b/i.test(following)
+      && !taxTypeHeading.test(header[index-1]?.text) && !/^total$/i.test(header[index-1]?.text))
+      columns.push({key:'totalTax',x:word.x});
   }
-  return rows.slice(headerIndex+1).slice(0,100).reduce((summary,row)=>{
-    if (summary.finished) return summary;
+  const subheadings=rows[headerIndex+1] || [];
+  const grouped=groups.length>0 && subheadings.length===groups.length*2 && groups.every((group,index)=>{
+    const [rate,amount]=subheadings.slice(index*2,index*2+2);
+    return /^rate$/i.test(rate.text) && /^amount$/i.test(amount.text) && rate.x<=right(group) && right(amount)>=group.x;
+  });
+  if (grouped) {
+    for (const [index,group] of groups.entries()) {
+      const [rate,amount]=subheadings.slice(index*2,index*2+2);
+      const name=group.text.toUpperCase();
+      columns.push({key:name+' RATE',x:rate.x},{key:name+' AMOUNT',x:amount.x});
+    }
+    columns.sort((a,b)=>a.x-b.x);
+  }
+  const entries=[];
+  let total=null;
+  const dataStart=headerIndex+(grouped ? 2 : 1);
+  for (const row of rows.slice(dataStart,dataStart+100)) {
     const lead=wordText(row[0]);
-    const isTotal=/^Total$/i.test(lead);
-    if (!isTotal && !/^\d{4,8}$/.test(lead)) { summary.finished=true; return summary; }
+    const isTotal=/^Total:?$/i.test(lead);
+    if (!isTotal && !/^\d{4,8}$/.test(lead)) break;
     const cells={};
     for (const word of row) {
       const column=columns.findLast(({x})=>word.x+word.height>=x) ?? columns[0];
@@ -267,7 +290,7 @@ export function invoiceTaxSummary(rows, readMoney) {
     const ratePattern=/^(\d{1,3}(?:\.\d{1,4})?)\s*%?$/;
     const taxes=new Map();
     for(const {key} of columns) {
-      const match=key.match(/^(IGST|CGST|SGST|GST|VAT|CESS) (.+)$/);
+      const match=key.match(/^(IGST|CGST|SGST|UTGST|GST|VAT|CESS) (.+)$/);
       if(!match) continue;
       const [,type,label]=match;
       const tax=taxes.get(type) ?? {type,rate:null,amount:null};
@@ -278,10 +301,15 @@ export function invoiceTaxSummary(rows, readMoney) {
     }
     const taxable=readMoney((cells.taxableValue || []).join(' '));
     const totalTax=readMoney((cells.totalTax || []).join(' '));
+    const entry={hsn:isTotal?null:lead,total:isTotal,taxableValue:taxable,taxes:[...taxes.values()],totalTax};
     if (!isTotal || taxable!==null || totalTax!==null || [...taxes.values()].some(tax=>tax.amount!==null)) {
-      summary.entries.push({hsn:isTotal?null:lead,total:isTotal,taxableValue:taxable,taxes:[...taxes.values()],totalTax});
+      entries.push(entry);
     }
-    summary.finished=isTotal;
-    return summary;
-  },{entries:[],finished:false}).entries;
+    if (isTotal) {
+      total={...entry,text:[textOf(header),...(grouped ? [textOf(subheadings)] : []),textOf(row)].join('\n'),
+        hasTotalTax:columns.some(column=>column.key==='totalTax')};
+      break;
+    }
+  }
+  return {entries,total};
 }

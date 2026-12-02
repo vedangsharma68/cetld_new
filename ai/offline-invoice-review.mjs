@@ -16,7 +16,7 @@ const keys = {invoiceNumber:'invoiceNumber', customerName:'clientName', invoiceD
   clientEmail:'clientEmail', clientPhone:'clientPhone', clientPhoneRaw:'clientPhoneRaw', notes:'notes', direction:'direction', lineItems:'lineItems'};
 const mandatory = ['invoiceNumber','customerName','invoiceDate','total','currency','direction'];
 export const OFFLINE_CONFIRMATION_REPLY = /^\s*(?:yes|y|ok|okay|confirm|confirmed|do it|go ahead|proceed|approve|send it|create it)\s*[.!]?\s*$/i;
-export const OFFLINE_SUPPLIER_REPLY_INPUT = /^\s*received from a supplier[.!]?\s*$/i;
+export const OFFLINE_SUPPLIER_REPLY_INPUT = /^\s*(?:(?:i|we) (?:have )?)?received(?: (?:it|this invoice|the invoice)(?: from (?:a|our|my|the) supplier)?| from (?:a|our|my|the) supplier)[.!]?\s*$/i;
 export const OFFLINE_CANCEL_REPLY = /^\s*(?:no|cancel|never mind|nevermind|discard|stop)\s*[.!]?\s*$/i;
 
 // Deliberately narrower than conversational inference. A question, negation or
@@ -28,9 +28,11 @@ export function offlineDirectionEvidence(message) {
 }
 
 function offlineDirectionWithdrawal(message) {
-  // A mention of the issuance proposition outside the complete affirmative
-  // grammar cannot preserve a prior endorsement, even inside a mixed edit.
-  return !offlineDirectionEvidence(message) && /\b(?:issu(?:e|ed|ance)|sen(?:d|t)|creat(?:e|ed)|ma(?:ke|de)|statement|claim|retract(?:ed)?)\b/i.test(message);
+  if (offlineDirectionEvidence(message)) return false;
+  // A disputed issuance statement can appear inside an edit. Field names
+  // such as "issue date" and unrelated review requests preserve the answer.
+  return /\b(?:issu(?:e|ed)|sen(?:d|t)|creat(?:e|ed)|ma(?:ke|de))\s+(?:(?:this|that|the) invoice|invoice|it|this|by (?:us|me|our business))\b/i.test(message)
+    || /\b(?:retract(?:ed)?|(?:statement|claim) (?:is|was) (?:untrue|false|incorrect))\b/i.test(message);
 }
 
 export function resolveOfflineReview(action) {
@@ -171,6 +173,10 @@ function legacyReviewLength(action) {
   return lines.join('\n').length;
 }
 
+function displayMoney(value,currency) {
+  return isSupportedCurrency(currency) ? `${currency} ${value}` : String(value);
+}
+
 function displayedAmount(action, field) {
   const value = action.invoice?.[field];
   if (value == null) return OFFLINE_MISSING_VALUE;
@@ -179,8 +185,21 @@ function displayedAmount(action, field) {
   // printed aggregate. Recheck support across the whole row, including wraps.
   if (evidence && !action.ownerProvidedFacts?.[field] && !action.printedEvidence[field].corroborated && parseOfflineInvoiceText(evidence)[field]?.value!==value)
     return OFFLINE_MISSING_VALUE;
-  const currency = action.invoice?.currency;
-  return isSupportedCurrency(currency) ? `${currency} ${value}` : String(value);
+  return displayMoney(value,action.invoice?.currency);
+}
+
+function displayedTax(action) {
+  const aggregate = displayedAmount(action,'tax');
+  if (aggregate!==OFFLINE_MISSING_VALUE || action.invoice?.tax!=null || action.conflictingFields?.includes('tax')) return aggregate;
+  const components = (action.invoiceDetails?.taxes || []).filter(({type})=>/^(?:[ICS]GST|UTGST)$/.test(type));
+  const {subtotal,total,currency} = action.invoice || {};
+  // A component breakdown can be shown when its printed amounts reconcile.
+  // It never fills the aggregate tax field in the draft.
+  if (subtotal==null || total==null || components.length<2
+    || components.some(({amount})=>!Number.isFinite(amount) || amount<0)) return aggregate;
+  const minor = amount=>Math.round(amount*100);
+  if (components.reduce((sum,{amount})=>sum+minor(amount),minor(subtotal))!==minor(total)) return aggregate;
+  return components.map(({type,amount})=>`${type} ${displayMoney(amount,currency)}`).join(' · ');
 }
 
 export function offlineReviewClarification(action, {buttonsAvailable=false,maxLength=3790} = {}) {
@@ -200,10 +219,13 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
     OFFLINE_SUMMARY_LABELS.customerName+shown(invoice.clientName),
     OFFLINE_SUMMARY_LABELS.invoiceDate+shown(invoice.invoiceDate),
     OFFLINE_SUMMARY_LABELS.dueDate+shown(invoice.dueDate)+(fromCaption?OFFLINE_CAPTION_NOTE:''),
-    OFFLINE_SUMMARY_LABELS.tax+displayedAmount(action,'tax'),
+    OFFLINE_SUMMARY_LABELS.currency+shown(invoice.currency),
+    OFFLINE_SUMMARY_LABELS.tax+displayedTax(action),
     OFFLINE_SUMMARY_LABELS.total+displayedAmount(action,'total'),
-    ...(invoice.lineItems?.length ? [OFFLINE_SUMMARY_LABELS.lineItems+invoice.lineItems.length] : []),
   ];
+  const items = invoice.lineItems || [];
+  if (items.length) lines.push(OFFLINE_SUMMARY_LABELS.lineItems+items.length);
+  const itemPosition = lines.length;
   const missing = action.missingFields || [];
   const issues = action.validationIssues || [];
   if (issues.includes('OFFLINE_REVIEW_TOO_LONG')) {
@@ -219,9 +241,28 @@ export function offlineReviewClarification(action, {buttonsAvailable=false,maxLe
   if (action.stage==='proposal') {
     lines.push(OFFLINE_REVIEW_READY);
   } else lines.push(OFFLINE_DRAFT_DETAIL_PROMPTS.cancel);
-  const summary=lines.join('\n');
-  const rendered=buttonsAvailable ? summary : offlineReviewTextFallback(summary);
-  return rendered.length>maxLength?OFFLINE_REVIEW_TOO_LONG:rendered;
+  const render = () => {
+    const summary = lines.join('\n');
+    return buttonsAvailable ? summary : offlineReviewTextFallback(summary);
+  };
+  // Keep all required fields and action prompts in the WhatsApp list body.
+  // Include whole item rows as space allows so a price is never cut in half.
+  for (const [index,item] of items.entries()) {
+    const details = [
+      item.quantity == null ? null : `qty ${item.quantity}`,
+      item.unitPrice == null ? null : `rate ${item.unitPrice}`,
+      item.amount == null ? null : `amount ${item.amount}`,
+    ].filter(Boolean);
+    const row = `• ${shown(item.description)}${details.length ? ' · '+details.join(' · ') : ''}`;
+    lines.splice(itemPosition+index,0,row);
+    if (render().length>maxLength) {
+      lines.splice(itemPosition+index,1,`+${items.length-index} more line items`);
+      if (render().length>maxLength) lines.splice(itemPosition+index,1);
+      break;
+    }
+  }
+  const rendered = render();
+  return rendered.length>maxLength ? OFFLINE_REVIEW_TOO_LONG : rendered;
 }
 
 export function offlineCorrectionInputIssue(message, {parseCorrection,clock}={}) {
@@ -258,9 +299,7 @@ export function correctOfflineReview(action, message, {parseCorrection, clock, m
   if (!changes && isSupportedCurrency(currency)) changes = {currency};
   if (!changes && /^(?:set|change) invoice number (?:to )?[A-Za-z0-9][A-Za-z0-9/_.-]{0,99}$/i.test(message))
     changes = {invoiceNumber:message.trim().split(/\s+/).at(-1)};
-  if (offlineDirectionEvidence(message)) changes = {...changes, direction:'receivable'};
-  else if(!changes && action.invoice.direction==='receivable' && !OFFLINE_CONFIRMATION_REPLY.test(message) && !OFFLINE_CANCEL_REPLY.test(message))
-    changes={direction:'uncertain'};
+  if (action.invoice.direction!=='receivable' && offlineDirectionEvidence(message)) changes = {...changes, direction:'receivable'};
   if (!changes || Object.keys(changes).some(key => !Object.values(keys).includes(key))
     || Object.values(changes).some(value => value == null || value === '')) return null;
   const invoice = {...action.invoice, ...changes};

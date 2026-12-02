@@ -1367,10 +1367,6 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
       case 'readInvoiceAttachment': {
         await active();
         if(!media&&!mediaError)return {ok:false,code:'INVALID',message:'There is no image or PDF attached to this message.'};
-        if(mediaError)return {ok:false,code:'UNAVAILABLE',message:'I couldn’t load the attachment. Send the photo or PDF again. Nothing was saved.'};
-        const settings=await supabase.from('workspace_settings').select('*')
-          .eq('workspace_id',scope.workspaceId).maybeSingle();
-        if(settings?.error)throw Object.assign(new Error(),{code:'UNAVAILABLE'});
         let token=null;
         if(typeof pending?.beginInvoiceReview==='function'&&typeof pending?.transitionInvoiceReview==='function'){
           if(pendingAtStart?.action&&pendingAtStart.action.type!=='invoice_review_draft'
@@ -1378,8 +1374,19 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
           token=await pending.beginInvoiceReview({...scope});
           if(token?.action?.stage==='saving')return {ok:false,code:'PENDING',message:'The previous invoice is still being saved. No new review was started.'};
         }
-        let extracted;
-        try{extracted=await extractOfflineAttachment({...media,businessName:settings?.data?.business_name||'',signal,deadlineAt,logger});}
+        if(mediaError){
+          if(token?.id!=null)await pending.transitionInvoiceReview({...token,...scope,fromStage:'extracting',
+            action:{...token.action,stage:'canceled',extractionRoute:'offline',sourceMessageId:messageId}});
+          return {ok:false,code:'UNAVAILABLE',message:'I couldn’t load the attachment. Send the photo or PDF again. Nothing was saved.'};
+        }
+        let extracted, workspace;
+        try{
+          const settings=await supabase.from('workspace_settings').select('*')
+            .eq('workspace_id',scope.workspaceId).maybeSingle();
+          if(settings?.error)throw Object.assign(new Error(),{code:'UNAVAILABLE'});
+          workspace=settings?.data;
+          extracted=await extractOfflineAttachment({...media,businessName:workspace?.business_name||'',signal,deadlineAt,logger});
+        }
         catch(error){
           const offline=localInvoiceReview;
           if(!offline&&!Object.hasOwn(INVOICE_IMAGE_REPLIES,error?.code||''))throw error;
@@ -1394,7 +1401,7 @@ export function createOwnerSafetyTools({supabase, scope, ownerStore, pending, pe
         await active();
         let retainedReview=null;
         if(token?.id!=null&&token.action?.stage==='extracting'){
-          let draft=localInvoiceReview||extracted?.extractionRoute==='offline'?offlineReviewDraft(extracted,messageId,{ownerMessage:message,messageTimestamp:scope.messageTimestamp,timezone:settings?.data?.default_timezone || 'Asia/Kolkata'}):reviewDraft(extracted,messageId);
+          let draft=localInvoiceReview||extracted?.extractionRoute==='offline'?offlineReviewDraft(extracted,messageId,{ownerMessage:message,messageTimestamp:scope.messageTimestamp,timezone:workspace?.default_timezone || 'Asia/Kolkata'}):reviewDraft(extracted,messageId);
           if(!draft.missingFields.length&&!draft.validationIssues?.length){
             try{const {missingDueDate,...validated}=validateAssistantInvoice(draft.invoice);draft={...draft,invoice:validated,stage:'proposal'};}
             catch{ /* Preserve extracted facts for an explicit review; never save invalid totals. */ }

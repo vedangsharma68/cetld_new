@@ -69,7 +69,7 @@ async function fixture({bytes=sample,classification='single_invoice',caption='lo
         return Response.json({messages:[{id:'wamid.qa-outbound-'+sent.length}]});
       }
       graph.push(url.pathname);assert.notEqual(options.method,'POST');
-      if(downloadFails)return new Response('',{status:503});
+      if(downloadFails||url.pathname.endsWith('/qa-unavailable'))return new Response('',{status:503});
       return Response.json({url:'https://qa-media.test/invoice.jpg',mime_type:'image/jpeg'});
     }
     if(url.hostname==='qa-media.test')return new Response(bytes,{headers:{'content-type':'image/jpeg'}});
@@ -108,7 +108,7 @@ async function fixture({bytes=sample,classification='single_invoice',caption='lo
     assert.equal(sent.length,before+1,JSON.stringify(f.errors));
     return sent.at(-1);
   };
-  const photo=()=>({type,[type]:{id:'qa-media',mime_type:type==='sticker'?'image/webp':'image/jpeg',caption}});
+  const photo=(attachmentCaption=caption)=>({type,[type]:{id:'qa-media',mime_type:type==='sticker'?'image/webp':'image/jpeg',caption:attachmentCaption}});
   try{
   const first=await sendInbound(photo(),{id:'wamid.qa-photo'});
   const answer=first.interactive?.body.text||first.text?.body||first.body;
@@ -232,6 +232,8 @@ test('first photo sends a signed Meta list and every choice works through the we
     const first=rows(f.first);
     assert.deepEqual(first.map(row=>row.title),['Edit customer','Edit date','Edit amount','Issued by me','Received from a supplier']);
     assert.match(f.answer,/Customer: Shiv Engineering[\s\S]*Total: INR 4490[\s\S]*Line items: 2/);
+    assert.match(f.answer,/Currency: INR\n💰 Tax: INR 684\.9/);
+    assert.match(f.answer,/Taparia Universal Tool Kit · qty 1 · rate 1270 · amount 1270/);
     const initial=await draft();
     assert.deepEqual(initial.action.missingFields,['direction']);
     const {owner_action_ref:ref}= (await f.db.query("select owner_action_ref from whatsapp_messages where idempotency_key='reply:wamid.qa-photo'")).rows[0];
@@ -255,11 +257,35 @@ test('first photo sends a signed Meta list and every choice works through the we
     assert.equal(proposal.action.invoice.direction,'receivable');
     assert.deepEqual(proposal.action.invoiceDetails,initial.action.invoiceDetails);
     assert.equal(f.ocrCalls,1);
+    const refreshed=await text('Show the invoice review');
+    assert.equal(rows(refreshed)[0].title,'Confirm');
+    assert.doesNotMatch(refreshed.interactive.body.text,/Did you issue this invoice/);
+    assert.equal((await draft()).version,proposal.version);
     const expired=await tap(first[3]);
     assert.match(expired.text.body,/expired or changed/);
+    const replacementId='wamid.qa-replacement-photo';
+    const replacement=await f.sendInbound(f.photo('set due date to November 10'),{id:replacementId});
+    const supplierRows=rows(replacement);
+    const fresh=await draft();
+    assert.notEqual(fresh.id,proposal.id);
+    assert.equal(fresh.action.sourceMessageId,replacementId);
+    assert.equal(fresh.action.invoice.direction,'uncertain');
+    assert.equal(fresh.action.invoice.dueDate,null);
+    assert.match((await tap(ready[0])).text.body,/expired or changed/);
+    assert.match((await text('I received it')).text.body,/supplier invoice/);
+    assert.equal((await draft()).action.stage,'canceled');
+    assert.match((await tap(supplierRows[3])).text.body,/expired or changed/);
+    const cancelRows=rows(await f.sendInbound(f.photo()));
+    assert.equal(cancelRows[3].title,'Issued by me');
     assert.match((await text('cancel')).text.body,/canceled/i);
-    const supplierRows=rows(await f.sendInbound(f.photo()));
-    assert.match((await tap(supplierRows[4])).text.body,/supplier invoice/);
+    const beforeFailedPhoto=rows(await f.sendInbound(f.photo('We issued this invoice')));
+    const unavailable=f.photo();
+    unavailable.image.id='qa-unavailable';
+    assert.match((await f.sendInbound(unavailable)).text.body,/couldn’t load the attachment/);
+    assert.equal((await draft()).action.stage,'canceled');
+    assert.match((await tap(beforeFailedPhoto[0])).text.body,/expired or changed/);
+    const signedSupplierRows=rows(await f.sendInbound(f.photo()));
+    assert.match((await tap(signedSupplierRows[4])).text.body,/supplier invoice/);
     assert.equal((await f.db.query('select count(*)::int n from invoices')).rows[0].n,0);
 
     const issuedRows=rows(await f.sendInbound(f.photo()));

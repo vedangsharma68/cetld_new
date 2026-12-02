@@ -771,3 +771,26 @@ test('new glyph readings require independent printed words or monetary arithmeti
   assert.equal((await readOcr(text.replace('679.50','% 679.51'))).tax.value,null);
   for (const glyph of ['Rs','₹']) assert.equal((await readOcr(noisyGstOcr({glyph}))).total.value,4455,glyph);
 });
+
+test('grouped GST headers bind printed component rates and amounts to the tax footer',async()=>{
+  const row = cells=>cells.reduce((line,[column,value])=>line.padEnd(column)+value,'');
+  const summary=[
+    row([[0,'HSN/SAC'],[12,'Taxable Value'],[35,'CGST'],[57,'SGST'],[76,'Total Tax Amount']]),
+    row([[30,'Rate'],[42,'Amount'],[52,'Rate'],[65,'Amount']]),
+    row([[0,'8205'],[12,'100.00'],[30,'9%'],[42,'9.00'],[52,'9%'],[65,'9.00'],[76,'18.00']]),
+    row([[0,'Total'],[12,'100.00'],[42,'9.00'],[65,'9.00'],[76,'18.00']]),
+  ];
+  const text=['Invoice No: GST-92','Billed To: Juniper Tools','Invoice Date: 2026-10-21',
+    'Description HSN Qty Rate Taxable Value','Bench Clamp 8205 2 Rs. 50.00 Rs. 100.00',
+    'Invoice Total: 118.00',...summary].join('\n');
+  const result=await readOcr(text);
+  assert.equal(result.currency.value,'INR');
+  assert.equal(result.tax.value,18);
+  assert.equal(result.total.value,118);
+  assert.deepEqual(result.invoiceDetails.taxSummary[0].taxes,[
+    {type:'CGST',rate:9,amount:9},{type:'SGST',rate:9,amount:9},
+  ]);
+  assert.equal((await readOcr(text.replace(/18\.00$/,'19.00'))).tax.value,null);
+  const competing = text.replace('Invoice Total:','Tax Amount: 19.00\nInvoice Total:');
+  assert.equal((await readOcr(competing,text)).tax.value,null);
+});
