@@ -1,5 +1,7 @@
 # Read-only snapshot inventory and candidate reconciliation
 
+This documents the earlier snapshot-transfer rehearsal. The active release uses the [clean-slate runbook](cutover-runbook.md) and [read-only wipe counts](legacy-wipe-plan.md).
+
 Run the commands from the candidate checkout with its locked dependencies installed. Use credentials from the operator’s secret store and save the reports to a restricted directory. The reports contain aggregate counts and SHA-256 checksums, plus schema, table and bucket names. Keep even these reports out of the repository.
 
 ## 1. Inventory the legacy source

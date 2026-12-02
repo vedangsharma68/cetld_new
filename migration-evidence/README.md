@@ -1,5 +1,7 @@
 # Migration work in progress
 
+Current release path is a [clean-slate cutover](cutover-runbook.md) with a [separately authorized legacy wipe](legacy-wipe-plan.md). The earlier migration checkpoints below are reference evidence.
+
 Isolated local branch, base ff066b664d2750638e63adba8b64be1a8290c3b9. No live effect or cutover authority. Source inventory is regex-based and includes tests, not a definitive list of active browser calls.
 
 Customers replaces students by explicit user confirmation. Legacy src/app retained under legacy for reference, not served by Next. Other legacy root handlers, scripts and tests remain temporarily for migration inventory. No claim that remaining modules are migrated.

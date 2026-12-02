@@ -1,0 +1,613 @@
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import postgres from "postgres";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import {
+  recordFreshFixtureServiceConsent,
+  registerFreshFixtureRecipients,
+} from "../../scripts/migration/fresh-whatsapp-fixture";
+import { expectedLegacyTables } from "../../scripts/migration/expected-legacy-tables";
+import { readWipeCounts } from "../../scripts/migration/legacy-wipe-counts";
+import { documentWithText } from "../fixtures/invoice-document.mjs";
+import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
+import {
+  GET as verifyWebhook,
+  POST as postWebhook,
+} from "@/app/api/whatsapp/route";
+import { customers, invoices, users, workspaces } from "@/server/db/schema";
+import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
+import { setFixtureDeliveryPaused } from "@/server/modules/workers/delivery-control";
+import { readFixtureInvoiceFile } from "@/server/modules/workers/invoice-files";
+import { runWorker } from "@/server/modules/workers/runtime";
+import {
+  consentEvidence,
+  inbox,
+  mediaFixtures,
+  outbox,
+  receipts,
+  recipients,
+  reminders,
+  retainedQueue,
+  reviewConfirmations,
+  suppressions,
+} from "@/server/modules/workers/schema";
+
+const mail = vi.hoisted(() => ({ send: vi.fn(), assertReady: vi.fn() }));
+vi.mock("@/server/lib/verification-mail", () => ({ verificationMailer: mail }));
+
+let pg: Awaited<ReturnType<typeof createNativePostgresFixture>> | undefined;
+let worker: ReturnType<typeof openWorkerDatabase> | undefined;
+let appSql: ReturnType<typeof postgres> | undefined;
+let db: WorkerDb;
+
+const account = {
+  email: "new-owner@example.test",
+  name: "First Run Owner",
+  businessName: "First Run Business",
+  password: "fresh-fixture-password-only",
+};
+const ownerPhone = "+12025550141";
+const customerPhone = "+12025550142";
+const webhook = "http://localhost:3000/api/whatsapp";
+const callbackSecret = "fresh-fixture-callback-signature-only";
+const verifyToken = "fresh-fixture-provider-challenge-only";
+
+beforeAll(async () => {
+  const require = createRequire(import.meta.url);
+  const entry = require.resolve(
+    `@embedded-postgres/${process.platform}-${process.arch}`,
+  );
+  execFileSync(process.execPath, [
+    resolve(entry, "../../scripts/hydrate-symlinks.js"),
+  ]);
+  const listener = createServer();
+  await new Promise<void>((done, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", done);
+  });
+  const address = listener.address();
+  await new Promise<void>((done, reject) =>
+    listener.close((error) => (error ? reject(error) : done())),
+  );
+  if (!address || typeof address === "string")
+    throw new Error("No loopback port");
+  pg = await createNativePostgresFixture({ port: address.port });
+  await pg.initialise();
+  await pg.start();
+  const base = `postgresql://postgres:local-fixture-only@127.0.0.1:${address.port}`;
+  const admin = postgres(`${base}/postgres`);
+  try {
+    await admin`create database cetld_workers_test`;
+  } finally {
+    await admin.end();
+  }
+  const dsn = `${base}/cetld_workers_test`;
+  for (const [name, value] of Object.entries({
+    NEWAPP_WORKER_DATABASE_URL: dsn,
+    APP_ENV: "test",
+    DISPATCH_ENABLED: "false",
+    NEWAPP_WORKER_INBOUND: "true",
+    NEWAPP_WORKER_OUTBOUND: "true",
+    NEWAPP_WORKER_REMINDERS: "true",
+    NEWAPP_WORKER_SCHEDULER: "true",
+    NEWAPP_WORKER_INVOICE_SAVE: "true",
+    NEWAPP_WORKER_INVOICE_ACTIONS: "true",
+    NEWAPP_WORKER_ACCOUNTING: "false",
+    NEWAPP_WORKER_PRIVATE_BUCKET: "false",
+    NEWAPP_WHATSAPP_APP_SECRET: callbackSecret,
+    NEWAPP_WHATSAPP_VERIFY_TOKEN: verifyToken,
+    NEWAPP_WHATSAPP_WABA_ID: "3141592653",
+    NEWAPP_WHATSAPP_PHONE_NUMBER_ID: "2718281828",
+  }))
+    vi.stubEnv(name, value);
+  worker = openWorkerDatabase(process.env);
+  db = worker.db;
+  await migrate(db, { migrationsFolder: "src/server/db/migrations" });
+  await migrate(db, {
+    migrationsFolder: "src/server/modules/workers/migrations",
+    migrationsSchema: "worker_fixture_history",
+  });
+  // The app connection normally comes from its fixed pooler ports. Point the
+  // app repositories at the same native database as the worker fixture.
+  appSql = postgres(dsn, { prepare: false });
+  const appDb = drizzle(appSql, { schema: await import("@/server/db/schema") });
+  vi.doMock("@/server/db/client", () => ({ db: appDb, sql: appSql }));
+}, 45_000);
+
+afterAll(async () => {
+  try {
+    await Promise.all([appSql?.end({ timeout: 2 }), worker?.close()]);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await pg?.stop();
+  }
+});
+
+function signed(value: Record<string, unknown>, phoneNumberId = "2718281828") {
+  const body = JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "3141592653",
+        changes: [
+          {
+            field: "messages",
+            value: { metadata: { phone_number_id: phoneNumberId }, ...value },
+          },
+        ],
+      },
+    ],
+  });
+  const digest = createHmac("sha256", callbackSecret)
+    .update(body)
+    .digest("hex");
+  return new Request(webhook, {
+    method: "POST",
+    body,
+    headers: { "x-hub-signature-256": `sha256=${digest}` },
+  });
+}
+
+function textMessage(phone: string, body: string) {
+  return {
+    id: randomUUID(),
+    from: phone.slice(1),
+    type: "text",
+    text: { body },
+  };
+}
+
+function authRequest(path: string, body: unknown) {
+  return new Request(`http://localhost:3000/api/v1/auth/${path}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: {
+      "content-type": "application/json",
+      origin: "http://localhost:3000",
+    },
+  });
+}
+
+it("boots a new owner and customer from empty migrations and rehearses signed intake, exact save, fake delivery, opt-out and rollback", async () => {
+  const network = vi.fn(() => {
+    throw new Error("Network disabled for fresh-install smoke");
+  });
+  vi.stubGlobal("fetch", network);
+  expect(await db.select().from(users)).toEqual([]);
+  expect(await db.select().from(workspaces)).toEqual([]);
+  expect(await db.select().from(customers)).toEqual([]);
+  expect(await db.select().from(invoices)).toEqual([]);
+  expect(await db.select().from(retainedQueue)).toEqual([]);
+  expect(await db.select().from(receipts)).toEqual([]);
+
+  const { POST: signup } = await import("@/app/api/v1/auth/signup/route");
+  const { POST: verify } = await import("@/app/api/v1/auth/verify-email/route");
+  const { authService } = await import("@/server/modules/auth/auth.service");
+  const { workspaceService } =
+    await import("@/server/modules/workspaces/workspaces.service");
+  const { customerService } =
+    await import("@/server/modules/customers/customers.service");
+  const { invoiceService } =
+    await import("@/server/modules/invoices/invoices.service");
+  const context = { params: Promise.resolve({}) };
+  expect((await signup(authRequest("signup", account), context)).status).toBe(
+    200,
+  );
+  expect(mail.send).toHaveBeenCalledExactlyOnceWith(
+    account.email,
+    expect.any(String),
+  );
+  const token = mail.send.mock.calls[0][1];
+  expect(
+    await authService.credentials(account.email, account.password),
+  ).toBeNull();
+  expect(
+    (
+      await verify(
+        authRequest("verify-email", { token, password: account.password }),
+        context,
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await verify(
+        authRequest("verify-email", { token, password: account.password }),
+        context,
+      )
+    ).status,
+  ).toBe(403);
+  const owner = await authService.credentials(account.email, account.password);
+  expect(owner).toMatchObject({ email: account.email });
+  const ownerId = owner!.id;
+  const workspacesForOwner = await workspaceService.listForUser(ownerId);
+  expect(workspacesForOwner).toMatchObject([
+    { name: account.businessName, role: "owner" },
+  ]);
+  const workspaceId = workspacesForOwner[0].id;
+  const customer = await customerService.create(ownerId, {
+    workspaceId,
+    name: "First Run Customer",
+    phone: customerPhone,
+  });
+
+  vi.stubEnv("NEWAPP_WHATSAPP_FIXTURE_WORKSPACE_ID", workspaceId);
+  vi.stubEnv("NEWAPP_WHATSAPP_WEBHOOK", "false");
+  const challenge = () =>
+    new Request(
+      `${webhook}?hub.mode=subscribe&hub.verify_token=${verifyToken}&hub.challenge=67890`,
+    );
+  expect((await verifyWebhook(challenge())).status).toBe(404);
+  vi.stubEnv("NEWAPP_WHATSAPP_WEBHOOK", "true");
+  expect(await (await verifyWebhook(challenge())).text()).toBe("67890");
+  const unsigned = signed({ messages: [textMessage(customerPhone, "ping")] });
+  unsigned.headers.delete("x-hub-signature-256");
+  expect((await postWebhook(unsigned)).status).toBe(403);
+
+  const bind = {
+    workspaceId,
+    ownerId,
+    ownerPhone,
+    customerId: customer.id,
+    customerPhone,
+  };
+  await expect(
+    registerFreshFixtureRecipients(process.env, {
+      ...bind,
+      ownerId: randomUUID(),
+    }),
+  ).rejects.toThrow(/OWNER_UNVERIFIED/);
+  await expect(
+    registerFreshFixtureRecipients(process.env, {
+      ...bind,
+      customerPhone: "+12025550143",
+    }),
+  ).rejects.toThrow(/CUSTOMER_UNVERIFIED/);
+  expect(await db.select().from(recipients)).toEqual([]);
+  const bindings = await registerFreshFixtureRecipients(process.env, bind);
+  expect(
+    (
+      await postWebhook(
+        signed({ messages: [textMessage(customerPhone, "ping")] }, "0000"),
+      )
+    ).status,
+  ).toBe(200);
+  expect(await db.select().from(inbox)).toEqual([]);
+  const consent = {
+    workspaceId,
+    customerRecipientId: bindings.customerRecipientId,
+    customerPhone,
+  };
+
+  async function submit(message: Record<string, unknown>) {
+    expect((await postWebhook(signed({ messages: [message] }))).status).toBe(
+      200,
+    );
+  }
+  async function processReply(
+    message: Record<string, unknown>,
+    recipientId: string,
+  ) {
+    const present = new Set(
+      (await db.select({ id: inbox.id }).from(inbox)).map((row) => row.id),
+    );
+    await submit(message);
+    await runWorker("inbound", process.env);
+    const fresh = (
+      await db.select().from(inbox).where(eq(inbox.recipientId, recipientId))
+    ).filter((row) => !present.has(row.id));
+    expect(fresh).toHaveLength(1);
+    return fresh[0];
+  }
+  async function fakeSend(eventId: string) {
+    expect(await runWorker("outbound", process.env)).toMatchObject({
+      mode: "dry-run",
+    });
+    expect(
+      await runWorker("outbound", process.env, { fakeSend: true }),
+    ).toMatchObject({ sent: 1 });
+    const [row] = await db.select().from(outbox).where(eq(outbox.key, eventId));
+    expect(row.state).toBe("sent");
+    return { id: row.id, wamid: `fixture-wamid.${row.id}` };
+  }
+
+  const file = documentWithText(
+    [
+      "Tax Invoice",
+      "Invoice No.: FRESH-1001",
+      "Invoice Date: 2025-11-01",
+      "Due Date: 2025-11-15",
+      "Bill To: First Run Customer",
+      "Subtotal: INR 3805.00",
+      "IGST: INR 684.90",
+      "Total: INR 4489.90",
+    ].join("\n"),
+  );
+  const sha256 = createHash("sha256").update(file).digest("hex");
+  const mediaId = "fresh-first-invoice";
+  await db.insert(mediaFixtures).values({
+    workspaceId,
+    recipientId: bindings.ownerRecipientId,
+    mediaId,
+    mimeType: "application/pdf",
+    bytes: file,
+    originalFileName: "fresh-original.pdf",
+  });
+  const uploaded = await processReply(
+    {
+      id: randomUUID(),
+      from: ownerPhone.slice(1),
+      type: "document",
+      document: {
+        id: mediaId,
+        mime_type: "application/pdf",
+        filename: "fresh-original.pdf",
+      },
+    },
+    bindings.ownerRecipientId,
+  );
+  expect(uploaded.replyText).toMatch(/INR 4489\.9/);
+  await fakeSend(uploaded.id);
+  const issued = await processReply(
+    textMessage(ownerPhone, "Issued by me"),
+    bindings.ownerRecipientId,
+  );
+  const reviewReceipt = await fakeSend(issued.id);
+  const confirmButton = issued.replyButtons?.find(
+    (button) => button.title === "Confirm",
+  );
+  expect(confirmButton).toBeDefined();
+  const confirmation = {
+    id: randomUUID(),
+    from: ownerPhone.slice(1),
+    type: "interactive",
+    context: { id: reviewReceipt.wamid },
+    interactive: {
+      type: "list_reply",
+      list_reply: { id: confirmButton!.id, title: "Confirm" },
+    },
+  };
+  const saved = await processReply(confirmation, bindings.ownerRecipientId);
+  expect(saved.replyText, saved.errorCode ?? "save reply").toBe(
+    "Invoice saved in the test workspace.",
+  );
+  await fakeSend(saved.id);
+  await submit(confirmation);
+  await runWorker("inbound", process.env);
+  expect(await db.select().from(reviewConfirmations)).toHaveLength(1);
+  const [invoice] = await db.select().from(invoices);
+  expect(await invoiceService.detail(ownerId, invoice.id)).toMatchObject({
+    workspaceId,
+    ownerId,
+    customerId: customer.id,
+    invoiceNumber: "FRESH-1001",
+    amount: "4489.90",
+    amountPaid: "0.00",
+    currency: "INR",
+    financialStatus: "draft",
+  });
+  expect(invoice).toMatchObject({
+    followupState: "paused",
+    metadata: { tax: 684.9, subtotal: 3805 },
+  });
+  expect(
+    await readFixtureInvoiceFile(process.env, {
+      workspaceId,
+      invoiceId: invoice.id,
+      userId: ownerId,
+    }),
+  ).toMatchObject({
+    sha256,
+    bytes: file,
+    originalFileName: "fresh-original.pdf",
+  });
+
+  const status = () => textMessage(customerPhone, "invoice status FRESH-1001");
+  const customerReply = (message: Record<string, unknown>) =>
+    processReply(message, bindings.customerRecipientId);
+  expect(await customerReply(status())).toMatchObject({
+    errorCode: "CONSENT_UNVERIFIED",
+    replyText: null,
+  });
+  await recordFreshFixtureServiceConsent(process.env, consent);
+  expect(await db.select().from(consentEvidence)).toMatchObject([
+    { categories: ["customer_service"] },
+  ]);
+  const draft = await customerReply(status());
+  expect(draft.errorCode).toBe("INVOICE_REFERENCE_UNAVAILABLE");
+  expect(draft.replyText).not.toMatch(/FRESH-1001|4489\.90/);
+  await fakeSend(draft.id);
+
+  // In this smoke the candidate can save a draft. Simulate the separate
+  // approved issuance boundary only in the disposable database.
+  await db
+    .update(invoices)
+    .set({ financialStatus: "sent" })
+    .where(eq(invoices.id, invoice.id));
+  const eligible = await customerReply(status());
+  expect(eligible.replyText).toMatch(/INR 4489\.90/);
+  const customerReceipt = await fakeSend(eligible.id);
+  const observed = signed({
+    statuses: [
+      {
+        id: customerReceipt.wamid,
+        status: "delivered",
+        recipient_id: customerPhone.slice(1),
+      },
+    ],
+  });
+  expect((await postWebhook(observed)).status).toBe(200);
+  await runWorker("inbound", process.env);
+  expect(
+    await db
+      .select()
+      .from(receipts)
+      .where(eq(receipts.outboxId, customerReceipt.id)),
+  ).toMatchObject([{ deliveryStatus: "delivered" }]);
+
+  const queued = await customerReply(status());
+  await setFixtureDeliveryPaused(process.env, true);
+  expect(
+    await runWorker("scheduler", process.env, { fakeSend: true }),
+  ).toMatchObject({ status: "paused" });
+  expect(
+    await db.select().from(outbox).where(eq(outbox.key, queued.id)),
+  ).toMatchObject([{ state: "queued" }]);
+  await submit(textMessage(customerPhone, "STOP"));
+  expect(
+    await db
+      .select()
+      .from(suppressions)
+      .where(eq(suppressions.phone, customerPhone)),
+  ).toHaveLength(1);
+  await expect(
+    recordFreshFixtureServiceConsent(process.env, consent),
+  ).rejects.toThrow(/CONSENT_CONTEXT_INVALID/);
+  await setFixtureDeliveryPaused(process.env, false);
+  await runWorker("scheduler", process.env, { fakeSend: true });
+  const [blocked] = await db
+    .select()
+    .from(outbox)
+    .where(
+      and(
+        eq(outbox.key, queued.id),
+        eq(outbox.recipientId, bindings.customerRecipientId),
+      ),
+    );
+  expect(blocked).toMatchObject({
+    state: "blocked",
+    errorCode: "CONSENT_REVOKED",
+  });
+  expect(await db.select().from(reminders)).toEqual([]);
+  expect(await db.select().from(retainedQueue)).toEqual([]);
+  expect(await db.select().from(invoices)).toHaveLength(1);
+  expect(network).not.toHaveBeenCalled();
+}, 30_000);
+
+it("previews the legacy wipe without changes and verifies only an empty, matching synthetic scope", async () => {
+  const url = new URL(process.env.NEWAPP_WORKER_DATABASE_URL!);
+  url.pathname = "/postgres";
+  const admin = postgres(url.toString());
+  try {
+    await admin`create database cetld_legacy_wipe_test`;
+  } finally {
+    await admin.end();
+  }
+  url.pathname = "/cetld_legacy_wipe_test";
+  const dsn = url.toString();
+  const legacy = postgres(dsn);
+  const evidenceDirectory = await mkdtemp(
+    join(tmpdir(), "cetld-wipe-fixture-"),
+  );
+  const beforePath = join(evidenceDirectory, "before.json");
+  const execute = promisify(execFile);
+  const run = (...args: string[]) =>
+    execute(
+      process.execPath,
+      ["--import", "tsx", "scripts/migration/plan-legacy-wipe.ts", ...args],
+      {
+        env: {
+          ...process.env,
+          CETLD_LEGACY_WIPE_DSN: dsn,
+          CETLD_LEGACY_WIPE_PROJECT: "loopback",
+        },
+      },
+    );
+  try {
+    for (const schema of ["app", "auth", "storage"])
+      await legacy`create schema ${legacy(schema)}`;
+    for (const name of expectedLegacyTables) {
+      const [schema, table] = name.split(".");
+      await legacy`create table ${legacy(schema)}.${legacy(table)} (id bigint primary key)`;
+    }
+    await legacy`create table auth.schema_migrations (version bigint primary key)`;
+    await legacy`create table auth.sessions (id bigint primary key references auth.users(id))`;
+    await legacy`create table storage.buckets (id text primary key, public boolean not null)`;
+    await legacy`create table storage.objects (id bigint primary key, bucket_id text)`;
+    await legacy`insert into auth.schema_migrations values (1)`;
+    await legacy`insert into auth.users values (1)`;
+    await legacy`insert into auth.sessions values (1)`;
+    await legacy`insert into public.invoices values (9007199254740993)`;
+    await legacy`insert into storage.buckets values ('invoice-files',false),('whatsapp-delivery-private',false)`;
+    await legacy`insert into storage.objects values (1,'invoice-files')`;
+    await expect(readWipeCounts(dsn, "different")).rejects.toThrow(
+      /explicit legacy project/,
+    );
+    const before = (await run("before")).stdout;
+    expect(before).not.toContain("9007199254740993");
+    const capture = JSON.parse(before);
+    expect(capture.counts.tables).toContainEqual({
+      name: "public.invoices",
+      count: "1",
+      disposition: "clear",
+    });
+    expect(capture.counts.buckets).toContainEqual({
+      name: "invoice-files",
+      count: "1",
+      public: false,
+    });
+    expect(capture.executionAuthorized).toBe(false);
+    await writeFile(beforePath, before, { mode: 0o600 });
+    await expect(run("after", beforePath)).rejects.toMatchObject({ code: 2 });
+
+    // Simulated deletion in the disposable database only. The bundled command
+    // never issues these statements or uses the Storage or Auth API.
+    await legacy.begin(async (tx) => {
+      await tx`delete from auth.sessions`;
+      await tx`delete from auth.users`;
+      await tx`delete from public.invoices`;
+      await tx`delete from storage.objects`;
+    });
+    const after = JSON.parse((await run("after", beforePath)).stdout);
+    expect(after.countsVerified).toBe(true);
+    expect(after.tables).toEqual(
+      expect.arrayContaining([
+        {
+          name: "public.invoices",
+          before: "1",
+          after: "0",
+          disposition: "clear",
+          verified: true,
+        },
+        {
+          name: "auth.schema_migrations",
+          before: "1",
+          after: "1",
+          disposition: "service-metadata",
+          verified: true,
+        },
+      ]),
+    );
+    expect(after.buckets).toContainEqual({
+      name: "invoice-files",
+      before: "1",
+      after: "0",
+      verified: true,
+    });
+
+    await legacy`create table app.unreviewed (value text)`;
+    await legacy`insert into storage.objects values (12,'uncatalogued')`;
+    await expect(run("after", beforePath)).rejects.toMatchObject({
+      code: 2,
+      stdout: expect.stringContaining('"storageCountsDisagree": true'),
+    });
+    const attempted = await run("apply").catch((error) => error);
+    expect(attempted).toMatchObject({ code: 1, stdout: "" });
+    expect(
+      await legacy`select count(*)::text from auth.schema_migrations`,
+    ).toEqual([{ count: "1" }]);
+  } finally {
+    await legacy.end();
+    await rm(evidenceDirectory, { recursive: true, force: true });
+  }
+}, 20_000);

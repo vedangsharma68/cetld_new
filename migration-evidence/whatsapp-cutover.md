@@ -1,4 +1,6 @@
-# Next.js WhatsApp cutover gates
+# Next.js WhatsApp worker rehearsals
+
+Use the [clean-slate cutover runbook](cutover-runbook.md) for release. The snapshot and mapper sections below record earlier synthetic rehearsals. A fresh install uses new bindings and imports zero legacy rows.
 
 The Next app's `/api/whatsapp` route and existing worker ticks form an isolated rehearsal of Meta intake. The route requires `APP_ENV=test`, both intake flags, fixture signing and verification tokens, and an explicit fixture workspace. The worker connection uses only the literal loopback DSN for `cetld_workers_test`. Vercel deployments and automatic crons are disabled in the candidate configuration.
 
@@ -29,17 +31,14 @@ The Next app's `/api/whatsapp` route and existing worker ticks form an isolated 
 5. Post signed status callbacks with the fixture recipient and `fixture-wamid.<outbox UUID>`. Recovery requires an independent fake acceptance for that same frame. Sent, failed, delivered and read callbacks deduplicate, and delivered or read evidence takes precedence over a late failure. An unproven callback leaves quarantine intact.
 6. Run the same scheduler command with `--pause` to rehearse rollback. The database fence stops new scheduling and fake sends. A callback backed by acceptance evidence can still reconcile while paused. Use `--resume` after restoring a matching revision. Rehearse with the integration tests by expiring a reserved lease and checking that it remains quarantined while fresh eligible work proceeds. Invoice rows and delivery evidence survive the pause and resume.
 
-## Synthetic snapshot transfer
+## Earlier synthetic snapshot transfer
 
 1. Start with an empty `cetld_workers_test` database with the app and fixture migrations installed. Use the authored snapshots in the [native worker test](../tests/migration/workers-postgres.test.ts) with `rehearseSyntheticTransfer`. Supply a core snapshot, one explicit WhatsApp snapshot per workspace, and a manifest of in-memory originals with their source paths and SHA-256 hashes.
 2. The operator transfers the supported core tables, identity and consent evidence, retained queue and invoice originals in one transaction. It compares destination counts and scoped IDs, exact decimal invoice, payment, reversal and reopening amounts, and private file IDs, references, byte lengths and SHA-256 hashes read back from PostgreSQL. It keeps ambiguous queue history held and checks that the runnable inbox, outbox, receipt and reminder tables are empty.
 3. Run `npm test -- tests/migration/workers-postgres.test.ts` to rehearse. The test proves that altered source bytes, an invalid queue binding and a one-cent destination discrepancy block the transfer. It also checks that a repeat transfer cannot overwrite a destination and that another workspace cannot read the copied file.
 
-## Remaining before the final switch
+## Remaining before the clean-slate switch
 
-1. Validate the mapping against the full range of legacy identity, consent, and queue records before approving any real export. The synthetic rehearsal now covers verified owner and customer mappings, consent categories, both suppression scopes, held queue work, and replay of retained inbound IDs. Define reconciliation and release procedures for every held delivery and open legacy action.
-2. Validate the production privacy snapshot source, full approved-template and reminder cadence catalog, media delivery, and real provider acceptance semantics. The isolated rehearsal now covers text and list service replies, approved scheduled reminders, status callbacks, ambiguous recovery, revision fencing, retry, and paused rollback. Production credentials, scheduler registration, and dispatch activation require separate authorization.
-3. Confirm the hosted file and accounting adapters against authorized isolated services, including MIME allowlists, private scope, exact tax and line-item mapping, and protected account and customer origin. Reconcile linked and unresolved records before allowing their effects.
-4. Reconcile a fresh, separately authorized snapshot to the [legacy inventory](legacy-snapshot-inventory.md). Resolve every held relation, object and pending effect using the [cutover and rollback runbook](cutover-runbook.md).
-5. Verify authorized Google and SMTP handshakes, the private bucket's original-file MIME allowlist and signed transfers, accounting reconciliation, and production-like scheduling on an isolated environment. Record independent parity and operational sign-off.
-6. Agree on a cutover and rollback window. Verify the frozen source and destination, drain old workers before enabling their replacements, and change the webhook, scheduler and traffic bindings in the approved order. Reconcile pending deliveries before enabling real sends.
+1. Approve and verify hosted signed intake, durable callback hold, exact sender bindings, fresh owner verification and customer consent provisioning. Prove the candidate's production database, privacy snapshot adapter, scheduler and transport with writes and sends fenced.
+2. Complete the isolated Google, SMTP and private bucket handshakes. Verify the eligible invoice issuance path, original media scope, approval catalog, accounting boundaries and exact amounts before enabling their respective effects.
+3. Follow the [clean-slate cutover and rollback runbook](cutover-runbook.md) and [legacy wipe plan](legacy-wipe-plan.md). Retire legacy leases and routing before enabling their replacements. Resolve late old delivery receipts on the frozen side and wipe only after rollback and retention approvals.
