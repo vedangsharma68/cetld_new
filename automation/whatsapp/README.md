@@ -16,3 +16,18 @@ suppression, and durable dispatch checks. See
 proof and delivery requirements. The signed webhook in `api/whatsapp.js` records
 events before acknowledgment and routes all responses through the same
 allowlist and feature-flag checks.
+
+## Offline invoice review
+
+A confirmable review uses one WhatsApp list with **Confirm**, **Edit customer**,
+**Edit date**, and **Edit amount**. Each row is signed for the current verified
+owner, phone, pending action version, and expiry. An edit selection gives the
+owner the existing typed correction syntax. It leaves the proposal untouched.
+After a correction, the owner confirms the new version. Typed confirmation,
+cancellation, and corrections also work when WhatsApp cannot deliver the list.
+
+Dispatch checks the serialized list and plain-text fallback against the same
+recipient snapshot. The snapshot keeps workspace-local restrictions and marks
+fixed product copy separately at dispatch, so aliases retained by another
+workspace cannot block that copy. Values in the review and dynamic customer
+template parameters remain subject to the privacy gate.

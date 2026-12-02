@@ -4,7 +4,8 @@ import {ordinaryPart,privateOriginStart} from '../../ai/private-value-matcher.mj
 import {createPrivateChatMemory} from '../../ai/private-chat-memory.mjs';
 import {createPrivateChatProvider, localReviewTurn, privateChatSpans, privateChatTopic, PRIVATE_CHAT_REPLY, CHAT_UNAVAILABLE_REPLY} from '../../ai/private-chat.mjs';
 import {invoiceReadQuestion, retainedInvoiceRowsAnswer, customerInvoiceRows} from './private-invoice-read.mjs';
-import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY} from '../../ai/offline-invoice-review.mjs';
+import {offlineReviewDraft, offlineReviewClarification, correctOfflineReview, offlineCorrectionInputIssue, OFFLINE_CANCEL_REPLY, OFFLINE_CONFIRMATION_REPLY, OFFLINE_SUPPLIER_REPLY_INPUT} from '../../ai/offline-invoice-review.mjs';
+import {OFFLINE_SUPPLIER_REPLY} from './public-reply-copy.mjs';
 import {normalizeOwnerPhone,PHONE_FORMAT_GUIDANCE} from './owner-phone.mjs';
 import {AIProvider, sanitizeModelSettings} from '../../ai/provider.mjs';
 import {createWhatsAppAssistantChannel} from '../../ai/whatsapp-channel.mjs';
@@ -55,6 +56,17 @@ export function invoiceReviewClarification(action) {
     action.missingFields?.includes('direction') ? 'Tell me whether your business issued the invoice.' : null,
     !moneyIssues && !details.length && !paymentReview && !action.missingFields?.includes('direction') ? 'Send a clearer photo so I can check the details.' : null,
     'Nothing was saved.'].filter(Boolean).join(' ');
+}
+
+export function invoiceReviewFailure(error, {review, extracted, messageId, offline, workspaceId, logger}) {
+  const failureCode = error?.code === 'OFFLINE_PDF_NO_TEXT' || Object.hasOwn(INVOICE_IMAGE_REPLIES, error?.code || '') ? error.code
+    : extracted ? 'INVOICE_REVIEW_UNAVAILABLE' : 'EXTRACTION_UNAVAILABLE';
+  const failureReason = error?.code === 'TIMEOUT' || error?.name === 'AbortError' ? 'TIMEOUT' : 'UNAVAILABLE';
+  const failureStatus = failureReason === 'TIMEOUT' ? 504
+    : Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
+  logger?.error?.('WhatsApp invoice review failed', {workspaceId, code: failureCode, reason: failureReason, status: failureStatus});
+  return {...(review || reviewDraft(extracted, messageId)), ...(offline ? {extractionRoute:'offline'} : {}),
+    stage:'canceled', failureCode, failureReason, failureStatus};
 }
 
 function extractionValidationIssues(extracted) {
@@ -276,7 +288,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
   clock = () => new Date(), logger = console, authorizeScope, audience='customer'} = {}) {
   if (!supabase?.from) throw new TypeError('A server-side Supabase client is required');
 
-  return async ({workspaceId, customerId, phone, message, messageId, media, mediaError, contactCard, signal, deadlineAt}) => {
+  return async ({workspaceId, customerId, phone, message, messageId, messageTimestamp, ownerAttachmentCaption, media, mediaError, contactCard, signal, deadlineAt}) => {
     const active = () => {
       if (signal?.aborted || (Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)) throw Object.assign(new Error('Inbound processing deadline expired'), {name: 'AbortError'});
     };
@@ -341,7 +353,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
       let extracted = null;
       let review = null;
       try {
-        const {data: workspace, error: workspaceError} = await supabase.from('workspace_settings').select('business_name,default_currency')
+        const {data: workspace, error: workspaceError} = await supabase.from('workspace_settings').select('business_name,default_currency,default_timezone')
           .eq('workspace_id', workspaceId).maybeSingle();
         if (workspaceError) throw workspaceError;
         // Reserve invocation time for validation, pending-action persistence,
@@ -351,7 +363,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
           businessName: workspace?.business_name || '', signal, deadlineAt: extractionDeadlineAt, logger});
         active();
         review = extracted?.extractionRoute === 'offline' || env?.EXTRACTION_ROUTE === 'offline'
-          ? offlineReviewDraft(extracted, messageId, {ownerMessage:audience === 'owner' ? message : ''}) : reviewDraft(extracted, messageId);
+          ? offlineReviewDraft(extracted, messageId, {ownerMessage:audience === 'owner' ? ownerAttachmentCaption ?? message : '',messageTimestamp,timezone:workspace?.default_timezone || 'Asia/Kolkata'}) : reviewDraft(extracted, messageId);
         // A normalized local reader must pass the same strict invoice checks.
         // The production reader always supplies offline provenance and evidence.
         if (review.extractionRoute !== 'offline') {
@@ -371,15 +383,7 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
         return stored ? review.stage === 'proposal' ? proposalSummary(review.invoice) : invoiceReviewClarification(review) : 'A newer photo replaced this review. Nothing from this photo was saved.';
 
       } catch (error) {
-        const failureCode = error?.code === 'OFFLINE_PDF_NO_TEXT' || Object.hasOwn(INVOICE_IMAGE_REPLIES, error?.code || '') ? error.code
-          : extracted ? 'INVOICE_REVIEW_UNAVAILABLE' : 'EXTRACTION_UNAVAILABLE';
-        const failureReason = error?.code === 'TIMEOUT' || error?.name === 'AbortError' ? 'TIMEOUT' : 'UNAVAILABLE';
-        const failureStatus = failureReason === 'TIMEOUT' ? 504
-          : Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : null;
-        const failedReview = {...(review || reviewDraft(extracted, messageId)), ...(offline ? {extractionRoute:'offline'} : {}), stage: 'canceled', failureCode,
-          failureReason, failureStatus};
-        logger?.error?.('WhatsApp invoice review failed', {workspaceId, code: failureCode,
-          reason: failureReason, status: failureStatus});
+        const failedReview = invoiceReviewFailure(error, {review, extracted, messageId, offline, workspaceId, logger});
         await pending.transitionInvoiceReview({...token, workspaceId, customerId, phone, fromStage: 'extracting',
           action: failedReview}).catch(() => null);
         return invoiceReviewClarification(failedReview);
@@ -401,9 +405,10 @@ export function createWhatsAppBoundMessageHandler({env = process.env, fetchImpl 
     if (localReviewTurn(current?.action,message)) {
       if (!authorizeScope || !await authorizeScope({workspaceId,customerId,phone})) return 'Only the business owner can create or change invoices.';
       const action = current.action;
-      if (OFFLINE_CANCEL_REPLY.test(message) && ['incomplete','proposal'].includes(action.stage)) {
+      if ((OFFLINE_CANCEL_REPLY.test(message) || OFFLINE_SUPPLIER_REPLY_INPUT.test(message)) && ['incomplete','proposal'].includes(action.stage)) {
         const canceled = await pending.transitionInvoiceReview({...current,workspaceId,customerId,phone,fromStage:action.stage,action:{...action,stage:'canceled'}});
-        return canceled ? 'Invoice review canceled. Nothing was saved.' : 'That review changed. Check the current review.';
+        if (!canceled) return 'That review changed. Check the current review.';
+        return OFFLINE_SUPPLIER_REPLY_INPUT.test(message) ? OFFLINE_SUPPLIER_REPLY : 'Invoice review canceled. Nothing was saved.';
       }
       if (OFFLINE_CONFIRMATION_REPLY.test(message)) {
         if (action.stage !== 'proposal' && action.stage !== 'saved') return action.stage === 'incomplete' ? offlineReviewClarification(action) : 'That review cannot be confirmed. Send a new photo.';

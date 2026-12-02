@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {createInboundRuntime, parseMetaMessages} from '../automation/whatsapp/cloud-inbound.mjs';
 import {createWhatsAppAssistantChannel} from '../ai/whatsapp-channel.mjs';
 import {createWhatsAppBoundMessageHandler} from '../automation/whatsapp/assistant-handler.mjs';
+import {OFFLINE_REVIEW_HEADER} from '../automation/whatsapp/public-reply-copy.mjs';
 import {extractInvoiceOffline} from '../ai/extraction.mjs';
 import {parseOfflineInvoiceText} from '../ai/image-text.mjs';
 import {CF_QWEN_MODEL} from '../ai/provider.mjs';
@@ -140,7 +141,8 @@ test('production extraction retains uncertain OCR locally without invoking visio
   const answer = await handler({...scope, message: '', media: {bytes: Buffer.from([137,80,78,71,13,10,26,10,0]), mimeType: 'image/png'}});
   assert.equal(visionCalls,0);
   assert.equal(stored, 1);
-  assert.match(answer,/Local invoice review/);assert.match(answer,/118/);assert.match(answer,/Nothing was saved/);
+  assert.equal(answer.split('\n')[0],OFFLINE_REVIEW_HEADER);
+  assert.match(answer,/118/);assert.match(answer,/Nothing was saved/);
 });
 
 test('incomplete media asks for missing facts and retains an incomplete review without a proposal', async () => {
@@ -165,7 +167,7 @@ test('incomplete media asks for missing facts and retains an incomplete review w
       parseOfflineInvoiceText('Subtotal 100.00\nTotal 100.00', {ocrConfidence: 92})})});
   const answer = await handler({...scope, message: '', media: {bytes: Buffer.from([137,80,78,71,13,10,26,10,0]),
     mimeType: 'image/png', fileName: 'unclear.png'}});
-  assert.match(answer,/invoice number: not shown/);assert.match(answer,/Nothing was saved/);
+  assert.match(answer,/Invoice no\.: not found/);assert.match(answer,/Nothing was saved/);
   assert.equal(visionCalls,0);
   assert.equal(stored, 1);
   assert.equal(retained.stage,'incomplete');

@@ -40,7 +40,7 @@ test('real PDF with no text layer returns the photo-instead rejection without an
 });
 
 test('real local OCR reads a generated invoice using bundled English assets and keeps its confidence cap',async()=>{
-  const lines=['Invoice No: OFFLINE-123','Bill To: Northwind','Invoice Date: 2026-10-20','Due Date: 2026-11-04','Total: INR 100.00'];
+  const lines=['Invoice No: OFFLINE-123','Bill To: Northwind','Invoice Date: 2026-10-20','Due Date: 2026-11-04','Subtotal: INR 100.00','Tax: INR 0.00','Total: INR 100.00'];
   const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="700"><rect width="100%" height="100%" fill="white"/><g fill="black" font-family="sans-serif" font-size="42">${lines.map((line,i)=>`<text x="70" y="${90+i*100}">${line}</text>`).join('')}</g></svg>`;
   const bytes=await sharp(Buffer.from(svg)).png().toBuffer();
   const result=await extractInvoiceOffline({bytes,mimeType:'image/png'});

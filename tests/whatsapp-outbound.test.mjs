@@ -6,6 +6,8 @@ import {neutralText} from '../automation/whatsapp/cloud-outbound.mjs';
 import {createWhatsAppOutbound} from './fixtures/dispatch-sql-double.mjs';
 import {createWhatsAppAssistantChannel, createCustomerScopedStore} from '../ai/whatsapp-channel.mjs';
 import {IDENTITY_ANSWER, SCOPE_ANSWER} from '../ai/assistant.mjs';
+import {createOwnerActionButtons} from '../automation/whatsapp/owner-action-buttons.mjs';
+import {offlineReviewClarification} from '../ai/offline-invoice-review.mjs';
 import {createOwnerNextButtons} from '../automation/whatsapp/owner-next-actions.mjs';
 
 const PHONE = QA_POLICY_PHONE;
@@ -62,7 +64,7 @@ function fakeSupabase({suppressed = false, globallySuppressed = false, consented
 }
 
 function harness({env = baseEnv, supabase = fakeSupabase(), currentInvoice = invoice, conversationStore = null,
-  authorizeInboundReply = async () => ({allowed: true}), claimInvoiceUpdate = async () => ({claimed: true})} = {}) {
+  authorizeInboundReply = async () => ({allowed: true}), claimInvoiceUpdate = async () => ({claimed: true}), respond} = {}) {
   const calls = [];
   const logs = [];
   const outbound = createWhatsAppOutbound({conversationStore,
@@ -74,6 +76,7 @@ function harness({env = baseEnv, supabase = fakeSupabase(), currentInvoice = inv
     logger: {warn(row) { logs.push(row); }, error(row) { logs.push(row); }},
     async fetchImpl(url, options) {
       calls.push({url, options});
+      if (respond) return respond(JSON.parse(options.body));
       return {ok: true, async json() { return {messages: [{id: 'wamid-test'}]}; }};
     },
   });
@@ -596,4 +599,73 @@ test('a STOP committed during re-subscribe confirmation authorization blocks Gra
     businessName:'CETLD',messageId:'wamid.fixture.start-race',lastInboundAt:NOW});
   assert.equal(result.status,'blocked');
   assert.equal(f.calls.length,0);
+});
+
+test('offline review uses a four-row list and falls back through privacy after a definite Graph rejection',async()=>{
+  const action={type:'invoice_review_draft',extractionRoute:'offline',stage:'proposal',
+    invoice:{invoiceNumber:'AR-81',clientName:'Alder Finch',invoiceDate:'2026-09-27',total:118.05,tax:18.05,currency:'USD'}};
+  const buttons=createOwnerActionButtons({scope:{workspaceId:'workspace-a',phone:PHONE},
+    action:{id:76,version:2,action,expires_at:'2026-09-27T12:30:00Z'},
+    env:{WHATSAPP_APP_SECRET:'list-signing-fixture'},clock:()=>new Date(NOW)});
+  const args={workspaceId:'workspace-a',to:PHONE,body:offlineReviewClarification(action,{buttonsAvailable:true}),
+    buttons,businessName:'Acme Studio',kind:'normal',audience:'owner',messageId:'owner-review-list',lastInboundAt:NOW};
+  const ownerDb=()=>{
+    const supabase=fakeSupabase();
+    supabase.rpc=async()=>({data:[{workspace_id:'workspace-a',owner_id:'owner-1',customer_id:'owner-customer',business_name:'Acme Studio'}]});
+    return supabase;
+  };
+  const accepted=harness({supabase:ownerDb()});
+  assert.equal((await accepted.outbound.sendServiceReply(args)).status,'accepted');
+  const list=JSON.parse(accepted.calls[0].options.body);
+  assert.equal(list.type,'interactive');
+  assert.equal(list.interactive.type,'list');
+  assert.deepEqual(list.interactive.action.sections[0].rows,buttons);
+  assert.doesNotMatch(list.interactive.body.text,/Reply yes/);
+
+  const rejectList=payload=>payload.type==='interactive'?{ok:false,status:400}
+    :{ok:true,json:async()=>({messages:[{id:'wamid-fallback'}]})};
+  const fallback=harness({supabase:ownerDb(),respond:rejectList});
+  assert.equal((await fallback.outbound.sendServiceReply(args)).status,'accepted');
+  const plain=fallback.calls.map(call=>JSON.parse(call.options.body));
+  assert.deepEqual(plain.map(payload=>payload.type),['interactive','text']);
+  assert.equal(plain[1].text.body,args.body+'\nReply yes to confirm, cancel to discard, or send a correction.');
+
+  const blocked=harness({supabase:ownerDb(),respond:rejectList});
+  assert.equal((await blocked.outbound.sendServiceReply({...args,body:args.body.replace('118.05','846219')})).reason,'private_payload');
+  assert.equal(blocked.calls.length,0);
+
+  const uncertain=harness({supabase:ownerDb(),respond:()=>{throw Error('connection lost');}});
+  assert.equal((await uncertain.outbound.sendServiceReply(args)).status,'unknown');
+  assert.equal(uncertain.calls.length,1);
+});
+
+
+test('incomplete invoice review sends direction choices and applies privacy to its text fallback',async()=>{
+  const action={type:'invoice_review_draft',extractionRoute:'offline',stage:'incomplete',
+    missingFields:['total','direction'],invoice:{invoiceNumber:'AR-81',clientName:'Alder Finch',invoiceDate:'2026-09-27'}};
+  const buttons=createOwnerActionButtons({scope:{workspaceId:'workspace-a',phone:PHONE},
+    action:{id:77,version:1,action,expires_at:'2026-09-27T12:30:00Z'},
+    env:{WHATSAPP_APP_SECRET:'list-signing-fixture'},clock:()=>new Date(NOW)});
+  const args={workspaceId:'workspace-a',to:PHONE,body:offlineReviewClarification(action,{buttonsAvailable:true}),
+    buttons,businessName:'Acme Studio',kind:'normal',audience:'owner',messageId:'owner-incomplete-review',lastInboundAt:NOW};
+  const ownerDb=()=>{
+    const supabase=fakeSupabase();
+    supabase.rpc=async()=>({data:[{workspace_id:'workspace-a',owner_id:'owner-1',customer_id:'owner-customer',business_name:'Acme Studio'}]});
+    return supabase;
+  };
+  const rejectList=payload=>payload.type==='interactive'?{ok:false,status:400}
+    :{ok:true,json:async()=>({messages:[{id:'wamid-incomplete-fallback'}]})};
+  const fallback=harness({supabase:ownerDb(),respond:rejectList});
+  assert.equal((await fallback.outbound.sendServiceReply(args)).status,'accepted');
+  const [list,plain]=fallback.calls.map(call=>JSON.parse(call.options.body));
+  assert.equal(list.interactive.type,'list');
+  assert.deepEqual(list.interactive.action.sections[0].rows.map(row=>row.title),
+    ['Edit customer','Edit date','Edit amount','Issued by me','Received from a supplier']);
+  assert.match(list.interactive.body.text,/^Invoice review\n/);
+  assert.match(plain.text.body,/Reply “Issued by me” or “Received from a supplier”/);
+  assert.doesNotMatch(plain.text.body,/confirm/i);
+
+  const blocked=harness({supabase:ownerDb(),respond:rejectList});
+  assert.equal((await blocked.outbound.sendServiceReply({...args,body:args.body.replace('Total: not found','Total: 846219')})).reason,'private_payload');
+  assert.equal(blocked.calls.length,0);
 });

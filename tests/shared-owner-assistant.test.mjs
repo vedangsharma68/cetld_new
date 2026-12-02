@@ -234,10 +234,12 @@ engineTest('shared owner context and dashboard commands use real authenticated s
    assert.equal(Number((await invoice()).amount_paid),25);actor=ownerId;
   });
   await t.test('existing create proposals survive reload, reject a canceled token and accept a later chat yes',async()=>{
-   const proposal=await ask('create an invoice for Bluebird for USD 40 due 2026-12-01');assert.equal(proposal.code,200,JSON.stringify(proposal.data));assert.equal(proposal.data.pendingAction.type,'create_invoice');
+   const dueDate=new Date(Date.now()+7*86_400_000).toISOString().slice(0,10);
+   const request=`create an invoice for Bluebird for USD 40 due ${dueDate}`;
+   const proposal=await ask(request);assert.equal(proposal.code,200,JSON.stringify(proposal.data));assert.equal(proposal.data.pendingAction.type,'create_invoice');
    const loaded=await api('assistant-history',{},'GET');assert.ok(loaded.data.turns.some(t=>t.pending_action?.confirmationToken===proposal.data.pendingAction.confirmationToken));
    assert.equal((await confirm(proposal.data.pendingAction,false)).code,200);assert.equal((await confirm(proposal.data.pendingAction)).code,409);
-   const fresh=await ask('create an invoice for Bluebird for USD 40 due 2026-12-01');assert.equal(fresh.data.pendingAction.type,'create_invoice');
+   const fresh=await ask(request);assert.equal(fresh.data.pendingAction.type,'create_invoice');
    const done=await ask('yes');assert.equal(done.code,200,JSON.stringify(done.data));assert.match(done.data.answer,/Saved invoice/);
    await service();assert.equal((await db.query("select count(*)::int n from invoices where workspace_id=$1 and metadata->>'assistant_idempotency_key'=$2",[workspaceId,fresh.data.pendingAction.payload.idempotencyKey])).rows[0].n,1);
    assert.equal((await confirm(fresh.data.pendingAction)).data.replayed,true);

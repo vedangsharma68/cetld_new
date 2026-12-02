@@ -389,7 +389,7 @@ for (const printed of ['WhatsApp: +14155550244', '', 'Phone: 4155550244']) {
       channelFactory: () => ({ask() { throw Error('must not plan'); }})});
     const reply = await handler({...scope, message: '', messageId: 'pdf-phone',
       media: {bytes: phoneInvoicePdf(printed), mimeType: 'application/pdf', fileName: 'phone.pdf'}});
-    assert.match(reply,/Local invoice review/);assert.match(reply,/PHONE-50/);
+    assert.match(reply,/^Invoice review$/m);assert.match(reply,/PHONE-50/);
     assert.match(reply,/Nothing was saved/);
     assert.equal(db.invoices.length,0);
     assert.equal(db.review.action.stage,'incomplete');

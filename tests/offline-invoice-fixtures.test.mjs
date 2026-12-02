@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync} from 'node:child_process';
-import {parseOfflineInvoiceText} from '../ai/image-text.mjs';
+import sharp from 'sharp';
+import {extractInvoiceFromImage,parseOfflineInvoiceText} from '../ai/image-text.mjs';
+import {extractInvoiceOffline} from '../ai/extraction.mjs';
+import {noisyGstOcr,ocrTsv} from './fixtures/noisy-gst-ocr.mjs';
 
 test('round7 rejected competing monetary occurrences survive successful totals in either order', () => {
   for (const continuation of ['₹7.25', 'Rs.7.25', 'EUR7.25', '7.250', '?? 7']) {
@@ -647,7 +650,7 @@ test('bare Date accepts ordinary headers while complete qualified date labels re
 
 test('ordinary words inside explicit customer names are never field boundaries', () => {
   for (const name of ['Acme Tax Advisors','Acme Currency Exchange','Client First Ltd','Customer Success Partners',
-    'Fresh GST Consultants','Harbor Shipping Address Services','North Invoice Design','Phone House Trading',
+    'Fresh GST Consultants','Harbor Shipping Address Services','North Invoice Design','Phone House Trading','MS Services',
     'Mobile Works Ltd','Total Care Partners','Delivery Date Planners','Address Book Company','VAT Consulting Group','Tax 2026 Advisors','Total 24 Care Ltd','Tax 2026 Address Services']) {
     assert.equal(parseOfflineInvoiceText(`Bill To: ${name}`).customerName.value,name,name);
     for (const suffix of ['GSTIN 29ABCDE1234F1Z5','Phone 9876543210','Mobile: +919876543210','Tax: INR 18.00','Currency INR']) {
@@ -711,4 +714,83 @@ test('qualified dates never promote through a bare Date suffix while business he
   }
   assert.equal(parseOfflineInvoiceText('Invoice Date: 2026-10-20').invoiceDate.value,'2026-10-20');
   assert.equal(parseOfflineInvoiceText('Due Date: 2026-10-20').invoiceDate.value,null);
+});
+
+const ocrBitmap = await sharp({create:{width:800,height:900,channels:3,background:'white'}}).png().toBuffer();
+const readOcr = (first,alternate=first)=>extractInvoiceOffline({bytes:ocrBitmap,mimeType:'image/png',
+  imageExtractor:input=>extractInvoiceFromImage({...input,preprocessor:async bytes=>bytes,
+    workerFactory:async()=>({async recognize(_bytes,options) {
+      const text=options?.tessedit_pageseg_mode==='4' ? alternate : first;
+      return {data:{text,tsv:ocrTsv(text),confidence:86}};
+    },async terminate(){}}),
+  }),
+});
+
+test('GST photo review recovers corroborated printed values from noisy OCR and a misaligned table',async()=>{
+  const read=await readOcr(noisyGstOcr(),noisyGstOcr({glyph:'%',customer:'M/s Alder Engineering'}));
+  const expected={invoiceNumber:'GST-QA-70',invoiceDate:'2026-10-21',customerName:'M/S Alder Engineering',
+    currency:'INR',subtotal:3775,tax:679.5,total:4455};
+  for (const [key,value] of Object.entries(expected)) assert.equal(read[key].value,value,key);
+  assert.deepEqual(read.customerNameCandidates,['M/S Alder Engineering']);
+  assert.deepEqual(read.invoiceDetails.lineItems,[
+    {description:'Bench Clamp',hsn:'8205',quantity:1,unit:'NOS',unitPrice:2510,amount:2510},
+    {description:'Hex Key Set',hsn:'8204',quantity:1,unit:'NOS',unitPrice:1265,amount:1265},
+  ]);
+  assert.equal(read.lineItems.value.length,2);
+  assert.deepEqual(read.invoiceDetails.taxes,[{type:'IGST',rate:18,amount:679.5}]);
+  assert.equal(read.invoiceDetails.totalInWords.amount,4455);
+  assert.equal(read.invoiceDetails.totalTaxInWords.amount,679.5);
+  assert.match(read.printedEvidence.total,/g 4,455\.00/);
+  assert.match(read.printedEvidence.total,/% 4,455\.00/);
+  assert.deepEqual(read.unresolvedFields,[]);
+  assert.deepEqual(read.conflictingFields,[]);
+  const fragment = noisyGstOcr({glyph:'%',customer:'gineering'}).replace('\nCustomer: gineering','');
+  assert.equal((await readOcr(noisyGstOcr(),fragment)).customerName.value,'M/S Alder Engineering');
+});
+
+test('GST photo review withholds missing, conflicting or uncorroborated digits',async()=>{
+  const text=noisyGstOcr();
+  for (const digits of ['4,456.00','???','4,455.001','4,455.00 9.00']) {
+    assert.equal((await readOcr(text.replace('4,455.00',digits))).total.value,null,digits);
+  }
+  assert.equal((await readOcr(text.replace('679.50','679.80'))).tax.value,null);
+  const noTaxWords=text.slice(0,text.indexOf('Total Tax in words:'));
+  assert.equal((await readOcr(noTaxWords.replace('679.50','679.80'))).tax.value,null);
+  assert.equal((await readOcr(text.replace('2,510.00 2,510.00','2,511.00 2,511.00'))).lineItems.value.length,0);
+  assert.equal((await readOcr(text.replace('Customer: gineering','Customer: Other Engineering'))).customerName.value,null);
+  assert.equal((await readOcr(text.replace('Customer: gineering','Customer: Engineering'))).customerName.value,null);
+  assert.equal((await readOcr(text.replace('Mis Alder Engineering','Customer Detail').replace('\nCustomer: gineering',''))).customerName.value,null);
+});
+
+test('new glyph readings require independent printed words or monetary arithmetic',async()=>{
+  const text=noisyGstOcr({glyph:'S'});
+  const noTotalWords=text.replace(/Total in words[^\n]*\n[^\n]+\n/,'');
+  assert.equal((await readOcr(noTotalWords)).total.value,4455);
+  assert.equal((await readOcr(noTotalWords.replace('Taxable Value 3,775.00','Taxable Value ???'))).total.value,null);
+  assert.equal((await readOcr(text.replace('679.50','g 679.50'))).tax.value,679.5);
+  assert.equal((await readOcr(text.replace('679.50','% 679.51'))).tax.value,null);
+  for (const glyph of ['Rs','₹']) assert.equal((await readOcr(noisyGstOcr({glyph}))).total.value,4455,glyph);
+});
+
+test('grouped GST headers bind printed component rates and amounts to the tax footer',async()=>{
+  const row = cells=>cells.reduce((line,[column,value])=>line.padEnd(column)+value,'');
+  const summary=[
+    row([[0,'HSN/SAC'],[12,'Taxable Value'],[35,'CGST'],[57,'SGST'],[76,'Total Tax Amount']]),
+    row([[30,'Rate'],[42,'Amount'],[52,'Rate'],[65,'Amount']]),
+    row([[0,'8205'],[12,'100.00'],[30,'9%'],[42,'9.00'],[52,'9%'],[65,'9.00'],[76,'18.00']]),
+    row([[0,'Total'],[12,'100.00'],[42,'9.00'],[65,'9.00'],[76,'18.00']]),
+  ];
+  const text=['Invoice No: GST-92','Billed To: Juniper Tools','Invoice Date: 2026-10-21',
+    'Description HSN Qty Rate Taxable Value','Bench Clamp 8205 2 Rs. 50.00 Rs. 100.00',
+    'Invoice Total: 118.00',...summary].join('\n');
+  const result=await readOcr(text);
+  assert.equal(result.currency.value,'INR');
+  assert.equal(result.tax.value,18);
+  assert.equal(result.total.value,118);
+  assert.deepEqual(result.invoiceDetails.taxSummary[0].taxes,[
+    {type:'CGST',rate:9,amount:9},{type:'SGST',rate:9,amount:9},
+  ]);
+  assert.equal((await readOcr(text.replace(/18\.00$/,'19.00'))).tax.value,null);
+  const competing = text.replace('Invoice Total:','Tax Amount: 19.00\nInvoice Total:');
+  assert.equal((await readOcr(competing,text)).tax.value,null);
 });
