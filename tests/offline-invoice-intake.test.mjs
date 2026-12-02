@@ -14,6 +14,7 @@ import {extractInvoiceOffline} from '../ai/extraction.mjs';
 import {extractInvoiceFromImage} from '../ai/image-text.mjs';
 import {correctOfflineReview} from '../ai/offline-invoice-review.mjs';
 import {parseInvoiceCorrection} from '../automation/whatsapp/assistant-handler.mjs';
+import {noisyGstOcr} from './fixtures/noisy-gst-ocr.mjs';
 
 const phone='+12025550101';
 const text=`Invoice No: INV-2026-0142
@@ -35,6 +36,31 @@ const editChoices=['Edit customer','Edit date','Edit amount'];
 const directionChoices=[...editChoices,'Issued by me','Received from a supplier'];
 const logger={info(){},warn(){},error(){}};
 const deny=()=>{assert.fail('No provider factory, model classifier, or external fetch may run');};
+
+test('noisy GST intake offers a signed first review and remembers supplied direction',async()=>{
+  const f=await fixture();
+  try {
+    f.setPrinted(noisyGstOcr());
+    const first=await f.turn('log this invoice',{media:{bytes:png,mimeType:'image/png'}});
+    assert.deepEqual(first.buttons?.map(choice=>choice.title),directionChoices);
+    assert.ok(first.buttons.every(choice=>choice.id.startsWith('oab1.')));
+    assert.ok(first.ownerActionRef);
+    assert.match(first.answer,/Customer: M\/S Alder Engineering/);
+    assert.match(first.answer,/Tax: INR 679\.5/);
+    assert.match(first.answer,/Total: INR 4455/);
+    const issued=await f.turn('i issued this',{messageId:'gst-owner-direction'});
+    assert.deepEqual(issued.buttons?.map(choice=>choice.title),['Confirm',...editChoices]);
+    const edited=await f.turn('set due date to 2026-11-10');
+    assert.deepEqual(edited.buttons?.map(choice=>choice.title),['Confirm',...editChoices]);
+    assert.doesNotMatch(edited.answer,/issued this|received from a supplier/i);
+    const {action}=await f.pending.loadInvoiceReview(f.scope);
+    assert.deepEqual(action.ownerProvidedFacts.direction,{value:'receivable',sourceMessageId:'gst-owner-direction'});
+    assert.equal(action.invoice.subtotal,3775);
+    assert.equal(action.invoice.lineItems.length,2);
+    assert.ok(!action.warnings.some(warning=>/issued this invoice/i.test(warning)));
+    assert.equal(await f.count(),0);
+  } finally {await f.close();}
+});
 
 test('round7 owner handler retains rejected competing totals and blocks confirmation in either order', async () => {
   for (const continuation of ['₹7.25', 'Rs.7.25', 'EUR7.25', '7.250', '?? 7']) {

@@ -116,7 +116,11 @@ export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, me
     conflictingFields:extracted?.conflictingFields || [],
     unresolvedFields:[...new Set([...(extracted?.unresolvedFields || []), ...(dueDateFact?.unresolved ? ['dueDate'] : [])])],
     ownerProvidedFacts, assumptions,
-    warnings:extracted?.warnings || [], currencySource:isSupportedCurrency(invoice.currency) ? 'photo' : null,
+    // Direction is rendered from the current review state, including when
+    // the owner supplies it after the photo. Extraction cannot know it.
+    warnings:(extracted?.warnings || []).filter(warning=>warning!=='Direction is uncertain; confirm whether your business issued this invoice.'
+      && warning!=='Confirm whether your business issued this invoice before adding it to receivables.'),
+    currencySource:isSupportedCurrency(invoice.currency) ? 'photo' : null,
     ...(dueDateFact?.value ? {dueDateCaptionContext:{messageTimestamp:dueDateFact.messageTimestamp,timezone:dueDateFact.timezone}} : {}),
     dueDateSource:ownerProvidedFacts.dueDate ? 'owner caption' : dueDateFact?.unresolved ? 'unresolved caption' : invoice.dueDate ? 'printed' : extracted?.unresolvedFields?.includes('dueDate') ? 'unresolved printed' : 'not shown',
     ...(extracted?.paymentStatus?.value ? {paymentEvidence:{status:extracted.paymentStatus.value,
