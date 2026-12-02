@@ -409,7 +409,10 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     const validated = validateInvoiceExtractionResponse(facts);
     result = {...result,...validated,warnings:[...new Set([...(result.warnings||[]),...validated.warnings])]};
   }
-  const explicitCurrencies = new Set([...offlineCurrencyCodes(text,currencyOptions),...(localFacts.currencyCodes || [])]);
+  // In OCR, a three-letter word in unrelated prose is not currency evidence.
+  // The photo parser collects codes from labelled fields, amounts and words.
+  const explicitCurrencies = new Set(localFacts.currencyCodes || []);
+  if (usedPdfParser) for (const code of offlineCurrencyCodes(text,currencyOptions)) explicitCurrencies.add(code);
   if (result.currency?.value && !explicitCurrencies.has(result.currency.value)) result.currency={value:null,confidence:0};
   const payment = parsePrintedInvoicePaymentStatus(text);
   // Keep relevant source lines with each field; do not duplicate an entire
@@ -430,6 +433,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
       printedEvidence[field] = localEvidence;
       continue;
     }
+    if (field==='currency' && source.detected!=='application/pdf') continue;
     const lines = evidenceLabels[field] ? sourceLines.filter(line=>evidenceLabels[field].test(line)) : [];
     if (field === 'invoiceDate' && result.ocr?.invoiceDateEvidence) lines.push(result.ocr.invoiceDateEvidence);
     if (fact.value != null && !lines.length) {
