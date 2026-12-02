@@ -482,7 +482,7 @@ export function privateFieldKeys(value){
   if(keys.size===1){const key=identifier(term);if(key)keys.add('identifier:'+key);}
   return [...keys];
 }
-export function createPrivateValueMatcher(terms=[],{canonical=false,languageContext=false}={}){
+export function createPrivateValueMatcher(terms=[],{canonical=false,languageContext=false,ownedRunNumbers}={}){
   const retainedRuns=[],retainedNumbers=new Set(),retainedDates=[],retainedDateRanges=[],literals=[],parties=new Set(),nativeParties=new Set(),latinParties=new Set(),referenceParties=new Set(),inferredParties=new Set();
   const literalNecessary=new WeakMap();
   const compactLiteral=value=>value.replace(/[\p{P} ]/gu,'');
@@ -785,6 +785,11 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
   };
   const insideRange=(date,range)=>{const y=date.year??range[0].year??2000,a=range[0].year??y,b=range[1].year??(range[1].month*32+range[1].day<range[0].month*32+range[0].day?a+1:a);const stamp=(v,year)=>year*512+v.month*32+v.day;return stamp(date,y)>=stamp(range[0],a)&&stamp(date,y)<=stamp(range[1],b);};
   const hasNumber=key=>retainedNumbers.has(key)||retainedRuns.some(run=>runHas(run,key));
+  // Span checks still see every run path. The recursive dispatch check
+  // subtracts exact recipient-owned keys from lazy run aliases, as the
+  // snapshot already does for materialized scalar keys. An explicit
+  // forbidden scalar and every other member of the run remain protected.
+  const hasUnownedNumber=key=>retainedNumbers.has(key)||(!ownedRunNumbers?.has(key)&&retainedRuns.some(run=>runHas(run,key)));
   const matchText=(text,ordinary=false)=>{
     const content=clean(text);if(!canonical&&privateOriginStart(text)!==null)return true;const possible=possibleLiteral(content);if(literals.some(entry=>possible(entry)&&patternFor(entry).test(content)))return true;
     if(partyMatches(content,ordinary,text).length)return true;
@@ -793,10 +798,10 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
     if(found.values.some(current=>retainedDates.some(saved=>saved.month===current.month&&saved.day===current.day&&(saved.year==null||current.year==null||saved.year===current.year))))return true;
     // A two-part dotted rendering can also be an amount. Compare that whole
     // interpretation before masking date parts; never compare its subvalues.
-    if(found.maskSpans.some(([start,end])=>(!content.slice(start,end).includes('/')&&[...numeric(content.slice(start,end))].some(n=>hasNumber(n)))))return true;
+    if(found.maskSpans.some(([start,end])=>(!content.slice(start,end).includes('/')&&[...numeric(content.slice(start,end))].some(hasUnownedNumber))))return true;
     // Do not reinterpret the parts of an explicit non-matching date as amounts.
     const masked=content.split('');for(const [start,end] of found.maskSpans)for(let i=start;i<end;i++)masked[i]=' ';
-    return (retainedNumbers.size>0||retainedRuns.length>0)&&[...numbers(masked.join(''),undefined,retainedNumbers)].some(n=>hasNumber(n));
+    return (retainedNumbers.size>0||retainedRuns.length>0)&&[...numbers(masked.join(''),undefined,retainedNumbers)].some(hasUnownedNumber);
   };
   // Decode protocol JSON before checking its values. Keys are data too. The
   // same traversal owns current text, history, tools, responses and writes.
