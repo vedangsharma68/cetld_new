@@ -11,7 +11,7 @@ export function privacyDiagnostic(error){
 // Every WhatsApp content transport, including injected transports and retries,
 // admits the final serialized body against recipient-owned canonical keys.
 export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,publicIdentities=[],media,snapshotDeadlineMs}){
- let r,data,index,deadlineTimer;
+ let r,data,index,deadlineTimer,ownedRunNumbers;
  try{
   const snapshot=supabase.rpc('whatsapp_dispatch_privacy_snapshot',{p_workspace_id:workspaceId??null,p_phone:phone});
   // A snapshot read that outlives the worker's remaining processing budget
@@ -28,7 +28,8 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
    ||!Array.isArray(data.values)||!data.values.every(v=>typeof v==='string')
    ||!Array.isArray(data.files)||!data.files.every(f=>f&&typeof f==='object'&&['id','invoice_id','workspace_id','storage_path'].every(k=>typeof f[k]==='string')))throw Error('Invalid snapshot');
   if(data.localTerms!==undefined&&(!Array.isArray(data.localTerms)||!data.localTerms.every(t=>typeof t==='string')))throw Error('Invalid scope in snapshot');
-  index=createCanonicalPrivateValueIndex(data.terms,{languageContext:true});
+  ownedRunNumbers=new Set(data.values.filter(key=>/^number:[0-9]+(?:\.[0-9]+)?$/u.test(key)).map(key=>key.slice(7)));
+  index=createCanonicalPrivateValueIndex(data.terms,{languageContext:true,ownedRunNumbers});
  }catch{throw privacyFailure('snapshot_unavailable',true);}
  finally{if(deadlineTimer!==undefined)clearTimeout(deadlineTimer);}
  let fileOwned=false,ownedFileName;
@@ -67,7 +68,7 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
  const screen=fields=>{
   index.assertValues(fields.map(({value,publicSpans})=>scoped(value,index,publicSpans)));
   if(fields.some(({publicSpans})=>publicSpans?.length)){
-   localIndex??=createCanonicalPrivateValueIndex(data.localTerms,{languageContext:true});
+   localIndex??=createCanonicalPrivateValueIndex(data.localTerms,{languageContext:true,ownedRunNumbers});
    localIndex.assertValues(fields.map(({value})=>scoped(value,localIndex)));
   }
  };
