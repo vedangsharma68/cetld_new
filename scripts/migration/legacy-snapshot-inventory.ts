@@ -167,14 +167,6 @@ export function reviewLegacySnapshotInventory(input: unknown) {
   if (tables.some((row) => !row.disposition))
     throw Error("Table disposition missing");
   const buckets = index(source.buckets, (row) => row.name, "bucket");
-  const objects = index(
-    source.objects,
-    (row) => `${row.bucket}/${row.path}`,
-    "bucket key",
-  );
-  index(source.objects, (row) => row.id, "object ID");
-  const invoices = index(source.invoiceOwners, (row) => row.id, "invoice ID");
-  index(source.fileRows, (row) => row.id, "file row ID");
   for (const [bucket, data] of buckets)
     if (
       BigInt(data.count) !==
@@ -186,6 +178,38 @@ export function reviewLegacySnapshotInventory(input: unknown) {
   )!.rowCount;
   if (sourceFileCount !== BigInt(source.fileRows.length))
     throw Error("Invoice file row count mismatch");
+  const { files, sealedObjects } = inspectLegacyOriginals(source);
+  return {
+    schemaDigest: source.schemaDigest,
+    tables,
+    files,
+    sealedObjects,
+    realImportAllowed: false as const,
+  };
+}
+
+type LegacyOriginalInput = Pick<
+  z.infer<typeof inventories>,
+  "fileRows" | "invoiceOwners"
+> & {
+  objects: (Omit<
+    z.infer<typeof inventories>["objects"][number],
+    "sha256" | "size"
+  > & {
+    sha256: string | null;
+    size: string | null;
+  })[];
+};
+
+export function inspectLegacyOriginals(source: LegacyOriginalInput) {
+  const objects = index(
+    source.objects,
+    (row) => `${row.bucket}/${row.path}`,
+    "bucket key",
+  );
+  index(source.objects, (row) => row.id, "object ID");
+  const invoices = index(source.invoiceOwners, (row) => row.id, "invoice ID");
+  index(source.fileRows, (row) => row.id, "file row ID");
   const references = new Map<string, number>();
   const originals = new Map<string, number>();
   for (const file of source.fileRows) {
@@ -216,6 +240,8 @@ export function reviewLegacySnapshotInventory(input: unknown) {
       hold = "unsupported-original-format-or-size";
     else if (
       file.mime !== object.mime ||
+      object.size === null ||
+      !/^(0|[1-9][0-9]*)$/.test(object.size) ||
       BigInt(file.size) !== BigInt(object.size)
     )
       hold = "declared-metadata-mismatch";
@@ -259,13 +285,7 @@ export function reviewLegacySnapshotInventory(input: unknown) {
             ? "held-invoice-original"
             : "unreferenced-original",
     }));
-  return {
-    schemaDigest: source.schemaDigest,
-    tables,
-    files,
-    sealedObjects,
-    realImportAllowed: false as const,
-  };
+  return { files, sealedObjects };
 }
 
 const copyReceipt = z.strictObject({
