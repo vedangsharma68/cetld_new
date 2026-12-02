@@ -3,6 +3,11 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
+  offlineDirectionEvidence,
+  OFFLINE_CANCEL_REPLY,
+  OFFLINE_SUPPLIER_REPLY_INPUT,
+} from "../../../../ai/offline-invoice-review.mjs";
+import {
   isOptOut,
   parseMetaMessages,
   parseMetaStatuses,
@@ -72,7 +77,10 @@ async function recipientForPhone(
   phone: string,
 ) {
   const [recipient] = await tx
-    .select({ id: recipients.id })
+    .select({
+      id: recipients.id,
+      fixtureReviewOwner: recipients.fixtureReviewOwner,
+    })
     .from(recipients)
     .where(
       and(
@@ -80,11 +88,18 @@ async function recipientForPhone(
         eq(recipients.fixturePhone, phone),
       ),
     );
-  return recipient?.id;
+  return recipient;
 }
 
 type Messages = ReturnType<typeof parseMetaMessages>;
 type Statuses = ReturnType<typeof parseMetaStatuses>;
+
+function fixtureReviewChoice(text: string) {
+  if (offlineDirectionEvidence(text)) return "issued";
+  if (OFFLINE_SUPPLIER_REPLY_INPUT.test(text)) return "supplier";
+  if (OFFLINE_CANCEL_REPLY.test(text)) return "cancel";
+  return null;
+}
 
 async function acceptCallbacks(
   tx: WorkerTx,
@@ -94,15 +109,15 @@ async function acceptCallbacks(
   statuses: Statuses,
 ) {
   for (const message of messages) {
-    const recipientId = await recipientForPhone(
+    const recipient = await recipientForPhone(
       tx,
       workspaceId,
       message.sender_phone,
     );
-    if (!recipientId) continue;
+    if (!recipient) continue;
     const identity = {
       workspaceId,
-      recipientId,
+      recipientId: recipient.id,
       key: eventKey(phoneId, "inbound", message.provider_message_id),
       callbackDigest: digest(message),
     };
@@ -125,12 +140,29 @@ async function acceptCallbacks(
     } else {
       const text =
         message.message_type === "text" ? message.message_text.trim() : "";
-      const kind = isOptOut(text)
-        ? "opt_out"
-        : /^ping$/i.test(text)
-          ? "ping"
-          : "unsupported";
-      await enqueueInbound(tx, { ...identity, kind });
+      // Only a fixture owner can use bare "cancel" to discard a review.
+      // Explicit opt-outs always keep their before-acknowledgement behavior.
+      const ownerCancel =
+        recipient.fixtureReviewOwner && /^cancel[.!\s]*$/i.test(text);
+      if (isOptOut(text) && !ownerCancel) {
+        await enqueueInbound(tx, { ...identity, kind: "opt_out" });
+        continue;
+      }
+      const reviewChoice = recipient.fixtureReviewOwner
+        ? fixtureReviewChoice(text)
+        : null;
+      if (reviewChoice) {
+        await enqueueInbound(tx, {
+          ...identity,
+          kind: "review_choice",
+          reviewChoice,
+        });
+        continue;
+      }
+      await enqueueInbound(tx, {
+        ...identity,
+        kind: /^ping$/i.test(text) ? "ping" : "unsupported",
+      });
     }
   }
   for (const status of statuses) {
@@ -139,8 +171,9 @@ async function acceptCallbacks(
       .uuid()
       .safeParse(status.messageId.match(/^fixture-wamid\.(.+)$/)?.[1]);
     if (!id.success) continue;
-    const recipientId = await recipientForPhone(tx, workspaceId, status.phone);
-    if (!recipientId) continue;
+    const recipient = await recipientForPhone(tx, workspaceId, status.phone);
+    if (!recipient) continue;
+    const recipientId = recipient.id;
     const [job] = await tx
       .select({ id: outbox.id })
       .from(outbox)

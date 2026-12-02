@@ -12,7 +12,7 @@ Base: ff066b664d2750638e63adba8b64be1a8290c3b9, containing ceb899b; main remains
 | Invoice metadata and files | Reviewed metadata CRUD and guarded PDF upload/finalize/download, permanent cleanup tombstones | Legacy lifecycle/payment/reminder semantics, actual private bucket and file migration |
 | Payments/balances/corrections | Not migrated | Accounting correctness/idempotency/parity tests |
 | Zoho/QuickBooks/Tally | Not migrated | Provider secrets/OAuth/webhook protocol/tenant policy/parity |
-| WhatsApp OCR/photo/PDF/chat/reminders | Signed Next intake, offline media review, durable inbox, fake outbox and callback receipts in loopback fixtures | [Production WhatsApp and cutover gates](whatsapp-cutover.md) |
+| WhatsApp OCR/photo/PDF/chat/reminders | Signed Next intake, offline media review, typed direction and cancellation, durable inbox, fake outbox and callback receipts in loopback fixtures | [Production WhatsApp and cutover gates](whatsapp-cutover.md) |
 | AI privacy projections and retained declarations | Existing source retained, not connected to new app | Translate server business functions without weakening exact privacy rules; no AI calls in this checkpoint |
 | Branding/landing/dashboard settings | Minimal new preview shell | Existing feature/UI inventory, user accepted design direction not assumed |
 

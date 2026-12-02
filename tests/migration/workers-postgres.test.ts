@@ -7,8 +7,9 @@ import { resolve } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { eq, sql } from "drizzle-orm";
 import postgres from "postgres";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createNativePostgresFixture } from "../fixtures/native-postgres.mjs";
+import { POST as postWhatsApp } from "@/app/api/whatsapp/route";
 import {
   customers,
   invoices,
@@ -388,7 +389,7 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
   const { workspaceId, recipientId, invoice } = await seed();
   await db
     .update(recipients)
-    .set({ fixturePhone })
+    .set({ fixturePhone, fixtureReviewOwner: true })
     .where(eq(recipients.id, recipientId));
   const settings = webhookEnv(workspaceId);
   const mediaId = "synthetic-media-id";
@@ -411,9 +412,12 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
       },
     ],
   };
-  expect(
-    (await handleTestWhatsAppWebhook(callback(image), settings)).status,
-  ).toBe(200);
+  for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
+  try {
+    expect((await postWhatsApp(callback(image))).status).toBe(200);
+  } finally {
+    vi.unstubAllEnvs();
+  }
   expect(
     (await handleTestWhatsAppWebhook(callback(image), settings)).status,
   ).toBe(200);
@@ -473,7 +477,190 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
   expect(await db.select().from(receipts)).toMatchObject([
     { outboxId: job.id, observedAt: expect.any(Date) },
   ]);
-}, 30_000);
+
+  const issued = { messages: [incomingText("Issued by me")] };
+  for (const payload of [issued, issued]) {
+    expect(
+      (await handleTestWhatsAppWebhook(callback(payload), settings)).status,
+    ).toBe(200);
+  }
+  expect(await runWorker("inbound", settings)).toMatchObject({ done: 1 });
+  const [direction] = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.kind, "review_choice"));
+  expect(direction.invoiceReview).toMatchObject({
+    sourceMessageId: review.id,
+    invoice: { ...review.invoiceReview?.invoice, direction: "receivable" },
+    ownerProvidedFacts: {
+      direction: { value: "receivable", sourceMessageId: direction.id },
+    },
+  });
+  expect(direction.replyText).not.toMatch(/Did you issue this invoice/);
+  expect(direction.replyText).toContain("Tax: INR 684.9");
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+
+  const replacement = {
+    ...image.messages[0],
+    id: "wamid.fixture-invoice-replacement",
+  };
+  const cancel = { ...incomingText("cancel"), id: "wamid.fixture-cancel" };
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [replacement, cancel] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  await db.transaction(async (tx) => {
+    await tx
+      .select()
+      .from(inbox)
+      .where(eq(inbox.state, "queued"))
+      .orderBy(inbox.createdAt, inbox.id)
+      .limit(1)
+      .for("update");
+    // A concurrent drain cannot apply the choice to the old review while
+    // the new photo is locked by another worker.
+    expect(await runWorker("inbound", settings)).toEqual({ status: "ok" });
+  });
+  expect(await runWorker("inbound", settings)).toMatchObject({ done: 2 });
+  const photos = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.kind, "invoice_review"))
+    .orderBy(inbox.createdAt);
+  expect(photos[1].invoiceReview).toMatchObject({
+    invoice: { ...review.invoiceReview?.invoice, direction: "uncertain" },
+  });
+  expect(photos[1].replyText).toContain("Did you issue this invoice");
+  const [cancellation] = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.reviewChoice, "cancel"));
+  expect(cancellation).toMatchObject({
+    invoiceReview: { sourceMessageId: photos[1].id, stage: "canceled" },
+    replyText: "Invoice review canceled. Nothing was saved.",
+  });
+  expect(
+    (
+      await db.select().from(recipients).where(eq(recipients.id, recipientId))
+    )[0].revokedAt,
+  ).toBeNull();
+  expect(
+    (await db.select().from(outbox)).filter((row) => row.state === "queued"),
+  ).toHaveLength(3);
+  expect(await db.select().from(invoices)).toEqual([invoice]);
+
+  const stop = { ...incomingText("STOP"), id: "wamid.fixture-stop-owner" };
+  expect(
+    (await handleTestWhatsAppWebhook(callback({ messages: [stop] }), settings))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await db.select().from(recipients).where(eq(recipients.id, recipientId))
+    )[0].revokedAt,
+  ).toBeInstanceOf(Date);
+  expect(
+    await runWorker("outbound", settings, { fakeSend: true }),
+  ).toMatchObject({ blocked: 3 });
+  expect(await db.select().from(receipts)).toHaveLength(1);
+}, 60_000);
+
+it("keeps review choices behind the fixture owner binding and recipient scope", async () => {
+  const first = await seed();
+  const other = await seed();
+  await db
+    .update(recipients)
+    .set({ fixturePhone, fixtureReviewOwner: true })
+    .where(eq(recipients.id, first.recipientId));
+  await db
+    .update(recipients)
+    .set({ fixturePhone })
+    .where(eq(recipients.id, other.recipientId));
+  // A retained review in a different workspace with the same sender phone
+  // cannot supply a draft. Use a processed fixture event to seed its scope.
+  await db.insert(inbox).values({
+    workspaceId: first.workspaceId,
+    recipientId: first.recipientId,
+    key: randomUUID(),
+    kind: "invoice_review",
+    state: "done",
+    mediaId: "fixture-a",
+    mediaType: "image/png",
+    invoiceReview: {
+      type: "invoice_review_draft",
+      sourceMessageId: randomUUID(),
+      stage: "incomplete",
+      invoice: { direction: "uncertain" },
+    },
+  });
+  const supplier = { messages: [incomingText("Received from a supplier")] };
+  const settings = webhookEnv(other.workspaceId);
+  expect(
+    (await handleTestWhatsAppWebhook(callback(supplier), settings)).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({ review: 1 });
+  const undesignated = {
+    ...supplier.messages[0],
+    id: "wamid.fixture-other-owner",
+  };
+  await db
+    .update(recipients)
+    .set({ fixtureReviewOwner: true })
+    .where(eq(recipients.id, other.recipientId));
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback({ messages: [undesignated] }),
+        settings,
+      )
+    ).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", settings)).toMatchObject({ review: 1 });
+  const isolated = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.workspaceId, other.workspaceId))
+    .orderBy(inbox.createdAt);
+  expect(isolated).toMatchObject([
+    {
+      kind: "unsupported",
+      errorCode: "UNSUPPORTED_EVENT",
+      invoiceReview: null,
+    },
+    {
+      kind: "review_choice",
+      errorCode: "FIXTURE_REVIEW_UNAVAILABLE",
+      invoiceReview: null,
+    },
+  ]);
+  expect(await db.select().from(outbox)).toEqual([]);
+  expect(
+    (
+      await handleTestWhatsAppWebhook(
+        callback(supplier),
+        webhookEnv(first.workspaceId),
+      )
+    ).status,
+  ).toBe(200);
+  expect(await runWorker("inbound", env)).toMatchObject({ done: 1 });
+  const [cancelled] = await db
+    .select()
+    .from(inbox)
+    .where(eq(inbox.workspaceId, first.workspaceId))
+    .orderBy(sql`${inbox.createdAt} desc`);
+  expect(cancelled).toMatchObject({
+    invoiceReview: { stage: "canceled" },
+    replyText:
+      "This review is for issued invoices. Nothing was saved for the supplier invoice.",
+  });
+  expect(await db.select().from(outbox)).toMatchObject([
+    { workspaceId: first.workspaceId, recipientId: first.recipientId },
+  ]);
+});
 
 it("reuses an outbound key, never mutates data during dry run, and claims only one send concurrently", async () => {
   const { workspaceId, recipientId } = await seed();

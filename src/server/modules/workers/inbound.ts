@@ -1,15 +1,38 @@
 import "server-only";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
 import {
+  correctOfflineReview,
   offlineReviewClarification,
   offlineReviewDraft,
+  type OfflineInvoiceReview,
 } from "../../../../ai/offline-invoice-review.mjs";
+import { OFFLINE_SUPPLIER_REPLY } from "../../../../automation/whatsapp/public-reply-copy.mjs";
 import type { WorkerDb, WorkerTx } from "./db";
 import { enqueueReply } from "./dispatch";
 import { inbox, mediaFixtures, outbox, receipts, recipients } from "./schema";
 
 const clock = sql`clock_timestamp()`;
+const reviewKinds = sql`('invoice_review','review_choice')`;
+const earlierReview = alias(inbox, "earlier_review");
+const earlierInScope = and(
+  eq(earlierReview.workspaceId, inbox.workspaceId),
+  eq(earlierReview.recipientId, inbox.recipientId),
+  sql`${earlierReview.kind} in ${reviewKinds}`,
+  sql`(${earlierReview.createdAt}, ${earlierReview.id}) < (${inbox.createdAt}, ${inbox.id})`,
+);
+
 type Event = Pick<
   typeof inbox.$inferInsert,
   "workspaceId" | "recipientId" | "key" | "callbackDigest"
@@ -20,18 +43,28 @@ type Event = Pick<
         outboxId: string;
         mediaId?: never;
         mediaType?: never;
+        reviewChoice?: never;
       }
     | {
         kind: "invoice_review";
         mediaId: string;
         mediaType: string;
         outboxId?: never;
+        reviewChoice?: never;
+      }
+    | {
+        kind: "review_choice";
+        reviewChoice: NonNullable<(typeof inbox.$inferInsert)["reviewChoice"]>;
+        outboxId?: never;
+        mediaId?: never;
+        mediaType?: never;
       }
     | {
         kind: "opt_out" | "ping" | "unsupported";
         outboxId?: never;
         mediaId?: never;
         mediaType?: never;
+        reviewChoice?: never;
       }
   );
 
@@ -54,7 +87,7 @@ async function revoke(
 export async function enqueueInbound(tx: WorkerTx, event: Event) {
   const [inserted] = await tx
     .insert(inbox)
-    .values(event)
+    .values({ ...event, createdAt: clock })
     .onConflictDoNothing({ target: [inbox.workspaceId, inbox.key] })
     .returning({ id: inbox.id });
   if (inserted) {
@@ -76,7 +109,8 @@ export async function enqueueInbound(tx: WorkerTx, event: Event) {
     existing.outboxId !== (event.outboxId ?? null) ||
     existing.callbackDigest !== (event.callbackDigest ?? null) ||
     existing.mediaId !== (event.mediaId ?? null) ||
-    existing.mediaType !== (event.mediaType ?? null)
+    existing.mediaType !== (event.mediaType ?? null) ||
+    existing.reviewChoice !== (event.reviewChoice ?? null)
   )
     throw new Error("INBOUND_IDEMPOTENCY_CONFLICT");
   return existing.id;
@@ -124,7 +158,7 @@ async function reviewFixtureInvoice(
       ),
     );
   if (!media) return "FIXTURE_MEDIA_UNAVAILABLE";
-  let invoiceReview: unknown;
+  let invoiceReview: OfflineInvoiceReview;
   let replyText: string;
   try {
     const extracted = await extractInvoiceOffline({
@@ -137,6 +171,16 @@ async function reviewFixtureInvoice(
   } catch {
     return "OFFLINE_REVIEW_UNAVAILABLE";
   }
+  if (!(await fixtureReviewConsent(tx, event))) return "CONSENT_UNVERIFIED";
+  await queueReviewReply(tx, event, invoiceReview, replyText);
+  return null;
+}
+
+async function fixtureReviewConsent(
+  tx: WorkerTx,
+  event: Pick<Event, "workspaceId" | "recipientId">,
+  requireOwner = false,
+) {
   const [recipient] = await tx
     .select({ id: recipients.id })
     .from(recipients)
@@ -146,10 +190,19 @@ async function reviewFixtureInvoice(
         eq(recipients.id, event.recipientId),
         isNull(recipients.revokedAt),
         sql`${recipients.consentedAt} <= clock_timestamp()`,
+        requireOwner ? eq(recipients.fixtureReviewOwner, true) : undefined,
       ),
     )
     .for("share");
-  if (!recipient) return "CONSENT_UNVERIFIED";
+  return Boolean(recipient);
+}
+
+async function queueReviewReply(
+  tx: WorkerTx,
+  event: typeof inbox.$inferSelect,
+  invoiceReview: OfflineInvoiceReview,
+  replyText: string,
+) {
   await tx
     .update(inbox)
     .set({ invoiceReview, replyText })
@@ -159,6 +212,56 @@ async function reviewFixtureInvoice(
     recipientId: event.recipientId,
     key: event.id,
   });
+}
+
+async function applyFixtureReviewChoice(
+  tx: WorkerTx,
+  event: typeof inbox.$inferSelect,
+) {
+  if (!(await fixtureReviewConsent(tx, event, true)))
+    return "CONSENT_UNVERIFIED";
+  const [previous] = await tx
+    .select({ invoiceReview: earlierReview.invoiceReview })
+    .from(earlierReview)
+    .innerJoin(inbox, eq(inbox.id, event.id))
+    .where(
+      and(
+        earlierInScope,
+        // An unreadable new photo still supersedes the preceding review.
+        or(
+          eq(earlierReview.kind, "invoice_review"),
+          isNotNull(earlierReview.invoiceReview),
+        ),
+      ),
+    )
+    .orderBy(desc(earlierReview.createdAt), desc(earlierReview.id))
+    .limit(1);
+  const draft = previous?.invoiceReview;
+  if (!draft) return "FIXTURE_REVIEW_UNAVAILABLE";
+
+  let next = draft;
+  let message: string | undefined;
+  if (draft.stage !== "canceled") {
+    if (event.reviewChoice === "issued") {
+      next =
+        correctOfflineReview(draft, "Issued by me", {
+          parseCorrection: () => null,
+          messageId: event.id,
+        }) ?? draft;
+    } else {
+      next = { ...draft, stage: "canceled" };
+      message =
+        event.reviewChoice === "supplier"
+          ? OFFLINE_SUPPLIER_REPLY
+          : "Invoice review canceled. Nothing was saved.";
+    }
+  }
+  await queueReviewReply(
+    tx,
+    event,
+    next,
+    message ?? offlineReviewClarification(next),
+  );
   return null;
 }
 
@@ -167,7 +270,22 @@ export async function processInboundOne(db: WorkerDb) {
     const [event] = await tx
       .select()
       .from(inbox)
-      .where(eq(inbox.state, "queued"))
+      .where(
+        and(
+          eq(inbox.state, "queued"),
+          or(
+            sql`${inbox.kind} not in ${reviewKinds}`,
+            // SKIP LOCKED can advance other recipients, never overtake an
+            // earlier queued photo or choice for this recipient.
+            notExists(
+              tx
+                .select({ id: earlierReview.id })
+                .from(earlierReview)
+                .where(and(earlierInScope, eq(earlierReview.state, "queued"))),
+            ),
+          ),
+        ),
+      )
       .orderBy(asc(inbox.createdAt), asc(inbox.id))
       .limit(1)
       .for("update", { skipLocked: true });
@@ -186,6 +304,9 @@ export async function processInboundOne(db: WorkerDb) {
         break;
       case "invoice_review":
         errorCode = await reviewFixtureInvoice(tx, event);
+        break;
+      case "review_choice":
+        errorCode = await applyFixtureReviewChoice(tx, event);
         break;
       case "ping":
         break;

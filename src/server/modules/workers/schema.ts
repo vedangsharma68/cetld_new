@@ -2,6 +2,7 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   customType,
   foreignKey,
@@ -16,6 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { customers } from "@/server/db/schema/customers";
 import { invoices } from "@/server/db/schema/invoices";
+import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
 
 export const workerFixtureSchema = pgSchema("worker_fixture");
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -27,6 +29,9 @@ export const recipients = workerFixtureSchema
       workspaceId: uuid("workspace_id").notNull(),
       customerId: uuid("customer_id").notNull(),
       fixturePhone: text("fixture_phone"),
+      fixtureReviewOwner: boolean("fixture_review_owner")
+        .notNull()
+        .default(false),
       consentedAt: time("consented_at").notNull(),
       revokedAt: time("revoked_at"),
     },
@@ -180,8 +185,11 @@ export const inbox = workerFixtureSchema
       callbackDigest: text("callback_digest"),
       mediaId: text("media_id"),
       mediaType: text("media_type"),
-      invoiceReview: jsonb("invoice_review"),
+      invoiceReview: jsonb("invoice_review").$type<OfflineInvoiceReview>(),
       replyText: text("reply_text"),
+      reviewChoice: text("review_choice", {
+        enum: ["issued", "supplier", "cancel"],
+      }),
       kind: text({
         enum: [
           "opt_out",
@@ -189,6 +197,7 @@ export const inbox = workerFixtureSchema
           "ping",
           "unsupported",
           "invoice_review",
+          "review_choice",
         ],
       }).notNull(),
       state: text({ enum: ["queued", "done", "review"] })
@@ -213,13 +222,20 @@ export const inbox = workerFixtureSchema
         .on(t.createdAt, t.id)
         .where(sql`${t.state} = 'queued'`),
       index()
+        .on(t.workspaceId, t.recipientId, t.createdAt, t.id)
+        .where(sql`${t.kind} in ('invoice_review','review_choice')`),
+      index()
         .on(t.finishedAt, t.id)
         .where(
           sql`${t.kind} = 'ping' and ${t.state} = 'done' and ${t.archivedAt} is null`,
         ),
       check(
         "inbox_kind",
-        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review') and ${t.outboxId} is null)`,
+        sql`(${t.kind} = 'delivery_observed' and ${t.outboxId} is not null) or (${t.kind} in ('opt_out','ping','unsupported','invoice_review','review_choice') and ${t.outboxId} is null)`,
+      ),
+      check(
+        "inbox_review_choice",
+        sql`(${t.kind} = 'review_choice' and ${t.reviewChoice} is not null and ${t.reviewChoice} in ('issued','supplier','cancel')) or (${t.kind} <> 'review_choice' and ${t.reviewChoice} is null)`,
       ),
       check(
         "inbox_media",
