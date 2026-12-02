@@ -43,6 +43,13 @@
       "when": 1796224664443,
       "tag": "0005_whatsapp_fixture_delivery_parity",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796229145905,
+      "tag": "0006_whatsapp_fixture_invoice_save",
+      "breakpoints": true
     }
   ]
 }

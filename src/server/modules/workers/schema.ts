@@ -228,6 +228,7 @@ export const mediaFixtures = workerFixtureSchema
       mediaId: text("media_id").notNull(),
       mimeType: text("mime_type").notNull(),
       bytes: bytea().notNull(),
+      originalFileName: text("original_file_name"),
     },
     (t) => [
       unique().on(t.workspaceId, t.recipientId, t.mediaId),
@@ -239,6 +240,49 @@ export const mediaFixtures = workerFixtureSchema
       check(
         "media_mime",
         sql`${t.mimeType} in ('image/jpeg','image/png','image/webp','application/pdf')`,
+      ),
+    ],
+  )
+  .enableRLS();
+
+// Private, transactional file storage for the isolated worker database.
+// The candidate invoice row retains the production owner/invoice path.
+export const fixtureInvoiceFiles = workerFixtureSchema
+  .table(
+    "invoice_files",
+    {
+      id: uuid().primaryKey().defaultRandom(),
+      workspaceId: uuid("workspace_id").notNull(),
+      invoiceId: uuid("invoice_id").notNull().unique(),
+      ownerId: uuid("owner_id").notNull(),
+      path: text().notNull().unique(),
+      originalFileName: text("original_file_name").notNull(),
+      mimeType: text("mime_type").notNull(),
+      size: integer().notNull(),
+      sha256: text().notNull(),
+      bytes: bytea().notNull(),
+    },
+    (t) => [
+      foreignKey({
+        name: "fixture_file_invoice_scope_fk",
+        columns: [t.workspaceId, t.invoiceId],
+        foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
+      foreignKey({
+        name: "fixture_file_owner_scope_fk",
+        columns: [t.workspaceId, t.ownerId],
+        foreignColumns: [workspaces.id, workspaces.ownerId],
+      }),
+      check(
+        "fixture_invoice_file_bytes",
+        sql`${t.size} = octet_length(${t.bytes})
+      and ${t.size} between 1 and 10485760 and ${t.sha256} = encode(sha256(${t.bytes}), 'hex')`,
+      ),
+      check(
+        "fixture_invoice_file_path",
+        sql`${t.mimeType} in ('application/pdf','image/jpeg','image/png')
+      and ${t.path} = ${t.ownerId}::text || '/' || ${t.invoiceId}::text ||
+        case ${t.mimeType} when 'image/jpeg' then '.jpg' when 'image/png' then '.png' else '.pdf' end`,
       ),
     ],
   )
@@ -479,8 +523,21 @@ export const reviewConfirmations = workerFixtureSchema
         .notNull()
         .default(sql`clock_timestamp()`),
       invoice: jsonb().$type<OfflineInvoiceReview["invoice"]>().notNull(),
+      savedInvoiceId: uuid("saved_invoice_id").unique(),
+      evidence:
+        jsonb().$type<
+          Pick<
+            OfflineInvoiceReview,
+            "printedEvidence" | "ownerProvidedFacts" | "fixtureDocument"
+          >
+        >(),
     },
     (t) => [
+      foreignKey({
+        name: "review_confirmation_saved_invoice_scope_fk",
+        columns: [t.workspaceId, t.savedInvoiceId],
+        foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
       foreignKey({
         name: "review_confirmation_source_scope_fk",
         columns: [t.workspaceId, t.recipientId, t.sourceId],

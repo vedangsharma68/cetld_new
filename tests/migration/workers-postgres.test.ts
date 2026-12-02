@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -15,6 +15,7 @@ import {
   customers,
   invoices,
   invoiceLifecycleProposals,
+  payments,
   users,
   workspaceMembers,
   workspaceSettings,
@@ -40,10 +41,12 @@ import { getWorkerHealth } from "@/server/modules/workers/health";
 import { planFixtureReminderApproval } from "@/server/modules/workers/reminders";
 import { mapSyntheticWhatsApp } from "@/server/modules/workers/fixture-mapping";
 import { enqueueInbound } from "@/server/modules/workers/inbound";
+import { readFixtureInvoiceFile } from "@/server/modules/workers/invoice-files";
 import {
   inbox,
   consentEvidence,
   deliveryControl,
+  fixtureInvoiceFiles,
   mediaFixtures,
   outbox,
   privacyFixtures,
@@ -926,6 +929,259 @@ it("wires a signed image through local OCR, the review database, fake dispatch a
     await runWorker("outbound", settings, { fakeSend: true }),
   ).toMatchObject({ blocked: 3 });
   expect(await db.select().from(receipts)).toHaveLength(1);
+}, 60_000);
+
+it("saves a confirmed photo once with exact amounts, a scoped customer and private original", async () => {
+  const scope = await seed();
+  const other = await seed();
+  const recipientId = await registerOwner(scope);
+  const settings = {
+    ...webhookEnv(scope.workspaceId),
+    NEWAPP_WORKER_INVOICE_SAVE: "true",
+  };
+  const mediaId = "fixture-save-original";
+  const originalFileName = "synthetic-gst.png";
+  const bytes = await readFile(
+    new URL("../fixtures/smart-gst-invoice.png", import.meta.url),
+  );
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  await db.insert(mediaFixtures).values({
+    workspaceId: scope.workspaceId,
+    recipientId,
+    mediaId,
+    mimeType: "image/png",
+    originalFileName,
+    bytes,
+  });
+  const submit = async (message: Record<string, unknown>) => {
+    expect(
+      (
+        await handleTestWhatsAppWebhook(
+          callback({ messages: [message] }),
+          settings,
+        )
+      ).status,
+    ).toBe(200);
+  };
+  const send = async (message: { id: string }, outcome: "done" | "review") => {
+    await submit(message);
+    expect(await runWorker("inbound", settings)).toMatchObject({
+      [outcome]: 1,
+    });
+    const [turn] = await db
+      .select()
+      .from(inbox)
+      .where(eq(inbox.recipientId, recipientId))
+      .orderBy(desc(inbox.createdAt))
+      .limit(1);
+    return turn;
+  };
+  const publish = async (id: string) => {
+    expect(
+      await runWorker("outbound", settings, { fakeSend: true }),
+    ).toMatchObject({ sent: 1 });
+    const [job] = await db.select().from(outbox).where(eq(outbox.key, id));
+    return `fixture-wamid.${job.id}`;
+  };
+  const photoInput = {
+    id: randomUUID(),
+    from: fixturePhone.slice(1),
+    type: "image",
+    image: { id: mediaId, mime_type: "image/png" },
+  };
+  const photo = await send(photoInput, "done");
+  await publish(photo.id);
+  const issued = await send(
+    { ...incomingText("Issued by me"), id: randomUUID() },
+    "done",
+  );
+  const approvedId = await publish(issued.id);
+  const token = issued.replyButtons?.find(
+    (button) => button.title === "Confirm",
+  );
+  expect(token).toBeDefined();
+  expect(issued.invoiceReview?.fixtureDocument).toMatchObject({
+    sha256,
+    size: bytes.length,
+    originalFileName,
+  });
+  const confirm = () => ({
+    id: randomUUID(),
+    from: fixturePhone.slice(1),
+    type: "interactive",
+    context: { id: approvedId },
+    interactive: {
+      type: "list_reply",
+      list_reply: { id: token!.id, title: "Confirm" },
+    },
+  });
+
+  const approved = issued.invoiceReview!.invoice;
+  const details = {
+    name: String(approved.clientName),
+    email:
+      typeof approved.clientEmail === "string" ? approved.clientEmail : null,
+    phone:
+      typeof approved.clientPhone === "string" ? approved.clientPhone : null,
+  };
+  await db
+    .insert(customers)
+    .values({ workspaceId: other.workspaceId, ...details });
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_CUSTOMER_UNRESOLVED",
+  );
+  const [right] = await db
+    .insert(customers)
+    .values({ workspaceId: scope.workspaceId, ...details })
+    .returning();
+  const [ambiguous] = await db
+    .insert(customers)
+    .values({ workspaceId: scope.workspaceId, ...details })
+    .returning();
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_CUSTOMER_UNRESOLVED",
+  );
+  await db.delete(customers).where(eq(customers.id, ambiguous.id));
+  await db
+    .update(customers)
+    .set({
+      externalProvider: "zoho_books",
+      externalCustomerId: "synthetic-contact",
+    })
+    .where(eq(customers.id, right.id));
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_ACCOUNTING_REVIEW",
+  );
+  await db
+    .update(customers)
+    .set({ externalProvider: null, externalCustomerId: null })
+    .where(eq(customers.id, right.id));
+
+  await db
+    .update(mediaFixtures)
+    .set({ bytes: Buffer.concat([bytes, Buffer.from("changed")]) })
+    .where(eq(mediaFixtures.mediaId, mediaId));
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_FILE_UNVERIFIED",
+  );
+  await db
+    .update(mediaFixtures)
+    .set({ bytes })
+    .where(eq(mediaFixtures.mediaId, mediaId));
+  await db
+    .update(privacyFixtures)
+    .set({
+      snapshot: {
+        terms: ["number:4490"],
+        localTerms: [],
+        values: [],
+        identifiers: [],
+      },
+    })
+    .where(eq(privacyFixtures.recipientId, recipientId));
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_SAVE_PRIVACY_UNVERIFIED",
+  );
+  await db
+    .update(privacyFixtures)
+    .set({
+      snapshot: { terms: [], localTerms: [], values: [], identifiers: [] },
+    })
+    .where(eq(privacyFixtures.recipientId, recipientId));
+
+  const final = confirm();
+  await db.execute(
+    sql`alter table worker_fixture.invoice_files add constraint synthetic_reject_save check (false) not valid`,
+  );
+  try {
+    await submit(final);
+    await expect(runWorker("inbound", settings)).rejects.toThrow(
+      "WORKER_TICK_FAILED",
+    );
+    expect(await db.select().from(reviewConfirmations)).toEqual([]);
+    expect(await db.select().from(fixtureInvoiceFiles)).toEqual([]);
+    expect(await db.select().from(invoices)).toHaveLength(2);
+  } finally {
+    await db.execute(
+      sql`alter table worker_fixture.invoice_files drop constraint synthetic_reject_save`,
+    );
+  }
+  const saved = await send(final, "done");
+  expect(saved.replyText).toBe("Invoice saved in the test workspace.");
+  await publish(saved.id);
+  await submit(final);
+  expect(await runWorker("inbound", settings)).toEqual({ status: "ok" });
+  expect((await send(confirm(), "review")).errorCode).toBe(
+    "FIXTURE_REVIEW_CLOSED",
+  );
+  const [confirmation] = await db.select().from(reviewConfirmations);
+  expect(confirmation).toMatchObject({
+    sourceId: photo.id,
+    approvedReviewId: issued.id,
+    confirmationEventId: saved.id,
+    evidence: {
+      fixtureDocument: { sha256 },
+      printedEvidence: { total: { value: 4490 } },
+      ownerProvidedFacts: { direction: { value: "receivable" } },
+    },
+  });
+  const invoiceId = confirmation.savedInvoiceId!;
+  const [stored] = await db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.id, invoiceId));
+  expect(stored).toMatchObject({
+    workspaceId: scope.workspaceId,
+    ownerId: scope.ownerId,
+    customerId: right.id,
+    invoiceNumber: approved.invoiceNumber,
+    issueDate: approved.invoiceDate,
+    dueDate: approved.dueDate,
+    amount: "4490.00",
+    amountPaid: "0.00",
+    currency: "INR",
+    financialStatus: "draft",
+    followupState: "paused",
+    nextFollowUpAt: null,
+    status: "uploaded",
+    filePath: `${scope.ownerId}/${invoiceId}.png`,
+    originalFileName,
+    metadata: {
+      invoice_direction: "receivable",
+      printed_invoice_number: approved.invoiceNumber,
+      subtotal: 3805,
+      tax: 684.9,
+      line_items: [{ amount: 2535 }, { amount: 1270 }],
+    },
+  });
+  expect(stored.metadata).not.toHaveProperty("fixtureDocument");
+  expect(
+    await readFixtureInvoiceFile(settings, {
+      userId: scope.ownerId,
+      workspaceId: scope.workspaceId,
+      invoiceId,
+    }),
+  ).toMatchObject({ bytes, sha256, originalFileName, path: stored.filePath });
+  expect(
+    await readFixtureInvoiceFile(settings, {
+      userId: other.ownerId,
+      workspaceId: scope.workspaceId,
+      invoiceId,
+    }),
+  ).toBeNull();
+  expect(
+    await readFixtureInvoiceFile(settings, {
+      userId: other.ownerId,
+      workspaceId: other.workspaceId,
+      invoiceId,
+    }),
+  ).toBeNull();
+  expect(await db.select().from(payments)).toEqual([]);
+  expect(await db.select().from(reminders)).toHaveLength(2);
+  expect(await db.select().from(invoices)).toHaveLength(3);
+  expect(
+    await db.select().from(invoices).where(eq(invoices.id, scope.invoice.id)),
+  ).toEqual([scope.invoice]);
 }, 60_000);
 
 it("keeps review choices behind the fixture owner binding and recipient scope", async () => {

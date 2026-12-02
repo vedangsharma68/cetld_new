@@ -141,7 +141,11 @@ async function processCustomerStatus(
   return null;
 }
 
-export async function processInboundOne(db: WorkerDb, reviewSecret?: string) {
+export async function processInboundOne(
+  db: WorkerDb,
+  reviewSecret?: string,
+  saveInvoice = false,
+) {
   return db.transaction(async (tx) => {
     await assertFixtureDelivery(tx, true);
     const [event] = await tx
@@ -180,7 +184,12 @@ export async function processInboundOne(db: WorkerDb, reviewSecret?: string) {
         break;
       case "review_choice":
       case "review_action":
-        errorCode = await applyFixtureReview(tx, event, reviewSecret);
+        errorCode = await applyFixtureReview(
+          tx,
+          event,
+          reviewSecret,
+          saveInvoice,
+        );
         break;
       case "customer_status":
         errorCode = await processCustomerStatus(tx, event);

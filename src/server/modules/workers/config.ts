@@ -30,6 +30,12 @@ export function workerEnabled(name: WorkerName, env: WorkerEnv) {
   return isLocalTestEnvironment(env) && env[workerFlags[name]] === "true";
 }
 
+export function fixtureInvoiceSaveEnabled(env: WorkerEnv) {
+  return (
+    workerEnabled("inbound", env) && env.NEWAPP_WORKER_INVOICE_SAVE === "true"
+  );
+}
+
 export function workerDatabaseUrl(env: WorkerEnv): string {
   // Require a literal loopback DSN. Reject DSN options, Unix sockets, URLs
   // that normalize to loopback, and the main app's database configuration.

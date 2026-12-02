@@ -4,6 +4,15 @@ export type OfflineInvoiceReview = {
   sourceMessageId: string;
   stage: "incomplete" | "proposal" | "canceled" | "saved";
   invoice: Record<string, unknown> & { direction: "uncertain" | "receivable" };
+  printedEvidence?: Record<string, { value: unknown }>;
+  ownerProvidedFacts?: Record<string, unknown>;
+  fixtureDocument?: {
+    mediaId: string;
+    mimeType: string;
+    size: number;
+    sha256: string;
+    originalFileName: string | null;
+  };
 };
 
 export const OFFLINE_CANCEL_REPLY: RegExp;

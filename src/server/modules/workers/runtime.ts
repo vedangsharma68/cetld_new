@@ -2,7 +2,12 @@ import "server-only";
 import { and, count, eq, inArray, lte, sql } from "drizzle-orm";
 import { invoiceLifecycleProposals as proposals } from "@/server/db/schema/invoice-lifecycle";
 import { logger } from "@/server/lib/logger";
-import { workerEnabled, type WorkerEnv, type WorkerName } from "./config";
+import {
+  fixtureInvoiceSaveEnabled,
+  workerEnabled,
+  type WorkerEnv,
+  type WorkerName,
+} from "./config";
 import { openWorkerDatabase, type WorkerDb } from "./db";
 import {
   dispatchOne,
@@ -112,6 +117,12 @@ export async function runWorker(
   if (!enabled(name, env)) return { status: "disabled" as const };
   try {
     const result = await withWorkerDb(env, async (db) => {
+      const inbound = () =>
+        processInboundOne(
+          db,
+          env.NEWAPP_WHATSAPP_APP_SECRET,
+          fixtureInvoiceSaveEnabled(env),
+        );
       switch (name) {
         case "outbound":
           return options.fakeSend
@@ -122,16 +133,12 @@ export async function runWorker(
           await db.transaction((tx) => assertFixtureDelivery(tx));
           return {
             mode: "fake-send" as const,
-            inbound: await drain(() =>
-              processInboundOne(db, env.NEWAPP_WHATSAPP_APP_SECRET),
-            ),
+            inbound: await drain(inbound),
             reminders: await drain(() => scheduleOne(db)),
             outbound: await runFakeOutbound(db),
           };
         case "inbound":
-          return drain(() =>
-            processInboundOne(db, env.NEWAPP_WHATSAPP_APP_SECRET),
-          );
+          return drain(inbound);
         case "reminders":
           return drain(() => scheduleOne(db));
         case "expiry":
