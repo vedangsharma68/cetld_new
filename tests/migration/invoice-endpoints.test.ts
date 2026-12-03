@@ -133,6 +133,12 @@ describe("invoice route contracts", () => {
         .status,
     ).toBe(401);
   });
+  it("DELETE authenticates and conceals inaccessible invoices before requiring confirmation", async () => {
+    auth.mockRejectedValueOnce(new UnauthorizedError());
+    expect((await remove(req("DELETE", "invoices/" + id), c)).status).toBe(401);
+    service.detail.mockRejectedValueOnce(new NotFoundError("Invoice"));
+    expect((await remove(req("DELETE", "invoices/" + id), c)).status).toBe(404);
+  });
   it("DELETE is fail-closed and never calls permanent removal", async () => {
     const response = await remove(req("DELETE", "invoices/" + id), c);
     expect(response.status).toBe(409);

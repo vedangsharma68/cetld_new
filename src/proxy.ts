@@ -1,48 +1,33 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { getToken } from "next-auth/jwt";
-import { getEnv } from "@/env";
-export function isPublicPath(path: string): boolean {
-  return (
-    [
-      "/",
-      "/login",
-      "/invite",
-      "/signup",
-      "/verify-email",
-      "/api/v1/auth/verify-email",
-      "/api/health",
-      "/api/whatsapp",
-      "/api/internal/hosted-whatsapp",
-      "/api/internal/hosted-whatsapp/health",
-      "/api/v1/auth/signup",
-      "/api/v1/auth/google-signup",
-    ].includes(path) ||
-    path === "/api/auth" ||
-    path.startsWith("/api/auth/")
-  );
-}
-export async function proxy(request: NextRequest) {
-  if (isPublicPath(request.nextUrl.pathname)) return NextResponse.next();
-  const token = await getToken({
-    req: request,
-    secret: getEnv().AUTH_SECRET,
-    secureCookie: request.nextUrl.protocol === "https:",
-  });
-  if (token) return NextResponse.next();
-  if (request.nextUrl.pathname.startsWith("/api/"))
-    return NextResponse.json(
-      {
-        success: false,
-        error: {
-          code: "UNAUTHORIZED",
-          message: "Please sign in",
-          requestId: crypto.randomUUID(),
-        },
-      },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  return NextResponse.redirect(new URL("/login", request.url));
-}
+import { clerkMiddleware } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
+
+export default clerkMiddleware(
+  async (auth, request) => {
+    const path = request.nextUrl.pathname;
+    if (
+      path.startsWith("/api/") ||
+      path === "/" ||
+      path === "/invite" ||
+      /^\/(login|signup)(\/|$)/.test(path)
+    )
+      return;
+
+    const { userId, sessionId } = await auth();
+    if (!sessionId || !userId)
+      return NextResponse.redirect(new URL("/login", request.url));
+  },
+  () => ({
+    jwtKey: process.env.CLERK_JWT_KEY,
+    authorizedParties: process.env.APP_URL
+      ? [new URL(process.env.APP_URL).origin]
+      : undefined,
+  }),
+);
+
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!api/|_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|webmanifest)).*)",
+    "/api/v1/:path*",
+    "/api/health",
+  ],
 };

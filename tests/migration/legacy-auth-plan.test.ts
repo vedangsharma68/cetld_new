@@ -1,11 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { hashSync, compareSync } from "bcryptjs";
 import { planLegacyAuth } from "../../scripts/migration/plan-legacy-auth";
 const id = "11111111-1111-4111-8111-111111111111";
 const u = () => ({
   id,
   email: "Legacy@example.test",
-  encrypted_password: hashSync("synthetic-legacy-password", 4),
+  encrypted_password: "synthetic-source-credential",
   email_confirmed_at: "2026-11-20T10:00:00Z",
   banned_until: null,
   deleted_at: null,
@@ -27,7 +26,7 @@ const identity = () => ({
   },
 });
 describe("legacy auth import plan, pure no effects", () => {
-  it("preserves UUID bcrypt verification and disabled states without privilege upgrade", () => {
+  it("preserves UUID, verification and disabled states while discarding credentials", () => {
     const input = {
       ...u(),
       banned_until: "2026-12-01T00:00:00Z",
@@ -36,15 +35,12 @@ describe("legacy auth import plan, pure no effects", () => {
     const p = planLegacyAuth({ users: [input], identities: [identity()] });
     expect(p.users[0]).toMatchObject({
       id,
-      passwordHash: input.encrypted_password,
       emailVerifiedAt: input.email_confirmed_at,
       bannedUntil: input.banned_until,
       deletedAt: input.deleted_at,
       role: "member",
     });
-    expect(
-      compareSync("synthetic-legacy-password", p.users[0]!.passwordHash!),
-    ).toBe(true);
+    expect(JSON.stringify(p)).not.toContain(input.encrypted_password);
     expect(p.accounts[0]).toEqual({
       provider: "google",
       providerAccountId: "trusted-sub",
@@ -58,10 +54,9 @@ describe("legacy auth import plan, pure no effects", () => {
         identities: [],
       }).users[0]!.emailVerifiedAt,
     ).toBeNull());
-  it("blocks collisions unknown providers invalid hashes and unsupported auth", () => {
+  it("blocks collisions, unknown providers and unsupported auth", () => {
     for (const s of [
       { users: [u(), u()], identities: [] },
-      { users: [{ ...u(), encrypted_password: "not-bcrypt" }], identities: [] },
       { users: [{ ...u(), is_sso_user: true }], identities: [] },
       { users: [u()], identities: [{ ...identity(), provider: "unknown" }] },
       {
@@ -111,7 +106,6 @@ describe("legacy auth import plan, pure no effects", () => {
 it.each([
   ["anonymous", { is_anonymous: true }],
   ["SSO", { is_sso_user: true }],
-  ["invalid hash", { encrypted_password: "not-bcrypt" }],
   ["pending email", { email_change: "new@example.test" }],
   ["phone auth", { phone: "+15555550100" }],
   ["pending phone", { phone_change: "+15555550100" }],

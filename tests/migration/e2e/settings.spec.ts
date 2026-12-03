@@ -1,13 +1,11 @@
+import { signInFixture } from "./clerk-session";
 import { test, expect } from "@playwright/test";
 import { evidencePath } from "./evidence";
 test("general settings page shows honest empty state without private settings", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 908 });
-  await page.goto("/login");
-  await page.getByLabel("Email").fill("owner@example.test");
-  await page.getByLabel("Password").fill("synthetic-local-password-only");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(

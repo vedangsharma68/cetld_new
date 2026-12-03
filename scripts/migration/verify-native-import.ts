@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import postgres from "postgres";
-import { hash } from "bcryptjs";
 import { getEnv } from "../../src/env";
 import { importSyntheticLegacy } from "./import-synthetic-legacy";
-import { authService } from "../../src/server/modules/auth/auth.service";
-import { authRepository } from "../../src/server/modules/auth/auth.repository";
+import { syncClerkIdentity } from "../../src/server/modules/auth/clerk-identity";
 const env = getEnv();
 if (
   env.APP_ENV !== "test" ||
@@ -14,11 +12,10 @@ if (
 const sql = postgres(env.DATABASE_URL, { max: 1, prepare: false });
 const id = "77777777-7777-4777-8777-777777777777",
   business = "88888888-8888-4888-8888-888888888888";
-const password = "synthetic-imported-password";
 const user = {
   id,
   email: "legacy-import@example.test",
-  encrypted_password: await hash(password, 4),
+  encrypted_password: "synthetic-discarded-source-credential",
   email_confirmed_at: "2026-11-20T00:00:00Z",
   banned_until: null,
   deleted_at: null,
@@ -81,18 +78,30 @@ try {
     preservedBusiness!.updated_at.toISOString(),
     "2026-11-21T00:00:00.000Z",
   );
+  const clerkId = "user_native_import";
+  const identity = {
+    id: clerkId,
+    email: user.email,
+    name: "Imported synthetic",
+    banned: false,
+    updatedAt: Date.now(),
+    externalId: id,
+  };
+  await syncClerkIdentity({ ...identity, externalId: null });
   assert.equal(
-    (await authService.credentials(user.email, password, "import-proof"))?.id,
+    (await sql`select clerk_user_id from users where id=${id}`)[0]!
+      .clerk_user_id,
+    null,
+  );
+  await syncClerkIdentity(identity);
+  assert.equal(
+    (await sql`select id from users where clerk_user_id=${clerkId}`)[0]!.id,
     id,
   );
   assert.equal(
-    (await authRepository.byProvider("google", "synthetic-import-subject"))?.id,
-    id,
-  );
-  assert.equal(
-    (await sql`select password_hash from users where id=${id}`)[0]!
-      .password_hash,
-    user.encrypted_password,
+    (await sql`select count(*)::int n from workspaces where owner_id=${id}`)[0]!
+      .n,
+    1,
   );
   assert.equal(
     (
@@ -123,7 +132,7 @@ try {
     0,
   );
   console.log(
-    "Synthetic same-UUID/bcrypt/Google binding/business membership import and atomic collision rollback passed. No real account snapshot read.",
+    "Synthetic same-UUID Clerk binding and business membership import and atomic collision rollback passed. No real account snapshot read.",
   );
 } finally {
   await sql.end();

@@ -1,3 +1,7 @@
+import {
+  clerkWebhookRequest,
+  clerkWebhookSecret,
+} from "./clerk-webhook-fixture";
 import { expectedAdmissionRevision } from "../../automation/whatsapp/admission-revision.mjs";
 import {
   buildReminderTemplate,
@@ -74,8 +78,6 @@ import {
   suppressions,
 } from "@/server/modules/workers/schema";
 
-const mail = vi.hoisted(() => ({ send: vi.fn(), assertReady: vi.fn() }));
-vi.mock("@/server/lib/verification-mail", () => ({ verificationMailer: mail }));
 vi.mock("@/server/db/client", () => ({
   get db() {
     return appDb;
@@ -95,7 +97,6 @@ const account = {
   email: "new-owner@example.test",
   name: "First Run Owner",
   businessName: "First Run Business",
-  password: "fresh-fixture-password-only",
 };
 const ownerPhone = "+12025550141";
 const customerPhone = "+12025550142";
@@ -212,17 +213,6 @@ function textMessage(phone: string, body: string) {
   };
 }
 
-function authRequest(path: string, body: unknown) {
-  return new Request(`http://localhost:3000/api/v1/auth/${path}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-    headers: {
-      "content-type": "application/json",
-      origin: "http://localhost:3000",
-    },
-  });
-}
-
 it("boots a new owner and customer from empty migrations and rehearses signed intake, exact save, fake delivery, opt-out and rollback", async () => {
   const network = vi.fn(() => {
     throw new Error("Network disabled for fresh-install smoke");
@@ -235,46 +225,48 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
   expect(await db.select().from(retainedQueue)).toEqual([]);
   expect(await db.select().from(receipts)).toEqual([]);
 
-  const { POST: signup } = await import("@/app/api/v1/auth/signup/route");
-  const { POST: verify } = await import("@/app/api/v1/auth/verify-email/route");
-  const { authService } = await import("@/server/modules/auth/auth.service");
+  const { POST: clerkWebhook } = await import("@/app/api/webhooks/clerk/route");
   const { workspaceService } =
     await import("@/server/modules/workspaces/workspaces.service");
   const { customerService } =
     await import("@/server/modules/customers/customers.service");
   const { invoiceService } =
     await import("@/server/modules/invoices/invoices.service");
-  const context = { params: Promise.resolve({}) };
-  expect((await signup(authRequest("signup", account), context)).status).toBe(
-    200,
+  vi.stubEnv("CLERK_WEBHOOK_SIGNING_SECRET", clerkWebhookSecret);
+  const event = {
+    type: "user.created",
+    data: {
+      id: "user_fresh_clerk_owner",
+      first_name: account.name,
+      primary_email_address_id: "email_fixture",
+      email_addresses: [
+        {
+          id: "email_fixture",
+          email_address: account.email,
+          verification: { status: "verified" },
+        },
+      ],
+      updated_at: Date.now(),
+      banned: false,
+      unsafe_metadata: { businessName: account.businessName, role: "admin" },
+    },
+  };
+  expect(
+    (await clerkWebhook(clerkWebhookRequest("msg_fresh_bad", event, false)))
+      .status,
+  ).toBe(400);
+  expect(await db.select().from(users)).toEqual([]);
+  const deliveries = await Promise.all(
+    [1, 2].map(() =>
+      clerkWebhook(clerkWebhookRequest("msg_fresh_clerk", event)),
+    ),
   );
-  expect(mail.send).toHaveBeenCalledExactlyOnceWith(
-    account.email,
-    expect.any(String),
-  );
-  const token = mail.send.mock.calls[0][1];
-  expect(
-    await authService.credentials(account.email, account.password),
-  ).toBeNull();
-  expect(
-    (
-      await verify(
-        authRequest("verify-email", { token, password: account.password }),
-        context,
-      )
-    ).status,
-  ).toBe(200);
-  expect(
-    (
-      await verify(
-        authRequest("verify-email", { token, password: account.password }),
-        context,
-      )
-    ).status,
-  ).toBe(403);
-  const owner = await authService.credentials(account.email, account.password);
-  expect(owner).toMatchObject({ email: account.email });
-  const ownerId = owner!.id;
+  expect(deliveries.map((response) => response.status)).toEqual([204, 204]);
+  const owners = await db.select().from(users);
+  expect(owners).toHaveLength(1);
+  const owner = owners[0]!;
+  expect(owner).toMatchObject({ email: account.email, role: "viewer" });
+  const ownerId = owner.id;
   const workspacesForOwner = await workspaceService.listForUser(ownerId);
   expect(workspacesForOwner).toMatchObject([
     { name: account.businessName, role: "owner" },

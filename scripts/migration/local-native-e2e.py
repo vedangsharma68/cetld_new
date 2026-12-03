@@ -7,7 +7,7 @@ import pathlib,subprocess,os,time,tempfile,sys
 root=pathlib.Path(__file__).resolve().parents[2]
 bindir=pathlib.Path(os.environ['POSTGRES_BIN'])
 data=pathlib.Path(tempfile.mkdtemp(prefix='cetld-next-synthetic-pg-'))/'data'
-env=os.environ.copy();env.update(DATABASE_URL='postgresql://fixture@127.0.0.1:6543/postgres',DIRECT_URL='postgresql://fixture@127.0.0.1:5432/postgres',SUPABASE_URL='http://127.0.0.1:54321',SUPABASE_SERVICE_ROLE_KEY='synthetic-test-only',AUTH_SECRET='synthetic-test-only-secret-32-characters',AUTH_GOOGLE_ID='synthetic-test',AUTH_GOOGLE_SECRET='synthetic-test',APP_URL='http://127.0.0.1:3107',APP_ENV='test',LOG_LEVEL='silent',NEXT_TELEMETRY_DISABLED='1')
+env=os.environ.copy();env.update(DATABASE_URL='postgresql://fixture@127.0.0.1:6543/postgres',DIRECT_URL='postgresql://fixture@127.0.0.1:5432/postgres',SUPABASE_URL='http://127.0.0.1:54321',SUPABASE_SERVICE_ROLE_KEY='synthetic-test-only',NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY='pk_live_Y2xlcmsuY2V0bGQuaW52YWxpZCQ',CLERK_SECRET_KEY='sk_live_synthetic_clerk_bundle_only',APP_URL='http://localhost:3107',APP_ENV='test',LOG_LEVEL='silent',NEXT_TELEMETRY_DISABLED='1')
 subprocess.run([str(bindir/'initdb'),'-D',str(data),'-U','fixture','-A','trust','--no-locale','--encoding=UTF8'],check=True,capture_output=True)
 log=open(data.parent/'postgres.log','w');pg=subprocess.Popen([str(bindir/'postgres'),'-D',str(data),'-h','127.0.0.1','-p','6543','-k',str(data.parent)],stdout=log,stderr=log)
 try:

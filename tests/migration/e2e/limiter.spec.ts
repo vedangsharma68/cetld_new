@@ -1,28 +1,35 @@
-import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
-test("Auth.js reports rate limit clearly to the login form", async ({
-  page,
+import { fixtureSession } from "./clerk-session";
+
+test("a tampered session or a session from the wrong authorized party receives 401", async ({
+  request,
 }) => {
-  await page.goto("/login");
-  await page.getByLabel("Email", { exact: true }).fill("blocked@example.test");
-  await page
-    .getByLabel("Password", { exact: true })
-    .fill("synthetic-wrong-password");
-  for (let i = 0; i < 10; i++) {
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.locator("main [role=alert]")).toHaveText(
-      "Email or password is incorrect.",
-    );
-    await expect(
-      page.getByRole("button", { name: "Sign in", exact: true }),
-    ).toBeEnabled();
+  const { token } = fixtureSession();
+  const [header, claims, signature] = token.split(".");
+  const changedClaim = Buffer.from(
+    JSON.stringify({
+      ...JSON.parse(Buffer.from(claims, "base64url").toString()),
+      sub: "user_fixture_foreign",
+    }),
+  ).toString("base64url");
+  for (const bearer of [
+    header + "." + changedClaim + "." + signature,
+    fixtureSession("user_fixture_owner", "https://untrusted.invalid").token,
+  ]) {
+    const response = await request.get("/api/v1/workspaces", {
+      headers: { authorization: "Bearer " + bearer },
+    });
+    expect(response.status()).toBe(401);
   }
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.locator("main [role=alert]")).toHaveText(
-    "Too many failed attempts. Try again in 15 minutes.",
-  );
-  await page.screenshot({
-    path: evidencePath("cetld-next-rate-limit-20261124.png"),
-    fullPage: true,
+});
+
+test("a banned app user receives 403 on an otherwise valid Clerk session", async ({
+  request,
+}) => {
+  const response = await request.get("/api/v1/workspaces", {
+    headers: {
+      authorization: "Bearer " + fixtureSession("user_fixture_banned").token,
+    },
   });
+  expect(response.status()).toBe(403);
 });

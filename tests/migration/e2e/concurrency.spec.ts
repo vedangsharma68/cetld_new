@@ -1,19 +1,15 @@
 import { test, expect } from "@playwright/test";
-test("concurrent unconfigured email requests never create usable accounts", async ({
+
+test("concurrent unauthenticated invite attempts are denied by the route", async ({
   request,
 }) => {
   const responses = await Promise.all(
     [1, 2].map(() =>
-      request.post("/api/v1/auth/signup", {
-        headers: { origin: "http://127.0.0.1:3107" },
-        data: {
-          email: "concurrent@example.test",
-          password: "synthetic-local-password-only",
-          name: "Name",
-          businessName: "Business",
-        },
+      request.post("/api/v1/invites/accept", {
+        headers: { origin: "http://localhost:3107" },
+        data: { code: "c".repeat(64) },
       }),
     ),
   );
-  expect(responses.map((r) => r.status())).toEqual([503, 503]);
+  expect(responses.map((response) => response.status())).toEqual([401, 401]);
 });

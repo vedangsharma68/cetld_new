@@ -1,3 +1,4 @@
+import { fixtureSession } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 test("landing and login fit desktop and narrow mobile", async ({ page }) => {
@@ -15,8 +16,6 @@ test("landing and login fit desktop and narrow mobile", async ({ page }) => {
     await expect(
       page.getByRole("heading", { name: "Welcome back" }),
     ).toBeVisible();
-    await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
-    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -43,11 +42,12 @@ test("signed-out customer route redirects and API401", async ({
     error: { code: "UNAUTHORIZED", requestId: expect.any(String) },
   });
 });
-test("wrong-origin signup is rejected before database access", async ({
-  request,
-}) => {
-  const response = await request.post("/api/v1/auth/signup", {
-    headers: { origin: "https://untrusted.invalid" },
+test("wrong-origin authenticated writes are rejected", async ({ request }) => {
+  const response = await request.post("/api/v1/invites/accept", {
+    headers: {
+      origin: "https://untrusted.invalid",
+      authorization: "Bearer " + fixtureSession().token,
+    },
     data: {},
   });
   expect(response.status()).toBe(403);

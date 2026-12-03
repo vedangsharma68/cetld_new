@@ -11,10 +11,16 @@ import { useCustomers } from "@/client/queries/customers.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import type { CustomerFilters } from "@/shared/schemas/customers.schema";
 import { CustomerForm } from "./customer-form";
-export function CustomersPage() {
+export function CustomersPage({
+  initialWorkspaceId,
+}: { initialWorkspaceId?: string } = {}) {
   const workspaces = useWorkspaces();
   const [selected, setSelected] = useState("");
-  const workspaceId = selected || workspaces.data?.[0]?.id || "";
+  const preferred = workspaces.data?.find(
+    ({ id }) => id === initialWorkspaceId,
+  );
+  const workspaceId =
+    selected || preferred?.id || workspaces.data?.[0]?.id || "";
   const current = workspaces.data?.find(
     (workspace) => workspace.id === workspaceId,
   );

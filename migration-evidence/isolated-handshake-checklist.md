@@ -1,18 +1,20 @@
-# Isolated Google, SMTP and private bucket handshakes
+# Isolated Clerk, Supabase TLS and private bucket handshakes
 
-Use a disposable candidate with synthetic tenants and credentials, a sandbox mail sink, a throwaway Supabase project, and a test-only Google OAuth client. Keep dispatch, scheduler sends and accounting effects disabled. Record the candidate Git SHA, throwaway environment identifier, checks performed and result codes. Keep credentials, session cookies, signed URLs and verification links out of shared evidence.
+Use a disposable candidate with synthetic tenants, a Clerk development instance and a throwaway Supabase project. Keep dispatch, scheduler sends and accounting effects disabled. Record the candidate Git SHA and status codes. Keep secrets, session cookies, signed URLs and invite codes out of shared evidence.
 
-## 1. Google OAuth
+## 1. Clerk
 
-- [ ] Set `APP_URL` to the isolated app origin and configure `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` and a sandbox-only `AUTH_SECRET`. Register the exact `<APP_URL>/api/auth/callback/google` redirect with the test client. Restrict its consent list to the designated test identities.
-- [ ] Create an account through the Google signup flow with a verified test identity. Check that it opens the correct synthetic workspace. Sign out and sign in again. Confirm the same provider subject resolves to the original user and workspace without an additional account or membership.
-- [ ] Cancel a test authorization and exercise a failed callback with stale state in the isolated app. Confirm neither creates a session. Verify an existing synthetic account with a matching email cannot be linked by email alone. Check that sign-out closes access to protected routes.
+- [ ] Set `APP_URL` to the isolated app origin. Set `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` for the same Clerk instance. Configure verified primary email and the intended sign-in methods in Clerk. Enable Google in Clerk if that flow is part of the rehearsal.
+- [ ] Point the Clerk webhook at `/api/webhooks/clerk`, subscribe to `user.created`, `user.updated` and `user.deleted`, and set `CLERK_WEBHOOK_SIGNING_SECRET` from that endpoint. Replay a valid signed delivery and verify one application user, one profile and one owned workspace. Confirm an unsigned delivery fails.
+- [ ] Sign up at `/signup`, verify the email in Clerk and confirm the new application role is `viewer`. Workspace membership is a separate permission. Confirm that the new owner can manage their own workspace.
+- [ ] Seed a synthetic invitation for a verified email, storing only the SHA-256 digest of its code in `signup_invites_v2`. Populate `workspace_id` for workspace invitations. Open `/invite?code=…`, then verify the intended user gets a member binding and that a different email receives 404.
+- [ ] Use a database admin identity to call `POST /api/v1/admin/users/{id}/ban` against a synthetic account. Confirm active Clerk sessions are revoked and their existing tokens lose app access. Confirm a viewer receives 403 when attempting a ban.
+- [ ] When linking an existing application user, set the Clerk user's backend `external_id` to the existing application UUID and verify that Clerk's primary verified email matches. Confirm the original UUID, role, workspaces and history stay attached. Run this binding before first sign-in for accounts being migrated.
 
-## 2. SMTP verification
+## 2. Supabase pooler TLS
 
-- [ ] Configure the candidate’s `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_FROM` for a credentialed test mail sink with external delivery disabled. Use port 465 for implicit TLS or the sandbox’s STARTTLS port, commonly 587. Check the TLS certificate and relay restriction using the sandbox connection before requesting a message.
-- [ ] Request email signup for an unused synthetic recipient in the sink’s test domain. Confirm the candidate sends exactly one message into the sink and the verification link uses the isolated `APP_URL`. Confirm pending sign-in fails. Open the captured link and submit the chosen password. Verify sign-in and workspace membership after confirmation.
-- [ ] Try a wrong password, a replayed link, and a deliberately expired token in the isolated environment. Verify none grants or changes access. Test missing SMTP settings or a refused sandbox connection and confirm the app returns its safe email-unavailable response.
+- [ ] Run the candidate with the pooler on port 6543 and `sslmode=verify-full`. The Next server and migration runner bundle the Supabase Root 2021 CA. Confirm the signed-in `/api/health` and a scoped workspace read succeed.
+- [ ] Apply `0030_clerk_identity.sql` through the candidate's normal migration command before exercising Clerk. It removes the retired credential columns while preserving application identities, roles, workspaces and invitation records.
 
 ## 3. Private invoice bucket
 

@@ -1,12 +1,8 @@
+import { signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 test("invoice metadata UI and cross-business API privacy", async ({ page }) => {
-  await page.goto("/login");
-  await page.getByLabel("Email", { exact: true }).fill("owner@example.test");
-  await page
-    .getByLabel("Password", { exact: true })
-    .fill("synthetic-local-password-only");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInFixture(page);
   await expect(page).toHaveURL(/customers$/);
   await page.getByRole("link", { name: "Invoices", exact: true }).click();
   await page

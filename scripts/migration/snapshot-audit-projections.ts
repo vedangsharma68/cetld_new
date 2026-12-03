@@ -186,14 +186,13 @@ const auditProjections: Record<string, Projection> = {
         ? tx`
       select id, lower(btrim(email)) as email,
         case when jsonb_typeof(raw_user_meta_data->'name')='string' then raw_user_meta_data->>'name' end as name,
-        nullif(encrypted_password,'') as password_hash, email_confirmed_at as email_verified_at, banned_until, deleted_at,
-        'member'::text as role, 0 as session_version,
+        email_confirmed_at as email_verified_at, banned_until, deleted_at,
+        'member'::text as role,
         (not coalesce(is_anonymous,false) and not coalesce(is_sso_user,false)
-          and coalesce(phone,'')='' and coalesce(email_change,'')='' and coalesce(phone_change,'')=''
-          and (coalesce(encrypted_password,'')='' or encrypted_password ~ '^[$]2[aby][$][0-9]{2}[$][./A-Za-z0-9]{53}$')) as supported
+          and coalesce(phone,'')='' and coalesce(email_change,'')='' and coalesce(phone_change,'')='') as supported
       from auth.users`
-        : tx`select id, email, name, password_hash, email_verified_at, banned_until, deleted_at,
-        role, session_version, true as supported from public.users`,
+        : tx`select id, email, name, email_verified_at, banned_until, deleted_at,
+        role, true as supported from public.users`,
   },
   provider_accounts: {
     legacy: "auth.identities",

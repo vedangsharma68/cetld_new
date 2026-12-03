@@ -1,13 +1,11 @@
+import { signInFixture } from "./clerk-session";
 import { test, expect } from "@playwright/test";
 import { evidencePath } from "./evidence";
 test("owner confirms local reopening without erasing history or promising a refund", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 908 });
-  await page.goto("/login");
-  await page.getByLabel("Email").fill("owner@example.test");
-  await page.getByLabel("Password").fill("synthetic-local-password-only");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
   await page.goto("/invoices");
   await page.getByLabel("Invoice number").fill("BROWSER-REOPEN");
@@ -44,7 +42,7 @@ test("owner confirms local reopening without erasing history or promising a refu
   const changed = await page.request.post(
     `/api/v1/invoices/${preview.data.invoiceId}/payments`,
     {
-      headers: { origin: "http://127.0.0.1:3107" },
+      headers: { origin: "http://localhost:3107" },
       data: {
         amount: "0.01",
         settleRemaining: false,

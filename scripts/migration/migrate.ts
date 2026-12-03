@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { supabasePostgresTls } from "../../src/shared/config/supabase-postgres-tls";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import {
@@ -40,7 +41,7 @@ const client = postgres(direct!, {
   max: 1,
   prepare: false,
   connect_timeout: 5,
-  ssl: local ? false : "verify-full",
+  ssl: local ? false : supabasePostgresTls,
 });
 try {
   await client`select pg_advisory_lock(184239021)`;

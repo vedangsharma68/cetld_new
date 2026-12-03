@@ -3,6 +3,7 @@ import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { getEnv } from "@/env";
 import { loopbackPostgres } from "@/shared/config/hosted-target";
+import { supabasePostgresTls } from "@/shared/config/supabase-postgres-tls";
 import * as schema from "./schema";
 const globalForDb = globalThis as unknown as {
   cetldSql?: ReturnType<typeof postgres>;
@@ -13,7 +14,7 @@ export const sql =
     prepare: false,
     ssl: loopbackPostgres(getEnv().DATABASE_URL, "6543")
       ? false
-      : "verify-full",
+      : supabasePostgresTls,
     max: 5,
     connect_timeout: 5,
     idle_timeout: 20,

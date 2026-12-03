@@ -3,7 +3,6 @@ const date = z.string().datetime({ offset: true }).nullable();
 const user = z.object({
   id: z.uuid(),
   email: z.email(),
-  encrypted_password: z.string().nullable(),
   email_confirmed_at: date,
   banned_until: date,
   deleted_at: date,
@@ -46,11 +45,6 @@ export function planLegacyAuth(snapshot: unknown) {
       );
     if (u.is_anonymous || u.is_sso_user)
       throw Error("Unsupported legacy authentication provider, import blocked");
-    if (
-      u.encrypted_password &&
-      !/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(u.encrypted_password)
-    )
-      throw Error("Unsupported legacy password hash, import blocked");
     return {
       id: u.id,
       email,
@@ -59,11 +53,9 @@ export function planLegacyAuth(snapshot: unknown) {
           ? u.raw_user_meta_data.name
           : null,
       role: "member" as const,
-      passwordHash: u.encrypted_password || null,
       emailVerifiedAt: u.email_confirmed_at,
       bannedUntil: u.banned_until,
       deletedAt: u.deleted_at,
-      sessionVersion: 0,
     };
   });
   const usersById = new Map(users.map((u) => [u.id, u]));

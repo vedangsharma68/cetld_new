@@ -26,9 +26,8 @@ jobs:
       DIRECT_URL: postgresql://fixture:fixture@127.0.0.1:5432/postgres
       SUPABASE_URL: http://127.0.0.1:54321
       SUPABASE_SERVICE_ROLE_KEY: synthetic-test-only
-      AUTH_SECRET: synthetic-test-only-secret-32-characters
-      AUTH_GOOGLE_ID: synthetic-test
-      AUTH_GOOGLE_SECRET: synthetic-test
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsuY2V0bGQuaW52YWxpZCQ
+      CLERK_SECRET_KEY: sk_live_synthetic_clerk_bundle_only
       APP_URL: http://localhost:3000
       APP_ENV: test
       LOG_LEVEL: silent

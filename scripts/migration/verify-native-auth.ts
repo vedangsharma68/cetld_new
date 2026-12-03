@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import postgres from "postgres";
 import { getEnv } from "../../src/env";
-import { authService } from "../../src/server/modules/auth/auth.service";
-import { signupRepository } from "../../src/server/modules/auth/signup.repository";
-import { authRepository } from "../../src/server/modules/auth/auth.repository";
-import { createSignupService } from "../../src/server/modules/auth/signup.service";
-import { googleSignupService } from "../../src/server/modules/auth/google-signup.service";
+import { syncClerkIdentity } from "../../src/server/modules/auth/clerk-identity";
+import { acceptWorkspaceInvite } from "../../src/server/modules/auth/invite";
+
 const env = getEnv();
 if (
   env.APP_ENV !== "test" ||
@@ -14,223 +12,125 @@ if (
 )
   throw Error("Synthetic loopback only");
 const sql = postgres(env.DATABASE_URL, { max: 1, prepare: false });
-const email = "open-native@example.test",
-  password = "synthetic-open-password";
-let token = "";
-let sent = 0;
-const service = createSignupService(signupRepository, authRepository, {
-  assertReady() {},
-  async send(_email, value) {
-    token = value;
-    sent++;
-  },
-});
-const input = {
-  email,
-  password,
-  name: "Native",
-  businessName: "世界",
+const identity = {
+  id: "user_native_clerk",
+  name: "Synthetic New Owner",
+  email: "invited@example.test",
+  banned: false,
+  updatedAt: Date.now(),
+  externalId: null,
+  businessName: "Own Business",
 };
+const targetWorkspace = "44444444-4444-4444-8444-444444444444";
+
 try {
-  await service.signup(input, "native-address");
-  const first = token;
-  assert.equal(await authService.credentials(email, password), null);
+  await syncClerkIdentity({ ...identity, email: null }, "msg_unverified");
   assert.equal(
-    (await sql`select count(*)::int as n from users where email=${email}`)[0]!
-      .n,
+    (await sql`select id from users where clerk_user_id=${identity.id}`).length,
     0,
   );
-  await assert.rejects(
-    () => service.verify(first, "wrong-password", "wrong-proof"),
-    { statusCode: 403 },
-  );
-  const outcomes = await Promise.allSettled([
-    service.verify(first, password, "proof-a"),
-    service.verify(first, password, "proof-b"),
+  await Promise.all([
+    syncClerkIdentity(identity, "msg_native_created"),
+    syncClerkIdentity(identity, "msg_native_created"),
+    syncClerkIdentity(identity),
   ]);
-  assert.equal(outcomes.filter((r) => r.status === "fulfilled").length, 1);
-  await assert.rejects(() => service.verify(first, password, "proof-c"), {
-    statusCode: 403,
-  });
-  assert.ok((await authService.credentials(email, password))?.id);
-  const sentBefore = sent;
-  await service.signup(
-    { ...input, password: "attacker-supplied-password" },
-    "new-address",
-  );
-  assert.equal(sent, sentBefore);
-  await assert.rejects(
-    () => service.verify(token, "attacker-supplied-password", "other-proof"),
-    { statusCode: 403 },
-  );
-  assert.ok(await authService.credentials(email, password));
-  await service.signup(
-    { ...input, email: "expired-native@example.test" },
-    "expiry-address",
-  );
-  await sql`update email_signup_verifications set expires_at=clock_timestamp()-interval '1 second' where token_hash=${createHash("sha256").update(token).digest("hex")}`;
-  await assert.rejects(() => service.verify(token, password, "expired-proof"), {
-    statusCode: 403,
-  });
-  const google = await googleSignupService.open(
-    "google-only@example.test",
-    "synthetic-subject",
-    "Google",
-    true,
-    "google-address",
-  );
-  assert.ok(google?.id);
+  const [created] =
+    await sql`select id, role from users where clerk_user_id=${identity.id}`;
+  assert.equal(created!.role, "viewer");
+  const owned = await sql`
+    select w.id, w.slug, w.name, s.business_name, m.role
+    from workspaces w
+    join workspace_settings s on s.workspace_id=w.id
+    join workspace_members m on m.workspace_id=w.id and m.user_id=w.owner_id
+    where w.owner_id=${created!.id}`;
+  assert.equal(owned.length, 1);
+  assert.match(owned[0]!.slug, /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/);
+  assert.equal(owned[0]!.business_name, identity.businessName);
+  assert.equal(owned[0]!.name, identity.businessName);
+  assert.equal(owned[0]!.role, "owner");
   assert.equal(
     (
-      await googleSignupService.open(
-        "google-only@example.test",
-        "synthetic-subject",
-        "Google",
-        true,
-        "google-address",
-      )
-    )?.id,
-    google.id,
+      await sql`select count(*)::int n from clerk_webhook_receipts where id='msg_native_created'`
+    )[0]!.n,
+    1,
   );
-  assert.equal(
-    await googleSignupService.open(
-      email,
-      "other-subject",
-      "Other",
-      true,
-      "google-address",
-    ),
-    null,
+  await sql`update users set role='admin' where id=${created!.id}`;
+  await syncClerkIdentity(
+    {
+      ...identity,
+      name: "Changed",
+      banned: true,
+      updatedAt: identity.updatedAt + 2,
+    },
+    "msg_native_ban",
   );
-  assert.equal(
-    await googleSignupService.open(
-      "changed@example.test",
-      "synthetic-subject",
-      "Changed",
-      true,
-      "google-address",
-    ),
-    null,
+  await syncClerkIdentity(
+    { ...identity, updatedAt: identity.updatedAt + 1 },
+    "msg_native_stale",
   );
-  assert.equal(
-    await googleSignupService.open(
-      "unverified@example.test",
-      "unverified-subject",
-      "U",
-      false,
-      "google-address",
-    ),
-    null,
+  const [banned] =
+    await sql`select role, clerk_banned from users where id=${created!.id}`;
+  assert.deepEqual({ ...banned }, { role: "admin", clerk_banned: true });
+  await syncClerkIdentity(
+    { ...identity, updatedAt: identity.updatedAt + 3 },
+    "msg_native_unban",
   );
-  assert.equal(
-    await authService.credentials("google-only@example.test", password),
-    null,
-  );
-  for (let n = 0; n < 12; n++)
-    assert.ok(
-      await authService.credentials(
-        "owner@example.test",
-        "synthetic-local-password-only",
-        "victim-address",
-      ),
-    );
-  for (let n = 0; n < 10; n++)
-    assert.equal(
-      await authService.credentials(
-        "owner@example.test",
-        "wrong-password",
-        "attacker-address",
-      ),
-      null,
-    );
+
+  const invite = "a".repeat(64);
+  const digest = createHash("sha256").update(invite).digest("hex");
+  await sql`update signup_invites_v2 set workspace_id=${targetWorkspace} where code_hash=${digest}`;
   await assert.rejects(
-    () =>
-      authService.credentials(
-        "owner@example.test",
-        "synthetic-local-password-only",
-        "attacker-address",
-      ),
-    { code: "RATE_LIMITED" },
+    acceptWorkspaceInvite("11111111-1111-4111-8111-111111111111", invite),
+    { statusCode: 404 },
+  );
+  await assert.rejects(acceptWorkspaceInvite(created!.id, "b".repeat(64)), {
+    statusCode: 404,
+  });
+  const claims = await Promise.all([
+    acceptWorkspaceInvite(created!.id, invite),
+    acceptWorkspaceInvite(created!.id, invite),
+  ]);
+  assert.deepEqual(claims, [
+    { workspaceId: targetWorkspace },
+    { workspaceId: targetWorkspace },
+  ]);
+  const [member] =
+    await sql`select role from workspace_members where workspace_id=${targetWorkspace} and user_id=${created!.id}`;
+  assert.equal(member!.role, "member");
+
+  await syncClerkIdentity(
+    { id: identity.id, deleted: true },
+    "msg_native_delete",
+  );
+  await syncClerkIdentity(
+    { ...identity, updatedAt: identity.updatedAt + 4 },
+    "msg_native_late",
   );
   assert.ok(
-    await authService.credentials(
-      "owner@example.test",
-      "synthetic-local-password-only",
-      "victim-address",
-    ),
+    (await sql`select deleted_at from users where id=${created!.id}`)[0]!
+      .deleted_at,
   );
-  await assert.rejects(
-    () => sql`update users set role='invalid' where email=${email}`,
-    { code: "23514" },
+  const earlyDelete = {
+    ...identity,
+    id: "user_native_early_delete",
+    email: "deleted-before-create@example.test",
+  };
+  await syncClerkIdentity(
+    { id: earlyDelete.id, deleted: true },
+    "msg_early_delete",
   );
-  await sql`insert into auth_rate_limits values('stale-native-test',1,clock_timestamp()-interval '2 days')`;
-  await authService.credentials(
-    "retention@example.test",
-    "wrong",
-    "retention-address",
-  );
+  await syncClerkIdentity(earlyDelete, "msg_late_create");
   assert.equal(
-    (
-      await sql`select count(*)::int as n from auth_rate_limits where key='stale-native-test'`
-    )[0]!.n,
+    (await sql`select id from users where clerk_user_id=${earlyDelete.id}`)
+      .length,
     0,
   );
   assert.equal(
-    (await sql`select count(*)::int as n from users where email=${email}`)[0]!
-      .n,
-    1,
-  );
-  assert.equal(
     (
-      await sql`select count(*)::int as n from workspaces w join users u on u.id=w.owner_id where u.email=${email}`
-    )[0]!.n,
-    1,
-  );
-  // Disabled/deleted legacy-account states remain denied through credentials, subject and signup fallback.
-  await sql`update users set banned_until=clock_timestamp()+interval '1 day' where email=${email}`;
-  assert.equal(
-    await authService.credentials(email, password, "banned-native"),
-    null,
-  );
-  await sql`update users set banned_until=clock_timestamp()-interval '1 second' where email=${email}`;
-  assert.ok(
-    await authService.credentials(email, password, "expired-ban-native"),
-  );
-  await sql`update users set deleted_at=clock_timestamp() where email=${email}`;
-  assert.equal(
-    await authService.credentials(email, password, "deleted-native"),
-    null,
-  );
-  await sql`update users set deleted_at=null where email=${email}`;
-  await sql`update users set banned_until=clock_timestamp()+interval '1 day' where email='google-only@example.test'`;
-  assert.equal(
-    await authService.google(
-      "synthetic-subject",
-      "google-only@example.test",
-      true,
-    ),
-    null,
-  );
-  assert.equal(
-    await googleSignupService.open(
-      "google-only@example.test",
-      "synthetic-subject",
-      "Google",
-      true,
-      "banned-google",
-    ),
-    null,
-  );
-  await sql`update users set banned_until=null,deleted_at=clock_timestamp() where email='google-only@example.test'`;
-  assert.equal(
-    await googleSignupService.open(
-      "google-only@example.test",
-      "synthetic-subject",
-      "Google",
-      true,
-      "deleted-google",
-    ),
-    null,
+      await sql`select column_name from information_schema.columns
+    where table_name in ('users','email_signup_verifications') and column_name='password_hash'`
+    ).length,
+    0,
   );
   // Preserve imported customer extension/integration state without exposing internal metadata.
   const { customerRepository } =
@@ -435,40 +335,10 @@ try {
     0,
   );
   assert.ok(retainedPath);
-  for (let n = 0; n < 10; n++)
-    await service.signup(
-      { ...input, email: "distributed-victim@example.test" },
-      `distributed-${n}`,
-    );
-  const sentBeforeCap = sent;
-  await assert.rejects(
-    () =>
-      service.signup(
-        { ...input, email: "distributed-victim@example.test" },
-        "distributed-next",
-      ),
-    { statusCode: 429 },
-  );
-  assert.equal(sent, sentBeforeCap);
-  process.stdout.write(
-    "Native open signup verification, atomic duplicate creation, expiry/replay, no overwrite, Google subject binding and limiter invariants passed. Synthetic mail transport, not real SMTP/OAuth.\n",
+
+  console.log(
+    "Native Clerk reconciliation, session ban state, workspace invites, customer isolation and invoice ledger proofs passed",
   );
 } finally {
   await sql.end();
-}
-
-// Signup business identity/settings are materialized atomically, not lazy reads.
-{
-  const probe = postgres(env.DATABASE_URL, { max: 1, prepare: false });
-  try {
-    const rows =
-      await probe`select w.slug, s.business_name, w.name from workspaces w join workspace_settings s on s.workspace_id=w.id where w.owner_id in (select id from users where email=${email} or email='google-only@example.test')`;
-    assert.ok(rows.length >= 2);
-    for (const row of rows) {
-      assert.match(row.slug, /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/);
-      assert.equal(row.business_name, row.name);
-    }
-  } finally {
-    await probe.end();
-  }
 }

@@ -2,7 +2,7 @@ import json
 """Run the same complete native proof matrix as the local fresh-db runner."""
 import os,pathlib,subprocess
 root=pathlib.Path(__file__).resolve().parents[2]
-env=os.environ.copy();env.update(DATABASE_URL='postgresql://fixture:fixture@127.0.0.1:6543/postgres',DIRECT_URL='postgresql://fixture:fixture@127.0.0.1:5432/postgres',APP_URL='http://127.0.0.1:3107',APP_ENV='test')
+env=os.environ.copy();env.update(DATABASE_URL='postgresql://fixture:fixture@127.0.0.1:6543/postgres',DIRECT_URL='postgresql://fixture:fixture@127.0.0.1:5432/postgres',APP_URL='http://localhost:3107',APP_ENV='test')
 encoding=subprocess.check_output(['psql',env['DATABASE_URL'],'-At','-c','show server_encoding'],env=env,text=True).strip()
 if encoding!='UTF8':raise RuntimeError('Native proof database must use UTF8 like the hosted database')
 for file in sorted((root/'src/server/db/migrations').glob('*.sql')):subprocess.run(['psql',env['DATABASE_URL'],'-v','ON_ERROR_STOP=1','-f',str(file)],check=True,capture_output=True)

@@ -1,4 +1,4 @@
-import { googleSignupService } from "../../src/server/modules/auth/google-signup.service";
+import { syncClerkIdentity } from "../../src/server/modules/auth/clerk-identity";
 import { providerDisplayName } from "../../src/shared/schemas/provider-name";
 import assert from "node:assert/strict";
 import postgres from "postgres";
@@ -62,20 +62,21 @@ try {
     "x".repeat(161),
     "😀".repeat(180),
   ].entries()) {
-    const user = await googleSignupService.open(
-      `provider-name-${i}@example.test`,
-      `provider-name-${i}`,
-      name,
-      true,
-      `provider-name-${i}`,
-    );
-    assert.ok(user);
+    const clerkUserId = `user_profile_${i}`;
+    await syncClerkIdentity({
+      id: clerkUserId,
+      email: `provider-name-${i}@example.test`,
+      name: name ?? "",
+      banned: false,
+      updatedAt: Date.now(),
+      externalId: null,
+    });
     const [created] =
-      await sql`select p.full_name,u.name from profiles p join users u on u.id=p.user_id where u.id=${user.id}`;
+      await sql`select u.id,p.full_name,u.name from profiles p join users u on u.id=p.user_id where u.clerk_user_id=${clerkUserId}`;
     assert.equal(created!.full_name, providerDisplayName(name));
     assert.equal(created!.name, providerDisplayName(name));
     const [business] =
-      await sql`select count(*) n from workspaces w join workspace_settings s on s.workspace_id=w.id where w.owner_id=${user.id}`;
+      await sql`select count(*) n from workspaces w join workspace_settings s on s.workspace_id=w.id where w.owner_id=${created!.id}`;
     assert.equal(Number(business!.n), 1);
   }
   console.log(

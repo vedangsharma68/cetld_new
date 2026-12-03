@@ -1,23 +1,17 @@
 import { chromium } from "@playwright/test";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-const fixturePassword = process.env.CETLD_HOSTED_FIXTURE_PASSWORD;
-if (!fixturePassword || fixturePassword.length < 32)
-  throw Error("Ephemeral fixture password required");
+const storageState = process.env.CETLD_HOSTED_FIXTURE_STORAGE_STATE;
+if (!storageState) throw Error("Clerk browser storage state for the isolated fixture is required");
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({
   viewport: { width: 390, height: 900 },
-  extraHTTPHeaders: { "x-fixture-client-ip": "127.0.0.1" },
+  storageState,
 });
 const base = "http://127.0.0.1:3109",
   workspace = "00000000-0000-4000-8000-000000000012";
 try {
-  await page.goto(base + "/login");
-  await page
-    .getByLabel("Email", { exact: true })
-    .fill("hosted-fixture@example.invalid");
-  await page.getByLabel("Password", { exact: true }).fill(fixturePassword);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.goto(base + "/customers");
   await page.waitForURL(/customers$/);
   const call = async (method, path, body) => {
     const r = await page.request.fetch(base + "/api/v1" + path, {

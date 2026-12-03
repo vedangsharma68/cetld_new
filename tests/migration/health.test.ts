@@ -1,3 +1,6 @@
+vi.mock("@/server/lib/auth", () => ({
+  getSessionUser: async () => ({ id: "user_fixture" }),
+}));
 import { describe, expect, it, vi } from "vitest";
 const { ping, storage } = vi.hoisted(() => ({
   ping: vi.fn(),

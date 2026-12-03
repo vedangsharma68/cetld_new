@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import postgres from "postgres";
+import { supabasePostgresTls } from "../../src/shared/config/supabase-postgres-tls";
 import { getEnv } from "../../src/env";
 import { deleteFile } from "../../src/server/lib/storage";
 const env = getEnv();
@@ -8,7 +8,11 @@ if (
   new URL(env.SUPABASE_URL).hostname !== "tgkpysathmrsngoavsqh.supabase.co"
 )
   throw Error("Isolated app-dev only");
-const sql = postgres(env.DATABASE_URL, { max: 1, prepare: false });
+const sql = postgres(env.DATABASE_URL, {
+  max: 1,
+  prepare: false,
+  ssl: supabasePostgresTls,
+});
 const w = "00000000-0000-4000-8000-000000000012",
   u = "00000000-0000-4000-8000-000000000011";
 try {
@@ -29,7 +33,7 @@ try {
     await tx`delete from customers where workspace_id=${w}`;
     await tx`delete from workspace_members where workspace_id=${w}`;
     await tx`delete from workspaces where id=${w} and owner_id=${u}`;
-    await tx`delete from auth_rate_limits where key=${createHash("sha256").update("credentials:127.0.0.1:hosted-fixture@example.invalid").digest("hex")}`;
+    await tx`delete from signup_invites_v2 where consumed_by=${u} and email='hosted-fixture@example.invalid'`;
     await tx`delete from users where id=${u} and email='hosted-fixture@example.invalid'`;
   });
   process.stdout.write(

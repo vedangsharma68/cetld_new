@@ -6,7 +6,6 @@ export const emailSignups = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     tokenHash: text("token_hash").notNull().unique(),
     email: text("email").notNull(),
-    passwordHash: text("password_hash").notNull(),
     name: text("name").notNull(),
     businessName: text("business_name").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

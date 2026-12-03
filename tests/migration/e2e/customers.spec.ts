@@ -1,14 +1,10 @@
+import { signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
-test("credentials, real workspace CRUD and cross-workspace privacy", async ({
+test("Clerk session, real workspace CRUD and cross-workspace privacy", async ({
   page,
 }) => {
-  await page.goto("/login");
-  await page.getByLabel("Email", { exact: true }).fill("owner@example.test");
-  await page
-    .getByLabel("Password", { exact: true })
-    .fill("synthetic-local-password-only");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInFixture(page);
   await expect(page).toHaveURL(/\/customers$/);
   await expect(
     page.getByText("Synthetic Business", { exact: true }),
