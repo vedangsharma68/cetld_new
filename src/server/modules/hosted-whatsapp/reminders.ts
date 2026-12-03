@@ -3,6 +3,7 @@ import {
   and,
   asc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
@@ -46,11 +47,20 @@ type Event = typeof whatsappEvents.$inferSelect;
 type Approval = typeof whatsappReminderApprovals.$inferSelect;
 const maximumLatenessMs = 24 * 60 * 60_000;
 
-async function approvedFrame(
+export async function hostedReminderIntent(
   tx: HostedTx,
   account: Account,
   approval: Approval,
 ) {
+  const now = await hostedClock(tx);
+  if (
+    !account.intakeEnabled ||
+    approval.accountId !== account.id ||
+    approval.workspaceId !== account.workspaceId ||
+    approval.scheduledFor > now ||
+    now.valueOf() - approval.scheduledFor.valueOf() > maximumLatenessMs
+  )
+    return null;
   const template = selectInvoiceReminderTemplate();
   if (
     !template ||
@@ -70,7 +80,11 @@ async function approvedFrame(
     account.workspaceId,
     phone,
   );
-  if (!recipient?.customerId || recipient.id !== approval.recipientId)
+  if (
+    !recipient?.customerId ||
+    recipient.id !== approval.recipientId ||
+    recipient.revokedAt
+  )
     return null;
   const consentEventId = await hostedConsentProof(
     tx,
@@ -163,7 +177,12 @@ async function approvedFrame(
   ];
   if (JSON.stringify(parameters) !== JSON.stringify(approval.parameters))
     return null;
-  const rendered = buildReminderTemplate(template, parameters);
+  let rendered;
+  try {
+    rendered = buildReminderTemplate(template, parameters);
+  } catch {
+    return null;
+  }
   if (rendered.body !== approval.body) return null;
   const frame = hostedPayload(phone, {
     type: "template",
@@ -189,6 +208,21 @@ export async function stageOneHostedReminder(tx: HostedTx) {
       and(
         eq(whatsappReminderApprovals.state, "approved"),
         lte(whatsappReminderApprovals.scheduledFor, sql`clock_timestamp()`),
+        exists(
+          tx
+            .select({ id: whatsappAccounts.id })
+            .from(whatsappAccounts)
+            .where(
+              and(
+                eq(whatsappAccounts.id, whatsappReminderApprovals.accountId),
+                eq(
+                  whatsappAccounts.workspaceId,
+                  whatsappReminderApprovals.workspaceId,
+                ),
+                eq(whatsappAccounts.intakeEnabled, true),
+              ),
+            ),
+        ),
       ),
     )
     .orderBy(
@@ -208,12 +242,8 @@ export async function stageOneHostedReminder(tx: HostedTx) {
       ),
     )
     .for("share");
-  const now = await hostedClock(tx);
-  const intent =
-    account?.intakeEnabled &&
-    now.valueOf() - approval.scheduledFor.valueOf() <= maximumLatenessMs
-      ? await approvedFrame(tx, account, approval)
-      : null;
+  if (!account?.intakeEnabled) return false;
+  const intent = await hostedReminderIntent(tx, account, approval);
   if (intent)
     await tx
       .insert(whatsappDeliveries)
@@ -236,25 +266,51 @@ export async function stageOneHostedReminder(tx: HostedTx) {
   return !!intent;
 }
 
+const reminderReports: Readonly<Record<string, string>> = {
+  "i paid": "REMINDER_PAYMENT_REPORTED",
+  "i need more time": "REMINDER_MORE_TIME_REPORTED",
+};
+
+export const hostedReminderResponsePredicate = sql<boolean>`coalesce(
+  ${whatsappEvents.payload}->>'message_type' = 'text' and
+  length(${whatsappEvents.payload}->>'reply_context_id') > 0 and
+  regexp_replace(lower(btrim(${whatsappEvents.payload}->>'message_text')), '[.!]$', '') in
+  (${sql.join(
+    Object.keys(reminderReports).map((value) => sql`${value}`),
+    sql`, `,
+  )})
+, false)`;
+
+export function hostedReminderResponse(payload: Record<string, unknown>) {
+  const {
+    reply_context_id: context,
+    message_text: text,
+    message_type: type,
+  } = payload;
+  if (
+    type !== "text" ||
+    typeof context !== "string" ||
+    !context ||
+    typeof text !== "string"
+  )
+    return null;
+  const phrase = text
+    .replace(/^ +| +$/g, "")
+    .toLowerCase()
+    .replace(/[.!]$/, "");
+  return Object.hasOwn(reminderReports, phrase)
+    ? { context, report: reminderReports[phrase] }
+    : null;
+}
+
 export async function recordHostedReminderResponse(
   tx: HostedTx,
   account: Account,
   event: Event,
 ) {
-  const context = event.payload.reply_context_id;
-  const text = event.payload.message_text;
-  if (
-    typeof context !== "string" ||
-    typeof text !== "string" ||
-    event.payload.message_type !== "text"
-  )
-    return null;
-  const report = /^i paid[.!]?$/i.test(text.trim())
-    ? "REMINDER_PAYMENT_REPORTED"
-    : /^i need more time[.!]?$/i.test(text.trim())
-      ? "REMINDER_MORE_TIME_REPORTED"
-      : null;
-  if (!report) return null;
+  const response = hostedReminderResponse(event.payload);
+  if (!response) return null;
+  const { context, report } = response;
   const recipient = await authorizedHostedService(tx, account, event);
   if (!recipient?.customerId) return null;
   const [matched] = await tx

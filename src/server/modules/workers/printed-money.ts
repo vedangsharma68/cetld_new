@@ -63,8 +63,13 @@ export function preservePrintedMoney(input: unknown) {
       `^\\s*(?:${label})(?:\\s*@?\\s*\\d{1,3}(?:[.,]\\d+)?\\s*%)?\\s*[:|]?\\s*(?:(?:[A-Z]{3}|Rs\\.?|₹|[$€£])\\s*)?([\\d,.]+)\\s*$`,
       "i",
     );
-    const evidence = (extracted.printedEvidence?.[field] ?? "")
-      .split("\n")
+    const lines = (extracted.printedEvidence?.[field] ?? "").split("\n");
+    const aggregateTax = lines.filter((line) =>
+      /^\s*(?:total )?(?:tax|gst|vat)\b/i.test(line),
+    );
+    const evidence = (
+      field === "tax" && aggregateTax.length ? aggregateTax : lines
+    )
       .map((line) => row.exec(line)?.[1])
       .flatMap((token) => (token ? [printedDecimal(token)] : []));
     const exact = new Set(evidence);

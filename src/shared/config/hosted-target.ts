@@ -55,6 +55,44 @@ export function hostedSupabaseProject(env: Settings) {
   return project;
 }
 
+function loopback(value: string | undefined) {
+  const parsed = url(value);
+  return parsed &&
+    parsed.hostname === "127.0.0.1" &&
+    !parsed.search &&
+    !parsed.hash
+    ? parsed
+    : null;
+}
+
+export function loopbackPostgres(value: string | undefined, port: string) {
+  const target = loopback(value);
+  return (
+    !!target &&
+    ["postgres:", "postgresql:"].includes(target.protocol) &&
+    target.port === port
+  );
+}
+
+export function candidateConnectionsValid(env: Settings) {
+  if (hostedSupabaseProject(env)) return true;
+  if (
+    env.NEXT_SUPABASE_PROJECT_REF ||
+    !["test", "development"].includes(env.APP_ENV ?? "development")
+  )
+    return false;
+  const storage = loopback(env.SUPABASE_URL);
+  return (
+    loopbackPostgres(env.DATABASE_URL, "6543") &&
+    loopbackPostgres(env.DIRECT_URL, "5432") &&
+    !!storage &&
+    ["http:", "https:"].includes(storage.protocol) &&
+    !storage.username &&
+    !storage.password &&
+    storage.pathname === "/"
+  );
+}
+
 export function nextVercelTarget(env: Settings) {
   const expected = env.NEXT_VERCEL_PROJECT_ID;
   return (

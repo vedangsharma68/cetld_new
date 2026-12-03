@@ -217,7 +217,13 @@ export const whatsappConsentGrants = hostedWhatsAppSchema
       category: text({ enum: ["service", "reminder"] }).notNull(),
     },
     (t) => [
-      unique().on(t.eventId, t.accountId, t.workspaceId, t.recipientId),
+      unique("hosted_consent_grant_category_unique").on(
+        t.eventId,
+        t.accountId,
+        t.workspaceId,
+        t.recipientId,
+        t.category,
+      ),
       foreignKey({
         name: "hosted_consent_event_fk",
         columns: [t.eventId, t.accountId, t.workspaceId, t.recipientId],
@@ -333,6 +339,13 @@ export const whatsappDeliveries = hostedWhatsAppSchema
       consentEventId: uuid("consent_event_id"),
       reminderApprovalId: uuid("reminder_approval_id"),
       kind: text({ enum: ["reply", "reminder"] }).notNull(),
+      consentCategory: text("consent_category", {
+        enum: ["service", "reminder"],
+      })
+        .notNull()
+        .generatedAlwaysAs(
+          sql`case when "kind" = 'reminder' then 'reminder' else 'service' end`,
+        ),
       state: text({
         enum: [
           "queued",
@@ -385,17 +398,24 @@ export const whatsappDeliveries = hostedWhatsAppSchema
       }),
       foreignKey({
         name: "hosted_delivery_consent_fk",
-        columns: [t.consentEventId, t.accountId, t.workspaceId, t.recipientId],
+        columns: [
+          t.consentEventId,
+          t.accountId,
+          t.workspaceId,
+          t.recipientId,
+          t.consentCategory,
+        ],
         foreignColumns: [
           whatsappConsentGrants.eventId,
           whatsappConsentGrants.accountId,
           whatsappConsentGrants.workspaceId,
           whatsappConsentGrants.recipientId,
+          whatsappConsentGrants.category,
         ],
       }),
       check(
         "hosted_delivery_requires_consent",
-        sql`${t.state} <> 'queued' or ${t.consentEventId} is not null`,
+        sql`${t.state} not in ('queued','handoff') or ${t.consentEventId} is not null`,
       ),
       unique().on(t.reminderApprovalId),
       foreignKey({

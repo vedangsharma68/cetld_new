@@ -2,6 +2,7 @@ import "server-only";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { getEnv } from "@/env";
+import { loopbackPostgres } from "@/shared/config/hosted-target";
 import * as schema from "./schema";
 const globalForDb = globalThis as unknown as {
   cetldSql?: ReturnType<typeof postgres>;
@@ -10,9 +11,9 @@ export const sql =
   globalForDb.cetldSql ??
   postgres(getEnv().DATABASE_URL, {
     prepare: false,
-    ssl: ["preview", "production"].includes(getEnv().APP_ENV)
-      ? "verify-full"
-      : undefined,
+    ssl: loopbackPostgres(getEnv().DATABASE_URL, "6543")
+      ? false
+      : "verify-full",
     max: 5,
     connect_timeout: 5,
     idle_timeout: 20,

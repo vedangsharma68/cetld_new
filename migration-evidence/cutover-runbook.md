@@ -2,6 +2,14 @@
 
 The Next backend starts with an empty database, new user and workspace IDs, fresh WhatsApp bindings and fresh consent. This runbook replaces the snapshot-transfer cutover plan. The current draft can rehearse a fresh install with localhost PostgreSQL and fake delivery. The [hosted canary](whatsapp-cutover.md#hosted-canary) includes signed intake, offline media review, approved reminder staging, health and recovery controls. Live outbound transport, hosted original-file save and scheduling still require verification and approval.
 
+## Deployment separation
+
+Keep the existing legacy Vercel project, production domain, cron jobs, and WhatsApp endpoint on the recorded known-good legacy deployment. Before merging, verify its Git link and production branch cannot promote this migration branch or its merge result. Freeze automatic promotion there for the cutover window and record the deployment ID and source SHA for rollback.
+
+Deploy this branch only to the separate `cetld-next` Vercel project from the repository root. Its build checks the candidate project ID and Supabase identity, and the root Vercel config disables Git deployments and defines no crons. Roll back by restoring the recorded legacy deployment and routing, with a single webhook consumer.
+
+The `legacy/` folder is a retained source layout for CI. The compatibility runner copies its app, API, package files, middleware and config into the root of a disposable checkout so the shared imports resolve there. CI uses that reconstruction for compatibility testing. A legacy redeploy uses the recorded full source checkout and its original root.
+
 ## 1. Prove the fresh install
 
 1. Record the target project, app build SHA, migration journal, admission revision, sender and WABA IDs, webhook destination, signing and challenge configuration references, runner and scheduler IDs, cutover lead, and rollback owner. Check the target project, database, bucket and credentials are distinct from legacy. Keep the production app and outbound, scheduler, reminder, accounting and file-worker flags off throughout this rehearsal.

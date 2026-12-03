@@ -5,7 +5,10 @@ import {
 } from "../../automation/whatsapp/reminder-templates.mjs";
 import sharp from "sharp";
 import { extractInvoiceOffline } from "../../ai/extraction.mjs";
-import { offlineReviewDraft } from "../../ai/offline-invoice-review.mjs";
+import {
+  correctOfflineReview,
+  offlineReviewDraft,
+} from "../../ai/offline-invoice-review.mjs";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -49,10 +52,9 @@ import {
   whatsappSuppressions,
 } from "@/server/db/schema";
 import { createHostedWhatsAppWebhook } from "@/server/modules/hosted-whatsapp/webhook";
-import {
-  hostedReplyCanDispatch,
-  recordHostedDeliveryOutcome,
-} from "@/server/modules/hosted-whatsapp/delivery";
+import { recordHostedDeliveryOutcome } from "@/server/modules/hosted-whatsapp/delivery";
+import { hostedWorkerConfig } from "@/server/modules/hosted-whatsapp/config";
+import { reserveHostedDelivery } from "@/server/modules/hosted-whatsapp/handoff";
 import { parseFixtureCorrection } from "@/server/modules/workers/review-controls";
 import { preservePrintedMoney } from "@/server/modules/workers/printed-money";
 import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
@@ -747,6 +749,31 @@ it("holds printed decimals when the source cannot distinguish amounts", async ()
     stage: "incomplete",
     invoice: { total: null },
   });
+  const gst = await extractInvoiceOffline({
+    bytes: documentWithText(
+      [
+        "Invoice No: GST-1200",
+        "Invoice Date: 2026-01-01",
+        "Bill To: Synthetic",
+        "Currency: INR",
+        "Subtotal: INR 1000.00",
+        "CGST: INR 90.00",
+        "SGST: INR 90.00",
+        "Total Tax: INR 180.00",
+        "Total: INR 1180.00",
+      ].join("\n"),
+    ),
+    mimeType: "application/pdf",
+  });
+  expect(
+    correctOfflineReview(
+      offlineReviewDraft(preservePrintedMoney(gst), "gst-aggregate", {
+        exactMoney: true,
+      }),
+      "Issued by me",
+      { messageId: "synthetic-direction", parseCorrection: () => null },
+    ),
+  ).toMatchObject({ stage: "proposal", invoice: { tax: 180, total: 1180 } });
 });
 
 it("commits scoped hosted intake before acknowledging and holds unsafe deliveries", async () => {
@@ -965,6 +992,10 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
       .where(eq(whatsappSuppressions.accountId, bound!.id)),
   ).toEqual([]);
 
+  await db.execute(sql`insert into invoices (workspace_id, owner_id, invoice_number, amount, currency)
+    select ${otherWorkspace.id}, ${otherOwner.id}, 'OTHER-WORKSPACE-' || n, 1, 'INR'
+    from generate_series(1, 1001) as n`);
+
   const incoming = query();
   const forged = request({ messages: [incoming] });
   forged.headers.set("x-hub-signature-256", "sha256=" + "0".repeat(64));
@@ -1048,20 +1079,27 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     state: "queued",
   });
   expect(JSON.parse(queued.frame).text.body).toContain("INR 90071992547409.91");
-  const scopedEvent = { ...event!, state: "applied" as const };
-  const admissible = (job = queued) =>
-    appDb.transaction((tx) =>
-      hostedReplyCanDispatch(tx, bound!, job, scopedEvent),
+  const reserve = (id = queued.id) =>
+    reserveHostedDelivery(
+      appDb,
+      hostedWorkerConfig(process.env)!,
+      workspace.id,
+      id,
     );
-  expect(await admissible()).toBe(true);
-  expect(await admissible({ ...queued, frame: queued.frame + " " })).toBe(
-    false,
-  );
+  await db
+    .update(whatsappDeliveries)
+    .set({ frame: queued.frame + " " })
+    .where(eq(whatsappDeliveries.id, queued.id));
+  expect(await reserve()).toBeNull();
+  await db
+    .update(whatsappDeliveries)
+    .set({ frame: queued.frame })
+    .where(eq(whatsappDeliveries.id, queued.id));
   await db
     .update(whatsappAccounts)
     .set({ intakeEnabled: false })
     .where(eq(whatsappAccounts.id, bound!.id));
-  expect(await admissible()).toBe(false);
+  expect(await reserve()).toBeNull();
   await db
     .update(whatsappAccounts)
     .set({ intakeEnabled: true })
@@ -1070,7 +1108,7 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     .update(invoices)
     .set({ amount: "90071992547409.90" })
     .where(eq(invoices.id, invoice.id));
-  expect(await admissible()).toBe(false);
+  expect(await reserve()).toBeNull();
   await db
     .update(invoices)
     .set({ amount: "90071992547409.91" })
@@ -1081,14 +1119,6 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     key: randomUUID(),
   });
   const current = async () => (await jobFor(event!.id))!;
-  const stage = async (attempts: number) => {
-    const token = randomUUID();
-    await db
-      .update(whatsappDeliveries)
-      .set({ state: "handoff", attemptToken: token, attempts })
-      .where(eq(whatsappDeliveries.id, queued.id));
-    return token;
-  };
   const outcome = (
     token: string,
     result: Parameters<typeof recordHostedDeliveryOutcome>[4],
@@ -1096,14 +1126,46 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     appDb.transaction((tx) =>
       recordHostedDeliveryOutcome(tx, workspace.id, queued.id, token, result),
     );
-  const first = await stage(1);
+  await db
+    .update(whatsappWorkerControl)
+    .set({ servicePaused: true })
+    .where(eq(whatsappWorkerControl.id, 1));
+  expect(await reserve()).toBeNull();
+  await db
+    .update(whatsappWorkerControl)
+    .set({ servicePaused: false, admissionRevision: "0".repeat(64) })
+    .where(eq(whatsappWorkerControl.id, 1));
+  expect(await reserve()).toBeNull();
+  await db
+    .update(whatsappWorkerControl)
+    .set({ admissionRevision: expectedAdmissionRevision })
+    .where(eq(whatsappWorkerControl.id, 1));
+  await db
+    .update(customers)
+    .set({ phone: "+12025550146" })
+    .where(eq(customers.id, customer.id));
+  expect(await reserve()).toBeNull();
+  await db
+    .update(customers)
+    .set({ phone: customerPhone })
+    .where(eq(customers.id, customer.id));
+  const reservations = (await Promise.all([reserve(), reserve()])).filter(
+    Boolean,
+  );
+  expect(reservations).toHaveLength(1);
+  const first = reservations[0]?.attemptToken;
+  if (!first) throw new Error("Missing first synthetic handoff token");
   expect(await outcome(randomUUID(), { kind: "proven_unsent" })).toBe(false);
   expect(await outcome(first, { kind: "proven_unsent" })).toBe(true);
   expect((await current()).state).toBe("queued");
   expect((await current()).availableAt.getTime()).toBeGreaterThan(Date.now());
-  expect(await admissible(await current())).toBe(false);
-
-  const second = await stage(2);
+  expect(await reserve()).toBeNull();
+  await db
+    .update(whatsappDeliveries)
+    .set({ availableAt: new Date(Date.now() - 1000) })
+    .where(eq(whatsappDeliveries.id, queued.id));
+  const second = (await reserve())?.attemptToken;
+  if (!second) throw new Error("Missing second synthetic handoff token");
   expect(await outcome(second, { kind: "ambiguous" })).toBe(true);
   expect(await outcome(second, { kind: "proven_unsent" })).toBe(false);
   expect((await current()).state).toBe("ambiguous");
@@ -1196,8 +1258,23 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     .set({ state: "handoff", attempts: 1, attemptToken: inFlightToken })
     .where(eq(whatsappDeliveries.id, trial.id));
   const stop = textMessage(customerPhone, "STOP");
-  expect((await postWebhook(request({ messages: [stop] }))).status).toBe(200);
+  const batch = {
+    messages: [
+      { ...incoming, text: { body: "conflicting sibling" } },
+      { type: "unsupported" },
+      stop,
+    ],
+    statuses: "invalid sibling collection",
+  };
+  expect((await postWebhook(request(batch))).status).toBe(409);
+  expect((await find(stop.id))[0]).toMatchObject({
+    state: "applied",
+    resultCode: "STOP_RECORDED",
+  });
   expect((await jobFor(queuedEvent.id))?.state).toBe("blocked");
+  expect((await postWebhook(request(batch))).status).toBe(409);
+  expect(await find(stop.id)).toHaveLength(1);
+  expect(await reserve((await jobFor(queuedEvent.id))!.id)).toBeNull();
   expect(await db.select().from(whatsappSuppressions)).toMatchObject([
     { accountId: bound!.id, phone: customerPhone },
   ]);
@@ -1359,7 +1436,7 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     quote?: string,
   ) => ({
     ...textMessage(phone, body),
-    timestamp: time(offset),
+    timestamp: quote ? String(Math.floor(Date.now() / 1000)) : time(offset),
     ...(quote ? { context: { id: quote } } : {}),
   });
 
@@ -1493,16 +1570,14 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
 
   const accept = async (id: string, wamid: string) => {
     const delivery = (await job(id))!;
-    const attempt = randomUUID();
-    await db
-      .update(whatsappDeliveries)
-      .set({
-        state: "handoff",
-        attempts: 1,
-        attemptToken: attempt,
-        leaseUntil: new Date(Date.now() + 30000),
-      })
-      .where(eq(whatsappDeliveries.id, delivery.id));
+    const reservation = await reserveHostedDelivery(
+      appDb,
+      hostedWorkerConfig(process.env)!,
+      space.id,
+      delivery.id,
+    );
+    expect(reservation).toMatchObject({ state: "handoff" });
+    const attempt = reservation!.attemptToken!;
     expect(
       await appDb.transaction((tx) =>
         recordHostedDeliveryOutcome(tx, space.id, delivery.id, attempt, {
@@ -1523,6 +1598,25 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   await run();
   expect((await event(direction.id)).ownerReview?.draft.stage).toBe("proposal");
   await accept(direction.id, "wamid.synthetic-owner-direction");
+  const unquoted = {
+    ...text(person, "Set total to 4490.00 INR", 4),
+    timestamp: String(Math.floor(Date.now() / 1000)),
+  };
+  const delayed = {
+    ...text(
+      person,
+      "Set total to 4490.00 INR",
+      4,
+      "wamid.synthetic-owner-direction",
+    ),
+    timestamp: time(4),
+  };
+  await post(unquoted, delayed);
+  await run();
+  expect((await event(unquoted.id)).state).toBe("held");
+  expect((await event(delayed.id)).state).toBe("held");
+  expect(await job(unquoted.id)).toBeUndefined();
+  expect(await job(delayed.id)).toBeUndefined();
   const correction = text(
     person,
     "Set invoice date to 2025-11-02",
@@ -1557,7 +1651,7 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   expect((await event(replacement.id)).state).toBe("held");
   expect(graph).toHaveBeenCalledTimes(3);
 
-  const approve = async (number: string) => {
+  const approve = async (number: string, invalid = false) => {
     const [clock] = await db.execute<{ now: Date | string }>(
       sql`select clock_timestamp() as now`,
     );
@@ -1605,7 +1699,9 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
         approvedAt,
         catalogRevision: catalog.revision,
         parameters,
-        body: buildReminderTemplate(catalog, parameters).body,
+        body: invalid
+          ? "Synthetic unrenderable approval"
+          : buildReminderTemplate(catalog, parameters).body,
       })
       .returning();
     return approval;
@@ -1617,7 +1713,8 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
         .from(whatsappReminderApprovals)
         .where(eq(whatsappReminderApprovals.id, id))
     )[0];
-  await post(text(client, "START CETLD SERVICE", 7));
+  const serviceGrant = text(client, "START CETLD SERVICE", 7);
+  await post(serviceGrant);
   const denied = await approve("REMINDER-DENIED-501");
   await run();
   expect((await readApproval(denied.id)).state).toBe("approved");
@@ -1632,8 +1729,23 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   const grant = text(client, "START CETLD REMINDERS", 8);
   await post(grant);
   await new Promise((resolve) => setTimeout(resolve, 10));
+  const invalid = await approve("REMINDER-{INVALID}-500", true);
   const approval = await approve("REMINDER-EXACT-502");
+  const statusRequest = text(client, "invoice status REMINDER-EXACT-502", 9);
+  await post(statusRequest);
+  expect(await run()).toMatchObject({ remindersQueued: 0 });
+  expect((await readApproval(invalid.id)).state).toBe("blocked");
+  expect((await event(statusRequest.id)).state).toBe("pending");
   expect(await run()).toMatchObject({ remindersQueued: 1 });
+  expect((await event(statusRequest.id)).state).toBe("pending");
+  vi.stubEnv("WHATSAPP_SERVICE_REPLIES_ENABLED", "true");
+  await pause({ remindersPaused: true });
+  const reminderReport = text(client, "I paid", 10, "wamid.synthetic-pause");
+  await post(reminderReport);
+  await run();
+  expect((await event(statusRequest.id)).state).toBe("applied");
+  expect((await event(reminderReport.id)).state).toBe("pending");
+  await pause({ remindersPaused: false });
   expect(await run()).toMatchObject({ remindersQueued: 0 });
   const [reminder] = await db
     .select()
@@ -1644,14 +1756,30 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     consentEventId: (await event(grant.id)).id,
   });
   expect(reminder.frame).toContain("INR 90071992547409.91");
+  const serviceGrantId = (await event(serviceGrant.id)).id;
+  await expect(
+    db
+      .update(whatsappDeliveries)
+      .set({ consentEventId: serviceGrantId })
+      .where(eq(whatsappDeliveries.id, reminder.id)),
+  ).rejects.toMatchObject({ cause: { code: "23503" } });
+  await pause({ remindersPaused: true });
+  const reserveReminder = () =>
+    reserveHostedDelivery(
+      appDb,
+      hostedWorkerConfig(process.env)!,
+      space.id,
+      reminder.id,
+    );
+  expect(await reserveReminder()).toBeNull();
+  await pause({ remindersPaused: false });
+  expect(await reserveReminder()).toMatchObject({
+    state: "handoff",
+    consentCategory: "reminder",
+  });
   await db
     .update(whatsappDeliveries)
-    .set({
-      state: "handoff",
-      attemptToken: randomUUID(),
-      attempts: 1,
-      leaseUntil: past,
-    })
+    .set({ leaseUntil: past })
     .where(eq(whatsappDeliveries.id, reminder.id));
   expect(await run()).toMatchObject({ quarantined: 1 });
   expect(

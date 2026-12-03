@@ -22,7 +22,6 @@ import {
 
 type Account = typeof whatsappAccounts.$inferSelect;
 type Event = typeof whatsappEvents.$inferSelect;
-type Delivery = typeof whatsappDeliveries.$inferSelect;
 const serviceWindow = 24 * 60 * 60_000;
 const customerStatuses = [
   "open",
@@ -31,7 +30,7 @@ const customerStatuses = [
   "partially_paid",
   "paid",
 ] as const;
-const maxAttempts = 4;
+export const maxHostedDeliveryAttempts = 4;
 const providerId = /^[A-Za-z0-9_.=+/-]{1,256}$/;
 const strength = { sent: 1, failed: 2, delivered: 3, read: 4 } as const;
 
@@ -73,6 +72,7 @@ export async function authorizedHostedService(
   if (
     !recipient ||
     recipient.id !== event.recipientId ||
+    recipient.revokedAt ||
     !event.providerTimestamp
   )
     return null;
@@ -89,7 +89,7 @@ export async function authorizedHostedService(
   return consentEventId ? { ...recipient, consentEventId } : null;
 }
 
-async function liveCustomerStatus(
+export async function liveCustomerStatus(
   tx: HostedTx,
   account: Account,
   event: Event,
@@ -168,7 +168,6 @@ export async function admitHostedFrame(
   const scanLimit = 1_000;
   const others = await tx
     .select({
-      workspaceId: invoices.workspaceId,
       number: invoices.invoiceNumber,
       total: invoices.amount,
       paid: invoices.amountPaid,
@@ -176,12 +175,16 @@ export async function admitHostedFrame(
       dueDate: invoices.dueDate,
     })
     .from(invoices)
-    .where(ownedInvoiceId ? ne(invoices.id, ownedInvoiceId) : undefined)
+    .where(
+      and(
+        eq(invoices.workspaceId, account.workspaceId),
+        ownedInvoiceId ? ne(invoices.id, ownedInvoiceId) : undefined,
+      ),
+    )
     .limit(scanLimit + 1);
   // An incomplete snapshot cannot certify a frame.
   if (others.length > scanLimit) return null;
   const terms = new Set<string>();
-  const localTerms = new Set<string>();
   for (const other of others) {
     for (const value of [
       other.number,
@@ -195,11 +198,7 @@ export async function admitHostedFrame(
       const canonical = keys.slice(1);
       if (canonical.length && canonical.every((key) => owned.has(key)))
         continue;
-      for (const key of keys) {
-        if (owned.has(key)) continue;
-        terms.add(key);
-        if (other.workspaceId === account.workspaceId) localTerms.add(key);
-      }
+      for (const key of keys) if (!owned.has(key)) terms.add(key);
     }
   }
   const admit = await prepareWhatsAppDispatch({
@@ -216,7 +215,7 @@ export async function admitHostedFrame(
         return {
           data: {
             terms: [...terms],
-            localTerms: [...localTerms],
+            localTerms: [...terms],
             files: [],
             values: facts.filter((key) => key.startsWith("number:")),
             identifiers: facts.filter((key) => key.startsWith("identifier:")),
@@ -293,68 +292,6 @@ export async function stageHostedStatusReply(
     reply.frame,
     reply.consentEventId,
     reply.invoiceId,
-  );
-}
-
-// Preview the exact frame against the live authorization before any future
-// transport can claim it. This release provides no outbound claim or sender.
-export async function hostedReplyCanDispatch(
-  tx: HostedTx,
-  account: Account,
-  job: Delivery,
-  event: Event,
-) {
-  if (
-    job.kind !== "reply" ||
-    job.state !== "queued" ||
-    job.admissionRevision !== expectedAdmissionRevision ||
-    event.id !== job.sourceEventId ||
-    job.accountId !== account.id ||
-    job.workspaceId !== account.workspaceId ||
-    event.accountId !== account.id ||
-    event.workspaceId !== account.workspaceId ||
-    event.kind !== "message" ||
-    event.state !== "applied"
-  )
-    return false;
-  const [activeAccount] = await tx
-    .select()
-    .from(whatsappAccounts)
-    .where(
-      and(
-        eq(whatsappAccounts.id, account.id),
-        eq(whatsappAccounts.workspaceId, account.workspaceId),
-        eq(whatsappAccounts.intakeEnabled, true),
-      ),
-    )
-    .for("share");
-  if (!activeAccount) return false;
-  await lockWhatsAppPhone(tx, account.id, event.phone);
-  const reply = await liveCustomerStatus(tx, activeAccount, event);
-  if (!reply) return false;
-  const [currentJob] = await tx
-    .select()
-    .from(whatsappDeliveries)
-    .where(
-      and(
-        eq(whatsappDeliveries.id, job.id),
-        eq(whatsappDeliveries.accountId, activeAccount.id),
-        eq(whatsappDeliveries.workspaceId, activeAccount.workspaceId),
-        eq(whatsappDeliveries.state, "queued"),
-        sql`${whatsappDeliveries.availableAt} <= clock_timestamp()`,
-      ),
-    )
-    .for("share");
-  return Boolean(
-    currentJob &&
-    currentJob.sourceEventId === event.id &&
-    currentJob.admissionRevision === expectedAdmissionRevision &&
-    reply.recipientId === currentJob.recipientId &&
-    reply.consentEventId === currentJob.consentEventId &&
-    reply.invoiceId === currentJob.invoiceId &&
-    reply.frame === currentJob.frame &&
-    reply.frame === job.frame &&
-    hostedFrameDigest(reply.frame) === currentJob.frameDigest,
   );
 }
 
@@ -464,6 +401,7 @@ export async function recordHostedDeliveryOutcome(
         and(
           eq(whatsappRecipients.id, job.recipientId),
           eq(whatsappAccounts.intakeEnabled, true),
+          isNull(whatsappRecipients.revokedAt),
           isNull(invoices.deletedAt),
         ),
       );
@@ -478,13 +416,13 @@ export async function recordHostedDeliveryOutcome(
         tx,
         allowed.account,
         allowed.recipient,
-        job.kind === "reminder" ? "reminder" : "service",
+        job.consentCategory,
         { providerTimestamp: time, receivedAt: time },
         job.consentEventId,
       ));
     const next = !consent
       ? "blocked"
-      : job.attempts < maxAttempts
+      : job.attempts < maxHostedDeliveryAttempts
         ? "queued"
         : "failed";
     await tx

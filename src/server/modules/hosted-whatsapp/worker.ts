@@ -36,6 +36,8 @@ import {
   stageHostedOwnerReview,
 } from "./owner-review";
 import {
+  hostedReminderResponse,
+  hostedReminderResponsePredicate,
   recordHostedReminderResponse,
   stageOneHostedReminder,
 } from "./reminders";
@@ -192,8 +194,15 @@ async function claim(
     lanes.owner
       ? and(owner, sql`not (${hostedMediaPredicate})`, sql`not ${earlierTurn}`)
       : undefined,
-    lanes.service || lanes.reminders
-      ? and(sql`not ${owner}`, sql`not (${hostedMediaPredicate})`)
+    lanes.reminders
+      ? and(sql`not ${owner}`, hostedReminderResponsePredicate)
+      : undefined,
+    lanes.service
+      ? and(
+          sql`not ${owner}`,
+          sql`not (${hostedMediaPredicate})`,
+          sql`not (${hostedReminderResponsePredicate})`,
+        )
       : undefined,
   );
   const workerQuery = tx
@@ -406,13 +415,14 @@ export async function runHostedWhatsAppTick(
             "OWNER_REVIEW_TURN",
           );
         }
-        if (!lanes.service && !lanes.reminders) return defer();
-        if (lanes.reminders) {
+        if (hostedReminderResponse(event.payload)) {
+          if (!lanes.reminders) return defer();
           const report = await recordHostedReminderResponse(tx, account, event);
-          if (report) return finish(true, report);
+          return finish(!!report, report ?? "REMINDER_RESPONSE_UNAVAILABLE");
         }
+        if (!lanes.service) return defer();
         return finish(
-          lanes.service && (await stageHostedStatusReply(tx, account, event)),
+          await stageHostedStatusReply(tx, account, event),
           "CUSTOMER_STATUS",
         );
       });

@@ -30,37 +30,21 @@ const rawMessage = z
 const providerNumber = z.string().regex(/^\d{1,32}$/);
 const envelope = z.object({
   object: z.literal("whatsapp_business_account"),
-  entry: z
-    .array(
-      z.object({
-        id: providerNumber,
-        changes: z
-          .array(
-            z.object({
-              field: z.string(),
-              value: z
-                .object({
-                  metadata: z
-                    .object({ phone_number_id: providerNumber })
-                    .optional(),
-                  messages: z.array(rawMessage).max(100).optional(),
-                  statuses: z
-                    .array(z.object({}).passthrough())
-                    .max(100)
-                    .optional(),
-                })
-                .passthrough(),
-            }),
-          )
-          .max(100),
-      }),
-    )
-    .max(100),
+  entry: z.array(z.unknown()).max(100),
 });
+const entryShape = z.object({
+  id: providerNumber,
+  changes: z.array(z.unknown()).max(100),
+});
+const changeShape = z.object({ field: z.string(), value: z.unknown() });
+const callbackValue = z.object({
+  metadata: z.object({ phone_number_id: providerNumber }),
+  messages: z.unknown().optional(),
+  statuses: z.unknown().optional(),
+});
+const callbackItems = z.array(z.unknown()).max(100).default([]);
 const headers = { "Cache-Control": "no-store" };
 class CallbackConflict extends Error {}
-class IntakeUnavailable extends Error {}
-class InvalidCallback extends Error {}
 
 type Account = typeof whatsappAccounts.$inferSelect;
 type ProviderEvent = typeof whatsappEvents.$inferInsert;
@@ -68,7 +52,10 @@ type MetaMessage = ReturnType<typeof parseMetaMessages>[number] & {
   media_sha256?: string;
 };
 type MetaStatus = ReturnType<typeof parseMetaStatuses>[number];
-type Transaction = <T>(run: (tx: HostedTx) => Promise<T>) => Promise<T>;
+type BatchTx = HostedTx & {
+  transaction<T>(run: (tx: HostedTx) => Promise<T>): Promise<T>;
+};
+type Transaction = <T>(run: (tx: BatchTx) => Promise<T>) => Promise<T>;
 
 function safeEqual(a: string, b: string) {
   const left = Buffer.from(a);
@@ -305,85 +292,168 @@ export function createHostedWhatsAppWebhook(
     }
 
     try {
-      await transaction(async (tx) => {
+      const rejected = await transaction(async (tx) => {
         const [clock] = await tx.execute<{ now: Date | string }>(
           sql`select clock_timestamp() as now`,
         );
         const now = new Date(clock.now);
-        for (const entry of events.entry) {
-          for (const change of entry.changes) {
-            if (change.field !== "messages") continue;
-            const phoneId = change.value.metadata?.phone_number_id;
-            if (!phoneId) throw new IntakeUnavailable();
+        let rejection = 0;
+
+        const save = async (persist: (item: HostedTx) => Promise<void>) => {
+          try {
+            await tx.transaction(persist);
+          } catch (error) {
+            // One rejected item must not roll back a signed STOP or any
+            // other valid sibling. A partial callback is safe to replay.
+            rejection = Math.max(
+              rejection,
+              error instanceof CallbackConflict ? 409 : 503,
+            );
+          }
+        };
+        for (const entryInput of events.entry) {
+          const entry = entryShape.safeParse(entryInput);
+          if (!entry.success) {
+            rejection = Math.max(rejection, 400);
+            continue;
+          }
+          for (const changeInput of entry.data.changes) {
+            const change = changeShape.safeParse(changeInput);
+            if (!change.success) {
+              rejection = Math.max(rejection, 400);
+              continue;
+            }
+            if (change.data.field !== "messages") continue;
+            const value = callbackValue.safeParse(change.data.value);
+            if (!value.success) {
+              rejection = Math.max(rejection, 400);
+              continue;
+            }
+            const wabaId = entry.data.id;
+            const phoneId = value.data.metadata.phone_number_id;
             const [account] = await tx
               .select()
               .from(whatsappAccounts)
               .where(
                 and(
-                  eq(whatsappAccounts.wabaId, entry.id),
+                  eq(whatsappAccounts.wabaId, wabaId),
                   eq(whatsappAccounts.phoneNumberId, phoneId),
                   eq(whatsappAccounts.intakeEnabled, true),
                 ),
               )
               .for("share");
-            if (!account) throw new IntakeUnavailable();
-            const messages = (change.value.messages ?? []).map((message) => ({
-              ...message,
-              timestamp:
-                typeof message.timestamp === "string" &&
-                /^[1-9]\d{0,9}$/.test(message.timestamp)
-                  ? message.timestamp
-                  : undefined,
-            }));
-            const scoped = {
+            if (!account) {
+              rejection = Math.max(rejection, 503);
+              continue;
+            }
+
+            const scoped = (fields: {
+              messages?: unknown[];
+              statuses?: unknown[];
+            }) => ({
               object: events.object,
               entry: [
                 {
-                  id: entry.id,
+                  id: wabaId,
                   changes: [
-                    { ...change, value: { ...change.value, messages } },
+                    {
+                      field: "messages",
+                      value: {
+                        metadata: { phone_number_id: phoneId },
+                        ...fields,
+                      },
+                    },
                   ],
                 },
               ],
-            };
-            const inbound = parseMetaMessages(scoped, phoneId, entry.id);
-            const statuses = parseMetaStatuses(scoped, phoneId, entry.id);
-            if (
-              inbound.length !== messages.length ||
-              statuses.length !== (change.value.statuses?.length ?? 0)
-            )
-              throw new InvalidCallback();
-            for (const [index, message] of inbound.entries()) {
-              const source: Record<string, unknown> | undefined =
-                messages[index];
-              const media = source?.[message.message_type];
+            });
+            const messages = callbackItems.safeParse(value.data.messages);
+            const statuses = callbackItems.safeParse(value.data.statuses);
+            if (!messages.success || !statuses.success)
+              rejection = Math.max(rejection, 400);
+            for (const input of messages.data ?? []) {
+              const raw = rawMessage.safeParse(input);
+              if (!raw.success) {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              const source = raw.data;
+              let message;
+              try {
+                [message] = parseMetaMessages(
+                  scoped({
+                    messages: [
+                      {
+                        ...source,
+                        timestamp:
+                          typeof source.timestamp === "string" &&
+                          /^[1-9]\d{0,9}$/.test(source.timestamp)
+                            ? source.timestamp
+                            : undefined,
+                      },
+                    ],
+                  }),
+                  phoneId,
+                  wabaId,
+                );
+              } catch {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              if (!message) {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              const media = source[message.message_type];
               const sha =
                 media && typeof media === "object" && "sha256" in media
                   ? media.sha256
                   : null;
-              await persistMessage(
-                tx,
-                account,
-                {
-                  ...message,
-                  ...(typeof sha === "string" && sha.length <= 64
-                    ? { media_sha256: sha }
-                    : {}),
-                },
-                now,
+              await save((item) =>
+                persistMessage(
+                  item,
+                  account,
+                  {
+                    ...message,
+                    ...(typeof sha === "string" && sha.length <= 64
+                      ? { media_sha256: sha }
+                      : {}),
+                  },
+                  now,
+                ),
               );
             }
-            for (const status of statuses)
-              await persistStatus(tx, account, status);
+            for (const input of statuses.data ?? []) {
+              if (!input || typeof input !== "object") {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              let status;
+              try {
+                [status] = parseMetaStatuses(
+                  scoped({ statuses: [input] }),
+                  phoneId,
+                  wabaId,
+                );
+              } catch {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              if (!status) {
+                rejection = Math.max(rejection, 400);
+                continue;
+              }
+              await save((item) => persistStatus(item, account, status));
+            }
           }
         }
+        return rejection;
       });
+      if (rejected === 503) return response("Webhook unavailable", 503);
+      if (rejected === 409) return response("Callback identity conflict", 409);
+      if (rejected === 400) return response("Invalid webhook event", 400);
       return Response.json({ received: true }, { headers });
-    } catch (error) {
-      if (error instanceof InvalidCallback)
-        return response("Invalid webhook event", 400);
-      if (error instanceof CallbackConflict)
-        return response("Callback identity conflict", 409);
+    } catch {
       return response("Webhook unavailable", 503);
     }
   };

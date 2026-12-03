@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
+  candidateConnectionsValid,
   hostedSupabaseProject,
   nextVercelTarget,
 } from "@/shared/config/hosted-target";
@@ -41,6 +42,49 @@ describe("candidate project identity", () => {
       ),
     ])
       expect(hostedSupabaseProject(settings)).toBeNull();
+  });
+
+  it("pins non-loopback connections in every application mode", () => {
+    const local = {
+      DATABASE_URL: "postgresql://fixture@127.0.0.1:6543/postgres",
+      DIRECT_URL: "postgresql://fixture@127.0.0.1:5432/postgres",
+      SUPABASE_URL: "http://127.0.0.1:54321",
+    };
+    expect(candidateConnectionsValid(local)).toBe(true);
+    expect(candidateConnectionsValid({ ...local, APP_ENV: "production" })).toBe(
+      false,
+    );
+    for (const APP_ENV of ["development", "test", "preview", "production"]) {
+      expect(candidateConnectionsValid({ ...candidate, APP_ENV })).toBe(true);
+      expect(
+        candidateConnectionsValid({
+          ...candidate,
+          APP_ENV,
+          NEXT_SUPABASE_PROJECT_REF: "",
+        }),
+      ).toBe(false);
+      expect(
+        candidateConnectionsValid({
+          ...local,
+          APP_ENV,
+          SUPABASE_URL: candidate.SUPABASE_URL,
+        }),
+      ).toBe(false);
+      expect(
+        candidateConnectionsValid({
+          ...local,
+          APP_ENV,
+          DATABASE_URL: candidate.DATABASE_URL,
+        }),
+      ).toBe(false);
+      expect(
+        candidateConnectionsValid({
+          ...local,
+          APP_ENV,
+          DIRECT_URL: candidate.DIRECT_URL,
+        }),
+      ).toBe(false);
+    }
   });
 
   it("rejects other Vercel projects even with valid candidate database configuration", () => {

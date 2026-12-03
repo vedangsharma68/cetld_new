@@ -24,7 +24,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:6543/postgres
       DIRECT_URL: postgresql://fixture:fixture@127.0.0.1:5432/postgres
-      SUPABASE_URL: https://fixture.supabase.co
+      SUPABASE_URL: http://127.0.0.1:54321
       SUPABASE_SERVICE_ROLE_KEY: synthetic-test-only
       AUTH_SECRET: synthetic-test-only-secret-32-characters
       AUTH_GOOGLE_ID: synthetic-test

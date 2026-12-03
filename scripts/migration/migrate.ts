@@ -1,24 +1,17 @@
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { hostedSupabaseProject } from "../../src/shared/config/hosted-target";
+import {
+  hostedSupabaseProject,
+  loopbackPostgres,
+} from "../../src/shared/config/hosted-target";
 
 const env = process.env;
 const [mode, option, project, ...extra] = process.argv.slice(2);
 const direct = env.DIRECT_URL;
-let target: URL | null = null;
-try {
-  if (direct) target = new URL(direct);
-} catch {
-  throw new Error("Invalid migration connection configuration");
-}
 const local =
   ["development", "test"].includes(env.APP_ENV ?? "development") &&
-  target?.hostname === "127.0.0.1" &&
-  target.port === "5432" &&
-  target.search === "" &&
-  target.hash === "" &&
-  ["postgres:", "postgresql:"].includes(target.protocol);
+  loopbackPostgres(direct, "5432");
 
 if (!local) {
   if (

@@ -103,6 +103,7 @@ async function acceptedReference(
   tx: HostedTx,
   previous: Event,
   context: string | null,
+  providerTimestamp: Date,
 ) {
   const [receipt] = await tx
     .select()
@@ -121,7 +122,9 @@ async function acceptedReference(
     )
     .for("share");
   if (
-    !receipt ||
+    !receipt?.acceptedAt ||
+    providerTimestamp.getTime() <
+      Math.floor(receipt.acceptedAt.getTime() / 1000) * 1000 ||
     hostedFrameDigest(receipt.frame) !== receipt.frameDigest ||
     receipt.admissionRevision !== expectedAdmissionRevision
   )
@@ -134,16 +137,16 @@ async function acceptedReference(
   );
 }
 
-async function publishReview(
-  tx: HostedTx,
-  account: Account,
+const reviewConfirmed =
+  "Invoice review confirmed. The invoice is awaiting save.";
+const reviewCanceled = "Invoice review canceled.";
+
+function renderOwnerFrame(
   event: Event,
   review: ReviewInput,
   expiresAt: Date,
   secret: string,
-  consentEventId: string,
   message?: string,
-  confirmed = false,
 ) {
   const { replyText, replyButtons } = message
     ? { replyText: message, replyButtons: [] }
@@ -171,6 +174,16 @@ async function publishReview(
         }
       : { type: "text", text: { body: replyText, preview_url: false } },
   );
+  return { replyText, replyButtons, payload };
+}
+
+async function admitOwnerReview(
+  tx: HostedTx,
+  account: Account,
+  event: Event,
+  review: ReviewInput,
+  payload: Record<string, unknown>,
+) {
   const fields = [
     ...Object.values(review.draft.invoice),
     ...Object.values(review.draft.printedEvidence ?? {}).map(
@@ -182,16 +195,28 @@ async function publishReview(
         typeof value === "string" || typeof value === "number",
     )
     .map(String);
-  if (
-    !(await admitHostedFrame(
-      tx,
-      account,
-      event.phone,
-      payload,
-      "owner",
-      fields,
-    ))
-  )
+  return admitHostedFrame(tx, account, event.phone, payload, "owner", fields);
+}
+
+async function publishReview(
+  tx: HostedTx,
+  account: Account,
+  event: Event,
+  review: ReviewInput,
+  expiresAt: Date,
+  secret: string,
+  consentEventId: string,
+  message?: string,
+  confirmed = false,
+) {
+  const { replyText, replyButtons, payload } = renderOwnerFrame(
+    event,
+    review,
+    expiresAt,
+    secret,
+    message,
+  );
+  if (!(await admitOwnerReview(tx, account, event, review, payload)))
     return false;
   await insertHostedReply(tx, event, JSON.stringify(payload), consentEventId);
   await tx
@@ -251,7 +276,10 @@ export async function stageHostedOwnerReview(
       ? event.payload.reply_context_id
       : null;
   const raw = event.payload.message_text;
-  const text = typeof raw === "string" ? raw.trim() : "";
+  const text =
+    event.payload.message_type === "text" && typeof raw === "string"
+      ? raw.trim()
+      : "";
   const button = event.payload.interactionId;
   const decision =
     event.payload.message_type === "interactive"
@@ -270,7 +298,11 @@ export async function stageHostedOwnerReview(
         : null
       : null;
   if (event.payload.message_type !== "text" && !decision) return false;
-  if (!(await acceptedReference(tx, previous, context))) return false;
+  if (
+    !event.providerTimestamp ||
+    !(await acceptedReference(tx, previous, context, event.providerTimestamp))
+  )
+    return false;
 
   if (decision === "confirm" || OFFLINE_CONFIRMATION_REPLY.test(text)) {
     if (
@@ -288,7 +320,7 @@ export async function stageHostedOwnerReview(
       expiresAt,
       secret,
       recipient.consentEventId,
-      "Invoice review confirmed. The invoice is awaiting save.",
+      reviewConfirmed,
       true,
     );
   }
@@ -319,12 +351,12 @@ export async function stageHostedOwnerReview(
       expiresAt,
       secret,
       recipient.consentEventId,
-      supplier ? OFFLINE_SUPPLIER_REPLY : "Invoice review canceled.",
+      supplier ? OFFLINE_SUPPLIER_REPLY : reviewCanceled,
     );
   const correction = decision === "issued_by_me" ? "Issued by me" : text;
   if (
     !offlineDirectionEvidence(correction) &&
-    !parseFixtureCorrection(correction)
+    (!context || !parseFixtureCorrection(correction))
   )
     return false;
   const updated = correctOfflineReview(review.draft, correction, {
@@ -343,4 +375,63 @@ export async function stageHostedOwnerReview(
       recipient.consentEventId,
     )
   );
+}
+
+// Rebuild the exact staged frame from the current scoped turn before taking a
+// delivery lease. A fresher review or media turn invalidates an older reply.
+export async function currentHostedOwnerReply(
+  tx: HostedTx,
+  account: Account,
+  event: Event,
+  secret: string,
+) {
+  const recipient = await authorizedHostedService(tx, account, event);
+  const review = event.ownerReview;
+  const expiresAt = event.reviewExpiresAt;
+  if (
+    !recipient?.ownerId ||
+    !review ||
+    !expiresAt ||
+    expiresAt <= (await hostedClock(tx)) ||
+    (await newerHostedMedia(tx, event))
+  )
+    return null;
+  const [newer] = await tx
+    .select({ id: whatsappEvents.id })
+    .from(whatsappEvents)
+    .where(
+      and(
+        recipientTurn(event),
+        isNotNull(whatsappEvents.ownerReview),
+        sql`(${whatsappEvents.receivedAt},${whatsappEvents.id}) >
+        (select current_turn.received_at, current_turn.id from ${whatsappEvents} as current_turn where current_turn.id = ${event.id})`,
+      ),
+    )
+    .limit(1);
+  if (newer) return null;
+  const standard = renderOwnerFrame(event, review, expiresAt, secret);
+  const canned = review.confirmed
+    ? [reviewConfirmed]
+    : review.draft.stage === "canceled"
+      ? [reviewCanceled, OFFLINE_SUPPLIER_REPLY]
+      : Object.values(OFFLINE_EDIT_PROMPTS);
+  const rendered =
+    standard.replyText === review.replyBody
+      ? standard
+      : canned.includes(review.replyBody)
+        ? renderOwnerFrame(event, review, expiresAt, secret, review.replyBody)
+        : null;
+  if (
+    !rendered ||
+    JSON.stringify(rendered.replyButtons.map(({ id }) => id)) !==
+      JSON.stringify(review.buttonIds) ||
+    !(await admitOwnerReview(tx, account, event, review, rendered.payload))
+  )
+    return null;
+  return {
+    frame: JSON.stringify(rendered.payload),
+    consentEventId: recipient.consentEventId,
+    recipientId: recipient.id,
+    invoiceId: null,
+  };
 }
