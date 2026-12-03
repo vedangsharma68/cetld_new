@@ -48,6 +48,7 @@ export const invoices = pgTable(
       .notNull()
       .default("draft"),
     issueDate: date("issue_date"),
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
     dueDate: date("due_date"),
     notes: text("notes"),
     customFields: jsonb("custom_fields")

@@ -185,6 +185,7 @@ async function seed() {
       currency: "INR",
       dueDate: "2020-01-01",
       financialStatus: "sent",
+      issuedAt: past,
       followupState: "scheduled",
       nextFollowUpAt: past,
       automationVersion: 1n,

@@ -1,6 +1,6 @@
 # Clean-slate cutover and rollback runbook
 
-The Next backend starts with an empty database, new user and workspace IDs, fresh WhatsApp bindings and fresh consent. This runbook replaces the snapshot-transfer cutover plan. The current draft can rehearse a fresh install with localhost PostgreSQL and fake delivery. Before a live switch, the release owner must separately approve hosted webhook and worker wiring, fresh phone verification and consent provisioning, private storage and any real outbound transport. The current fixture endpoint returns 404 outside its explicit local test configuration.
+The Next backend starts with an empty database, new user and workspace IDs, fresh WhatsApp bindings and fresh consent. This runbook replaces the snapshot-transfer cutover plan. The current draft can rehearse a fresh install with localhost PostgreSQL and fake delivery. Hosted signed intake and the bounded status worker are available behind the default-off [canary configuration](whatsapp-cutover.md#hosted-intake-canary). A live switch still requires hosted phone verification and consent provisioning, owner review and media handling, private storage, scheduling and outbound transport to be proven.
 
 ## 1. Prove the fresh install
 
@@ -25,7 +25,7 @@ The Next backend starts with an empty database, new user and workspace IDs, fres
 
 ## 4. First run
 
-1. As the verified owner, add the intended customer and submit a synthetic original through the approved canary path. Check invoice number, date, currency, tax and total against the document. Choose the direction once, then confirm the current review. Confirm the matching customer, exact stored amounts, one saved invoice after a duplicate callback, and SHA-256 of the scoped original. A saved draft stays paused and private until it reaches an eligible issued state through the approved issuance process.
+1. As the verified owner, add the intended customer and submit a synthetic original through the approved canary path. Check invoice number, date, currency, tax and total against the document. Choose the direction once, then confirm the current review. Confirm the matching customer, exact stored amounts, one saved invoice after a duplicate callback, and SHA-256 of the scoped original. A saved draft stays paused and private until it reaches an eligible issued state through **Record issuance** after the owner issues the invoice. Recording payment alone keeps it private.
 2. As the consented customer, ask `invoice status <invoice number>` for an eligible invoice. Check exact amounts and deny references outside that customer and workspace. Verify that drafts stay hidden, duplicate deliveries are counted once, and `STOP` pauses that phone immediately, including anything already queued. Confirm that a service opt-in never creates a reminder grant.
 3. Record only redacted evidence and run IDs. Watch for signature failures, routing mismatches, orphan files, wrong-tenant data, missing callbacks, stalled leases, unexpected sends, and exact-amount differences. Keep both reminders and accounting fenced while first-run checks are incomplete.
 

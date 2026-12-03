@@ -1,3 +1,5 @@
+import { extractInvoiceOffline } from "../../ai/extraction.mjs";
+import { offlineReviewDraft } from "../../ai/offline-invoice-review.mjs";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -6,8 +8,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { and, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
+import { and, eq, sql } from "drizzle-orm";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -23,7 +25,26 @@ import {
   GET as verifyWebhook,
   POST as postWebhook,
 } from "@/app/api/whatsapp/route";
-import { customers, invoices, users, workspaces } from "@/server/db/schema";
+import * as appSchema from "@/server/db/schema";
+import {
+  customers,
+  invoices,
+  users,
+  workspaces,
+  workspaceMembers,
+  whatsappAccounts,
+  whatsappDeliveries,
+  whatsappEvents,
+  whatsappRecipients,
+  whatsappSuppressions,
+} from "@/server/db/schema";
+import { createHostedWhatsAppWebhook } from "@/server/modules/hosted-whatsapp/webhook";
+import {
+  hostedReplyCanDispatch,
+  recordHostedDeliveryOutcome,
+} from "@/server/modules/hosted-whatsapp/delivery";
+import { parseFixtureCorrection } from "@/server/modules/workers/review-controls";
+import { preservePrintedMoney } from "@/server/modules/workers/printed-money";
 import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
 import { setFixtureDeliveryPaused } from "@/server/modules/workers/delivery-control";
 import { readFixtureInvoiceFile } from "@/server/modules/workers/invoice-files";
@@ -43,11 +64,20 @@ import {
 
 const mail = vi.hoisted(() => ({ send: vi.fn(), assertReady: vi.fn() }));
 vi.mock("@/server/lib/verification-mail", () => ({ verificationMailer: mail }));
+vi.mock("@/server/db/client", () => ({
+  get db() {
+    return appDb;
+  },
+  get sql() {
+    return appSql;
+  },
+}));
 
 let pg: Awaited<ReturnType<typeof createNativePostgresFixture>> | undefined;
 let worker: ReturnType<typeof openWorkerDatabase> | undefined;
 let appSql: ReturnType<typeof postgres> | undefined;
 let db: WorkerDb;
+let appDb: PostgresJsDatabase<typeof appSchema>;
 
 const account = {
   email: "new-owner@example.test",
@@ -119,8 +149,7 @@ beforeAll(async () => {
   // The app connection normally comes from its fixed pooler ports. Point the
   // app repositories at the same native database as the worker fixture.
   appSql = postgres(dsn, { prepare: false });
-  const appDb = drizzle(appSql, { schema: await import("@/server/db/schema") });
-  vi.doMock("@/server/db/client", () => ({ db: appDb, sql: appSql }));
+  appDb = drizzle(appSql, { schema: appSchema });
 }, 45_000);
 
 afterAll(async () => {
@@ -133,12 +162,16 @@ afterAll(async () => {
   }
 });
 
-function signed(value: Record<string, unknown>, phoneNumberId = "2718281828") {
+function signed(
+  value: Record<string, unknown>,
+  phoneNumberId = "2718281828",
+  wabaId = "3141592653",
+) {
   const body = JSON.stringify({
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "3141592653",
+        id: wabaId,
         changes: [
           {
             field: "messages",
@@ -328,9 +361,9 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
       "Invoice Date: 2025-11-01",
       "Due Date: 2025-11-15",
       "Bill To: First Run Customer",
-      "Subtotal: INR 3805.00",
-      "IGST: INR 684.90",
-      "Total: INR 4489.90",
+      "Subtotal: INR 90071992547409.91",
+      "IGST: INR 0.00",
+      "Total: INR 90071992547409.91",
     ].join("\n"),
   );
   const sha256 = createHash("sha256").update(file).digest("hex");
@@ -356,7 +389,7 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
     },
     bindings.ownerRecipientId,
   );
-  expect(uploaded.replyText).toMatch(/INR 4489\.9/);
+  expect(uploaded.replyText).toMatch(/INR 90071992547409\.91/);
   await fakeSend(uploaded.id);
   const issued = await processReply(
     textMessage(ownerPhone, "Issued by me"),
@@ -391,14 +424,14 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
     ownerId,
     customerId: customer.id,
     invoiceNumber: "FRESH-1001",
-    amount: "4489.90",
+    amount: "90071992547409.91",
     amountPaid: "0.00",
     currency: "INR",
     financialStatus: "draft",
   });
   expect(invoice).toMatchObject({
     followupState: "paused",
-    metadata: { tax: 684.9, subtotal: 3805 },
+    metadata: { tax: 0, subtotal: "90071992547409.91" },
   });
   expect(
     await readFixtureInvoiceFile(process.env, {
@@ -425,17 +458,51 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
   ]);
   const draft = await customerReply(status());
   expect(draft.errorCode).toBe("INVOICE_REFERENCE_UNAVAILABLE");
-  expect(draft.replyText).not.toMatch(/FRESH-1001|4489\.90/);
+  expect(draft.replyText).not.toMatch(/FRESH-1001|90071992547409\.91/);
   await fakeSend(draft.id);
 
-  // In this smoke the candidate can save a draft. Simulate the separate
-  // approved issuance boundary only in the disposable database.
-  await db
-    .update(invoices)
-    .set({ financialStatus: "sent" })
-    .where(eq(invoices.id, invoice.id));
+  const { paymentService } =
+    await import("@/server/modules/invoices/payments.service");
+  await paymentService.record(ownerId, invoice.id, {
+    settleRemaining: true,
+    reference: null,
+    idempotencyKey: randomUUID(),
+  });
+  const privateSettlement = await customerReply(status());
+  expect(privateSettlement).toMatchObject({
+    errorCode: "INVOICE_REFERENCE_UNAVAILABLE",
+  });
+  await fakeSend(privateSettlement.id);
+  await expect(
+    invoiceService.issue(randomUUID(), invoice.id),
+  ).rejects.toMatchObject({ statusCode: 404 });
+  vi.doMock("@/server/lib/auth", () => ({
+    getSessionUser: async () => ({
+      id: ownerId,
+      email: owner!.email,
+      role: "member",
+    }),
+  }));
+  const { POST: issue } =
+    await import("@/app/api/v1/invoices/[id]/issue/route");
+  const issueRequest = () =>
+    new Request(`http://localhost:3000/api/v1/invoices/${invoice.id}/issue`, {
+      method: "POST",
+      headers: { origin: "http://localhost:3000" },
+    });
+  const issueContext = { params: Promise.resolve({ id: invoice.id }) };
+  const firstIssue = await issue(issueRequest(), issueContext);
+  expect(firstIssue.status).toBe(200);
+  const { data: published } = await firstIssue.json();
+  expect(published).toMatchObject({
+    issuedAt: expect.any(String),
+    financialStatus: "paid",
+  });
+  expect(
+    await (await issue(issueRequest(), issueContext)).json(),
+  ).toMatchObject({ data: { issuedAt: published.issuedAt } });
   const eligible = await customerReply(status());
-  expect(eligible.replyText).toMatch(/INR 4489\.90/);
+  expect(eligible.replyText).toMatch(/INR 90071992547409\.91/);
   const customerReceipt = await fakeSend(eligible.id);
   const observed = signed({
     statuses: [
@@ -611,3 +678,497 @@ it("previews the legacy wipe without changes and verifies only an empty, matchin
     await rm(evidenceDirectory, { recursive: true, force: true });
   }
 }, 20_000);
+
+it("holds printed decimals when the source cannot distinguish amounts", async () => {
+  const number = Number("90071992547409.91");
+  expect(number).toBe(Number("90071992547409.90"));
+  const total = { value: number, confidence: 0.99 };
+  expect(
+    preservePrintedMoney({
+      total,
+      printedEvidence: {
+        total:
+          "Grand total: INR 90071992547409.91\nTotal: INR 90071992547409.90",
+      },
+    }),
+  ).toMatchObject({ total: { value: null }, unresolvedFields: ["total"] });
+  expect(preservePrintedMoney({ total })).toMatchObject({
+    total: { value: null },
+    unresolvedFields: ["total"],
+  });
+  expect(
+    preservePrintedMoney({
+      total: { value: 12, confidence: 0.99 },
+      printedEvidence: { total: "Total: INR 1,2" },
+    }),
+  ).toMatchObject({ total: { value: null }, unresolvedFields: ["total"] });
+  expect(
+    preservePrintedMoney({
+      lineItems: { value: [{ amount: number }] },
+      tax: { value: 684.9, confidence: 0.99 },
+      printedEvidence: { tax: "IGST: INR 684,90" },
+    }),
+  ).toMatchObject({ tax: { value: 684.9 }, unresolvedFields: ["lineItems"] });
+  expect(parseFixtureCorrection("Set total to 90071992547409.91 INR")).toEqual({
+    changes: { total: "90071992547409.91", currency: "INR" },
+  });
+  expect(
+    parseFixtureCorrection("Set total to 90071992547409,91 INR"),
+  ).toBeNull();
+  const bytes = await documentWithText(
+    [
+      "Invoice No: EXACT-1001",
+      "Invoice Date: 2025-11-01",
+      "Bill To: Synthetic Review",
+      "Total: INR 90071992547409.91",
+      "Total: INR 90071992547409.90",
+    ].join("\n"),
+  );
+  const extracted = await extractInvoiceOffline({
+    bytes,
+    mimeType: "application/pdf",
+  });
+  const draft = offlineReviewDraft(
+    preservePrintedMoney(extracted),
+    "exact-source",
+    { exactMoney: true },
+  );
+  expect(draft).toMatchObject({
+    stage: "incomplete",
+    invoice: { total: null },
+  });
+});
+
+it("commits scoped hosted intake before acknowledging and holds unsafe deliveries", async () => {
+  const network = vi.fn(() => {
+    throw new Error("Network disabled");
+  });
+  vi.stubGlobal("fetch", network);
+  const registeredAt = new Date(Date.now() - 30_000);
+  const [owner] = await db
+    .insert(users)
+    .values({
+      name: "Hosted Owner",
+      email: "hosted-owner@example.test",
+      emailVerifiedAt: registeredAt,
+    })
+    .returning();
+  const [workspace] = await db
+    .insert(workspaces)
+    .values({
+      ownerId: owner.id,
+      name: "Hosted Workspace",
+    })
+    .returning();
+  await db.insert(workspaceMembers).values({
+    workspaceId: workspace.id,
+    userId: owner.id,
+    role: "owner",
+  });
+  const [customer] = await db
+    .insert(customers)
+    .values({
+      workspaceId: workspace.id,
+      name: "Hosted Customer",
+      phone: customerPhone,
+    })
+    .returning();
+  // This test drives delivery outcomes in the durable ledger. The fresh-install
+  // test above exercises issuance through the owner-facing HTTP route.
+  const makeInvoice = async (number: string) => {
+    const id = randomUUID();
+    const [invoice] = await db
+      .insert(invoices)
+      .values({
+        id,
+        invoiceNumber: number,
+        ownerId: owner.id,
+        workspaceId: workspace.id,
+        customerId: customer.id,
+        amount: "90071992547409.91",
+        currency: "INR",
+        status: "uploaded",
+        uploadedAt: new Date(),
+        fileSize: 10,
+        mimeType: "application/pdf",
+        filePath: `${owner.id}/${id}.pdf`,
+        lifecycleRiskVerified: true,
+      })
+      .returning();
+    return invoice!;
+  };
+  const invoice = await makeInvoice("HOSTED-1001");
+  const untouched = await makeInvoice("HOSTED-1002");
+  const deletable = await makeInvoice("HOSTED-1003");
+  const { invoiceService } =
+    await import("@/server/modules/invoices/invoices.service");
+  const { lifecycleService } =
+    await import("@/server/modules/invoices/lifecycle.service");
+  await invoiceService.issue(owner.id, invoice.id);
+  await invoiceService.issue(owner.id, untouched.id);
+  await invoiceService.issue(owner.id, deletable.id);
+
+  const [bound] = await db
+    .insert(whatsappAccounts)
+    .values({
+      workspaceId: workspace.id,
+      wabaId: "1618033988",
+      phoneNumberId: "1414213562",
+      intakeSince: new Date(Date.now() - 60_000),
+      intakeEnabled: true,
+    })
+    .returning();
+  await db.insert(whatsappRecipients).values({
+    accountId: bound!.id,
+    workspaceId: workspace.id,
+    customerId: customer.id,
+    phone: customerPhone,
+    verifiedAt: registeredAt,
+    serviceConsentedAt: registeredAt,
+    verificationReference: "fresh-customer-verification",
+  });
+  const otherOwner = (
+    await db
+      .insert(users)
+      .values({
+        name: "Isolated Owner",
+        email: "isolated-hosted@example.test",
+        emailVerifiedAt: registeredAt,
+      })
+      .returning()
+  )[0]!;
+  const otherWorkspace = (
+    await db
+      .insert(workspaces)
+      .values({
+        ownerId: otherOwner.id,
+        name: "Isolated Hosted",
+      })
+      .returning()
+  )[0]!;
+  const [other] = await db
+    .insert(whatsappAccounts)
+    .values({
+      workspaceId: otherWorkspace.id,
+      wabaId: bound!.wabaId,
+      phoneNumberId: "1732050807",
+      intakeSince: bound!.intakeSince,
+      intakeEnabled: true,
+    })
+    .returning();
+
+  for (const [key, value] of Object.entries({
+    APP_ENV: "preview",
+    NEWAPP_HOSTED_WHATSAPP_ENABLED: "true",
+    NEWAPP_HOSTED_WHATSAPP_PROJECT: "synthetichosted12345",
+    NEWAPP_HOSTED_WHATSAPP_APP_SECRET: callbackSecret,
+    NEWAPP_HOSTED_WHATSAPP_VERIFY_TOKEN: verifyToken,
+    NEWAPP_HOSTED_WHATSAPP_WORKER_SECRET:
+      "fresh-fixture-hosted-worker-secret-only",
+    DATABASE_URL:
+      "postgresql://postgres.synthetichosted12345:fixture@aws-0-local.pooler.supabase.com:6543/postgres",
+    SUPABASE_URL: "https://synthetichosted12345.supabase.co",
+    DISPATCH_ENABLED: "false",
+  }))
+    vi.stubEnv(key, value);
+
+  const { POST: hostedTick } =
+    await import("@/app/api/internal/hosted-whatsapp/route");
+  const tickRequest = (secret?: string) =>
+    new Request("http://localhost:3000/api/internal/hosted-whatsapp", {
+      method: "POST",
+      headers: secret ? { authorization: `Bearer ${secret}` } : {},
+    });
+  const tick = async () => {
+    const response = await hostedTick(
+      tickRequest(process.env.NEWAPP_HOSTED_WHATSAPP_WORKER_SECRET),
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const request = (
+    value: Record<string, unknown>,
+    phoneId = bound!.phoneNumberId,
+  ) => signed(value, phoneId, bound!.wabaId);
+  const timestamp = String(Math.floor(Date.now() / 1000) - 1);
+  const query = (number = invoice.invoiceNumber, phone = customerPhone) => ({
+    ...textMessage(phone, `invoice status ${number}`),
+    timestamp,
+  });
+  const find = async (id: string) =>
+    await db
+      .select()
+      .from(whatsappEvents)
+      .where(eq(whatsappEvents.providerId, id));
+  const jobFor = async (eventId: string) =>
+    (
+      await db
+        .select()
+        .from(whatsappDeliveries)
+        .where(eq(whatsappDeliveries.sourceEventId, eventId))
+    )[0];
+
+  const challenge = new URL(webhook);
+  challenge.search = new URLSearchParams({
+    "hub.mode": "subscribe",
+    "hub.challenge": "998877",
+    "hub.verify_token": verifyToken,
+  }).toString();
+  expect(await (await verifyWebhook(new Request(challenge))).text()).toBe(
+    "998877",
+  );
+  expect((await hostedTick(tickRequest("wrong"))).status).toBe(404);
+
+  const incoming = query();
+  const forged = request({ messages: [incoming] });
+  forged.headers.set("x-hub-signature-256", "sha256=" + "0".repeat(64));
+  expect((await postWebhook(forged)).status).toBe(403);
+  expect(await find(incoming.id)).toEqual([]);
+
+  const failAtCommit = createHostedWhatsAppWebhook(
+    (run) =>
+      appDb.transaction(async (tx) => {
+        const result = await run(tx);
+        await tx.execute(
+          sql`create temp table callback_commit_gate (id int unique deferrable initially deferred)`,
+        );
+        await tx.execute(sql`insert into callback_commit_gate values (1), (1)`);
+        return result;
+      }),
+    { appSecret: callbackSecret, verifyToken },
+  );
+  expect((await failAtCommit(request({ messages: [incoming] }))).status).toBe(
+    503,
+  );
+  expect(await find(incoming.id)).toEqual([]);
+  const retries = await Promise.all([
+    postWebhook(request({ messages: [incoming] })),
+    postWebhook(request({ messages: [incoming] })),
+  ]);
+  expect(retries.map((r) => r.status)).toEqual([200, 200]);
+  const [event] = await find(incoming.id);
+  expect(await find(incoming.id)).toHaveLength(1);
+  expect(event).toMatchObject({
+    workspaceId: workspace.id,
+    accountId: bound!.id,
+    state: "pending",
+    providerTimestamp: new Date(Number(timestamp) * 1000),
+  });
+  expect(
+    (
+      await postWebhook(
+        request({
+          messages: [{ ...incoming, text: { body: "changed callback" } }],
+        }),
+      )
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await postWebhook(
+        request(
+          {
+            messages: [incoming],
+          },
+          other!.phoneNumberId,
+        ),
+      )
+    ).status,
+  ).toBe(200);
+  expect(
+    (await find(incoming.id)).find((row) => row.accountId === other!.id),
+  ).toMatchObject({
+    workspaceId: otherWorkspace.id,
+    state: "held",
+    recipientId: null,
+  });
+
+  const held = [
+    { ...query(), timestamp: undefined },
+    { ...query(), timestamp: ` ${timestamp}` },
+    { ...query(), timestamp: String(Number(timestamp) + 600) },
+    { ...query(), timestamp: String(Number(timestamp) - 86400) },
+    query(invoice.invoiceNumber, "+12025550147"),
+  ];
+  expect((await postWebhook(request({ messages: held }))).status).toBe(200);
+  for (const message of held)
+    expect((await find(message.id))[0]!.state).toBe("held");
+
+  await tick();
+  const queued = (await jobFor(event!.id))!;
+  expect(queued).toMatchObject({
+    workspaceId: workspace.id,
+    invoiceId: invoice.id,
+    state: "queued",
+  });
+  expect(JSON.parse(queued.frame).text.body).toContain("INR 90071992547409.91");
+  const scopedEvent = { ...event!, state: "applied" as const };
+  const admissible = (job = queued) =>
+    appDb.transaction((tx) =>
+      hostedReplyCanDispatch(tx, bound!, job, scopedEvent),
+    );
+  expect(await admissible()).toBe(true);
+  expect(await admissible({ ...queued, frame: queued.frame + " " })).toBe(
+    false,
+  );
+  await db
+    .update(whatsappAccounts)
+    .set({ intakeEnabled: false })
+    .where(eq(whatsappAccounts.id, bound!.id));
+  expect(await admissible()).toBe(false);
+  await db
+    .update(whatsappAccounts)
+    .set({ intakeEnabled: true })
+    .where(eq(whatsappAccounts.id, bound!.id));
+  await db
+    .update(invoices)
+    .set({ amount: "90071992547409.90" })
+    .where(eq(invoices.id, invoice.id));
+  expect(await admissible()).toBe(false);
+  await db
+    .update(invoices)
+    .set({ amount: "90071992547409.91" })
+    .where(eq(invoices.id, invoice.id));
+
+  const proposal = await lifecycleService.act(owner.id, invoice.id, {
+    action: "prepare",
+    key: randomUUID(),
+  });
+  const current = async () => (await jobFor(event!.id))!;
+  const stage = async (attempts: number) => {
+    const token = randomUUID();
+    await db
+      .update(whatsappDeliveries)
+      .set({ state: "handoff", attemptToken: token, attempts })
+      .where(eq(whatsappDeliveries.id, queued.id));
+    return token;
+  };
+  const outcome = (
+    token: string,
+    result: Parameters<typeof recordHostedDeliveryOutcome>[4],
+  ) =>
+    appDb.transaction((tx) =>
+      recordHostedDeliveryOutcome(tx, workspace.id, queued.id, token, result),
+    );
+  const first = await stage(1);
+  expect(await outcome(randomUUID(), { kind: "proven_unsent" })).toBe(false);
+  expect(await outcome(first, { kind: "proven_unsent" })).toBe(true);
+  expect((await current()).state).toBe("queued");
+  expect((await current()).availableAt.getTime()).toBeGreaterThan(Date.now());
+  expect(await admissible(await current())).toBe(false);
+
+  const second = await stage(2);
+  expect(await outcome(second, { kind: "ambiguous" })).toBe(true);
+  expect(await outcome(second, { kind: "proven_unsent" })).toBe(false);
+  expect((await current()).state).toBe("ambiguous");
+  const confirm = (proposalId: string, confirmation: string) =>
+    lifecycleService.act(owner.id, invoice.id, {
+      action: "confirm",
+      proposalId,
+      confirmation,
+      key: randomUUID(),
+    });
+  await expect(confirm(proposal.id, "yes")).rejects.toMatchObject({
+    code: "ACTION_PENDING",
+  });
+
+  const wamid = "wamid.hosted-synthetic-acceptance";
+  const status = (status: string, phone = customerPhone) =>
+    request({
+      statuses: [{ id: wamid, recipient_id: phone.slice(1), status }],
+    });
+  expect((await postWebhook(status("delivered"))).status).toBe(200);
+  await tick();
+  expect((await current()).state).toBe("ambiguous");
+  expect((await find(wamid))[0]!.state).toBe("held");
+  expect(
+    await outcome(second, { kind: "accepted", providerMessageId: wamid }),
+  ).toBe(true);
+  await tick();
+  expect((await current()).state).toBe("delivered");
+  expect((await postWebhook(status("delivered"))).status).toBe(200);
+  expect((await postWebhook(status("failed"))).status).toBe(200);
+  expect((await postWebhook(status("read", "+12025550147"))).status).toBe(200);
+  await tick();
+  expect((await current()).state).toBe("delivered");
+  expect(await find(wamid)).toHaveLength(3);
+
+  await expect(confirm(proposal.id, "yes")).rejects.toMatchObject({
+    code: "ACTION_STALE",
+  });
+  await lifecycleService.act(owner.id, invoice.id, {
+    action: "cancel",
+    key: randomUUID(),
+    proposalId: proposal.id,
+  });
+  const refreshed = await lifecycleService.act(owner.id, invoice.id, {
+    action: "prepare",
+    key: randomUUID(),
+  });
+  expect(refreshed.hadSentReminder).toBe(true);
+  await expect(confirm(refreshed.id, "yes")).rejects.toMatchObject({
+    code: "EXACT_CONFIRMATION_REQUIRED",
+  });
+  expect(
+    await confirm(refreshed.id, `DELETE ${invoice.invoiceNumber}`),
+  ).toMatchObject({ state: "deleted" });
+
+  const deletableRequest = query(deletable.invoiceNumber);
+  expect(
+    (await postWebhook(request({ messages: [deletableRequest] }))).status,
+  ).toBe(200);
+  await tick();
+  const deletableEvent = (await find(deletableRequest.id))[0]!;
+  const deletableJob = (await jobFor(deletableEvent.id))!;
+  expect(deletableJob.state).toBe("queued");
+  const toDelete = await lifecycleService.act(owner.id, deletable.id, {
+    action: "prepare",
+    key: randomUUID(),
+  });
+  expect(
+    await lifecycleService.act(owner.id, deletable.id, {
+      action: "confirm",
+      key: randomUUID(),
+      proposalId: toDelete.id,
+      confirmation: "yes",
+    }),
+  ).toMatchObject({ state: "deleted" });
+  expect((await jobFor(deletableEvent.id))?.state).toBe("blocked");
+
+  const pending = query(untouched.invoiceNumber);
+  const inFlight = query(untouched.invoiceNumber);
+  expect(
+    (await postWebhook(request({ messages: [pending, inFlight] }))).status,
+  ).toBe(200);
+  await tick();
+  const queuedEvent = (await find(pending.id))[0]!;
+  const inFlightEvent = (await find(inFlight.id))[0]!;
+  const trial = (await jobFor(inFlightEvent.id))!;
+  const inFlightToken = randomUUID();
+  await db
+    .update(whatsappDeliveries)
+    .set({ state: "handoff", attempts: 1, attemptToken: inFlightToken })
+    .where(eq(whatsappDeliveries.id, trial.id));
+  const stop = textMessage(customerPhone, "STOP");
+  expect((await postWebhook(request({ messages: [stop] }))).status).toBe(200);
+  expect((await jobFor(queuedEvent.id))?.state).toBe("blocked");
+  expect(await db.select().from(whatsappSuppressions)).toMatchObject([
+    { accountId: bound!.id, phone: customerPhone },
+  ]);
+  expect(
+    await appDb.transaction((tx) =>
+      recordHostedDeliveryOutcome(tx, workspace.id, trial.id, inFlightToken, {
+        kind: "proven_unsent",
+      }),
+    ),
+  ).toBe(true);
+  expect((await jobFor(inFlightEvent.id))?.state).toBe("blocked");
+  const blocked = query(untouched.invoiceNumber);
+  expect((await postWebhook(request({ messages: [blocked] }))).status).toBe(
+    200,
+  );
+  expect((await find(blocked.id))[0]!.state).toBe("held");
+  await tick();
+  expect(await jobFor((await find(blocked.id))[0]!.id)).toBeUndefined();
+  expect(network).not.toHaveBeenCalled();
+}, 25_000);

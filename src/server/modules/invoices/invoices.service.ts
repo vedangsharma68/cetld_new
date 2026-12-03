@@ -57,6 +57,11 @@ export function createInvoiceService(
       if (!row) throw new NotFoundError("Invoice");
       return row;
     },
+    async issue(userId: string, id: string) {
+      const issued = await repository.issue(userId, id);
+      if (!issued) throw new NotFoundError("Invoice");
+      return issued;
+    },
     async upload(userId: string, id: string, input: InvoiceUploadInput) {
       const row = await find(userId, id);
       if (row.status !== "pending_upload")

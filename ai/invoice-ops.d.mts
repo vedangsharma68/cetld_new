@@ -1,4 +1,4 @@
-export function validateAssistantInvoice(value: unknown): {
+type ValidatedInvoice<Amount> = {
   invoiceNumber: string;
   clientName: string;
   clientEmail: string | null;
@@ -6,10 +6,10 @@ export function validateAssistantInvoice(value: unknown): {
   clientPhoneRaw: string | null;
   invoiceDate: string;
   dueDate: string | null;
-  subtotal: number | null;
-  tax: number | null;
-  total: number;
-  outstanding: number;
+  subtotal: Amount | null;
+  tax: Amount | null;
+  total: Amount;
+  outstanding: Amount;
   currency: string;
   notes: string | null;
   lineItems: {
@@ -21,3 +21,8 @@ export function validateAssistantInvoice(value: unknown): {
   alreadyPaid: boolean;
   direction: "receivable" | "payable";
 };
+
+export const INVOICE_MONEY_NUMBER_LIMIT: number;
+
+export function validateAssistantInvoice(value: unknown): ValidatedInvoice<number>;
+export function validateAssistantInvoice(value: unknown, options: { exact: true }): ValidatedInvoice<string>;

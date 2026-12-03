@@ -13,6 +13,8 @@ export const invoicesApi = {
   create: (input: CreateInvoiceInput) =>
     http<Invoice>("/invoices", { method: "POST", body: JSON.stringify(input) }),
   remove: (id: string) => http<void>(`/invoices/${id}`, { method: "DELETE" }),
+  issue: (id: string) =>
+    http<Invoice>(`/invoices/${id}/issue`, { method: "POST" }),
   download: (id: string) =>
     http<{ url: string; expiresIn: number }>(`/invoices/${id}/download-url`),
   async upload(id: string, file: File) {

@@ -39,3 +39,13 @@ export function useUploadInvoice() {
 }
 export const useDownloadInvoice = () =>
   useMutation({ mutationFn: invoicesApi.download });
+
+export function useIssueInvoice() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: invoicesApi.issue,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.invoices.all });
+    },
+  });
+}

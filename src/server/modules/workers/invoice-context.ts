@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { isNotNull, and, eq, isNull, or, sql } from "drizzle-orm";
 import { invoices } from "@/server/db/schema";
 import type { WorkerTx } from "./db";
 import { fixtureContextId } from "./invoice-command";
@@ -200,7 +200,10 @@ export async function invoiceTurnStillCurrent(
         subject.ownerId
           ? eq(invoices.ownerId, subject.ownerId)
           : subject.customerId
-            ? eq(invoices.customerId, subject.customerId)
+            ? and(
+                eq(invoices.customerId, subject.customerId),
+                isNotNull(invoices.issuedAt),
+              )
             : sql`false`,
         turn.request?.action === "restore"
           ? undefined

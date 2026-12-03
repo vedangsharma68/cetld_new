@@ -50,6 +50,10 @@ export const invoiceController = {
       ),
     );
   },
+  async issue(_request: Request, c: RouteContext) {
+    const user = await getSessionUser();
+    return ok(await invoiceService.issue(user.id, await idFrom(c)));
+  },
   async finalize(request: Request, c: RouteContext) {
     const user = await getSessionUser();
     finalizeInvoiceSchema.parse(await readJson(request));

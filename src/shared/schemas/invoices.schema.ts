@@ -51,6 +51,7 @@ export const invoiceSchema = createInvoiceSchema.extend({
   uploadedAt: z.string().nullable(),
   createdAt: z.string(),
   issueDate: z.string().nullable(),
+  issuedAt: z.string().nullable().optional(),
   dueDate: z.string().nullable(),
   notes: z.string().nullable(),
   customFields: z.record(

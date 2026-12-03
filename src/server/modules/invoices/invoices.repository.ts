@@ -1,4 +1,5 @@
 import "server-only";
+import { ConflictError } from "@/server/lib/errors";
 import { planInvoiceNumber } from "./invoice-number-plan";
 import { and, eq, exists, count, desc, sql, isNull } from "drizzle-orm";
 import { db } from "@/server/db/client";
@@ -33,6 +34,7 @@ const publicColumns = {
   uploadedAt: invoices.uploadedAt,
   createdAt: invoices.createdAt,
   issueDate: invoices.issueDate,
+  issuedAt: invoices.issuedAt,
   dueDate: invoices.dueDate,
   notes: invoices.notes,
   customFields: invoices.customFields,
@@ -161,6 +163,60 @@ export const invoiceRepository = {
         })
         .returning(publicColumns);
       return row ?? null;
+    });
+  },
+  async issue(userId: string, id: string) {
+    return db.transaction(async (tx) => {
+      const [invoice] = await tx
+        .select(publicColumns)
+        .from(invoices)
+        .innerJoin(
+          workspaces,
+          and(
+            eq(workspaces.id, invoices.workspaceId),
+            eq(workspaces.ownerId, userId),
+          ),
+        )
+        .innerJoin(
+          workspaceMembers,
+          and(
+            eq(workspaceMembers.workspaceId, invoices.workspaceId),
+            eq(workspaceMembers.userId, userId),
+            eq(workspaceMembers.role, "owner"),
+          ),
+        )
+        .where(
+          and(
+            eq(invoices.id, id),
+            eq(invoices.ownerId, userId),
+            isNull(invoices.deletedAt),
+          ),
+        )
+        .for("update", { of: [invoices, workspaces, workspaceMembers] });
+      if (!invoice) return null;
+      if (invoice.issuedAt) return invoice;
+      if (
+        invoice.status !== "uploaded" ||
+        !invoice.customerId ||
+        ["void", "cancelled"].includes(invoice.financialStatus)
+      )
+        throw new ConflictError(
+          "ISSUANCE_UNAVAILABLE",
+          "An original and customer are required before recording issuance",
+        );
+
+      const [issued] = await tx
+        .update(invoices)
+        .set({
+          issuedAt: sql`clock_timestamp()`,
+          financialStatus:
+            invoice.financialStatus === "draft"
+              ? "sent"
+              : invoice.financialStatus,
+        })
+        .where(eq(invoices.id, invoice.id))
+        .returning(publicColumns);
+      return issued;
     });
   },
   async reserveUpload(

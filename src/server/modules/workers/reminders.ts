@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, lte, sql } from "drizzle-orm";
 import { invoices } from "@/server/db/schema/invoices";
 import { customers, workspaceSettings } from "@/server/db/schema";
 import {
@@ -64,6 +64,7 @@ async function reminderFacts(tx: WorkerTx, occurrence: Occurrence) {
     .where(
       and(
         eq(invoices.id, occurrence.invoiceId),
+        isNotNull(invoices.issuedAt),
         eq(invoices.workspaceId, occurrence.workspaceId),
       ),
     )
@@ -158,6 +159,7 @@ async function invoiceError(
       // PostgreSQL compares amounts and timestamps using their full precision.
       eligible: sql<boolean>`coalesce(
       ${invoices.deletedAt} is null and ${invoices.followupState} = 'scheduled'
+      and ${invoices.issuedAt} is not null
       and ${invoices.financialStatus} in ('sent','overdue','open','partially_paid')
       and ${invoices.amountPaid} < ${invoices.amount}
       and ${invoices.dueDate} is not null

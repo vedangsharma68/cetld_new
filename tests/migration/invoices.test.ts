@@ -38,6 +38,7 @@ const setup = () => {
     create: vi.fn().mockResolvedValue({ ...row }),
     reserveUpload: vi.fn().mockResolvedValue({ ...row }),
     finalize: vi.fn().mockResolvedValue({ ...row, status: "uploaded" }),
+    issue: vi.fn(),
     remove: vi
       .fn()
       .mockResolvedValue({ jobId: "job", path: "stored-owner/invoice.pdf" }),

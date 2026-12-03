@@ -5,7 +5,6 @@ import { validateAssistantInvoice } from "../../../../ai/invoice-ops.mjs";
 import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
 import { customers, invoices } from "@/server/db/schema";
 import { invoiceFileExtension } from "@/shared/invoice-file-types";
-import { moneyUnits, moneyString } from "@/shared/schemas/exact-money";
 import type { WorkerTx } from "./db";
 import type { fixtureSaveOptions } from "./config";
 import { accountingFacts } from "./invoice-effects";
@@ -24,15 +23,6 @@ import {
   receipts,
 } from "./schema";
 
-function approvedAmount(raw: unknown, validated: number | null) {
-  if (validated === null) return null;
-  if (typeof raw !== "string" && typeof raw !== "number")
-    throw new Error("FIXTURE_SAVE_AMOUNT_INVALID");
-  const units = moneyUnits(String(raw).trim());
-  if (units !== moneyUnits(String(validated)))
-    throw new Error("FIXTURE_SAVE_AMOUNT_INVALID");
-  return moneyString(units);
-}
 const normalized = (value: typeof customers.name | string) =>
   sql`lower(regexp_replace(btrim(${value}), '[[:space:]]+', ' ', 'g'))`;
 
@@ -159,16 +149,11 @@ export async function saveFixtureInvoice(
     "privateBucket" | "accounting" | "accountingBinding"
   >,
 ) {
-  let approved: ReturnType<typeof validateAssistantInvoice>;
-  let amount: string;
+  if (draft.exactMoney !== true || draft.stage !== "proposal")
+    return { error: "FIXTURE_SAVE_INVOICE_INVALID" } as const;
+  let approved;
   try {
-    approved = validateAssistantInvoice(draft.invoice);
-    const total = approvedAmount(draft.invoice.total, approved.total);
-    if (total === null) throw new Error("FIXTURE_SAVE_AMOUNT_INVALID");
-    amount = total;
-    approvedAmount(draft.invoice.subtotal, approved.subtotal);
-    approvedAmount(draft.invoice.tax, approved.tax);
-    approvedAmount(draft.invoice.outstanding, approved.outstanding);
+    approved = validateAssistantInvoice(draft.invoice, { exact: true });
   } catch {
     return { error: "FIXTURE_SAVE_INVOICE_INVALID" } as const;
   }
@@ -256,7 +241,7 @@ export async function saveFixtureInvoice(
       issueDate: approved.invoiceDate,
       dueDate: approved.dueDate,
       currency: approved.currency,
-      amount,
+      amount: approved.total,
       amountPaid: "0.00",
       notes: approved.notes,
       status: effects.privateBucket ? "pending_upload" : "uploaded",
@@ -272,8 +257,8 @@ export async function saveFixtureInvoice(
         invoice_direction: "receivable",
         printed_invoice_number: printed,
         source_invoice_number: approved.invoiceNumber,
-        subtotal: approved.subtotal,
-        tax: approved.tax,
+        subtotal: draft.invoice.subtotal,
+        tax: draft.invoice.tax,
         line_items: approved.lineItems,
         ...(effects.privateBucket
           ? { worker_private_original_pending: true }

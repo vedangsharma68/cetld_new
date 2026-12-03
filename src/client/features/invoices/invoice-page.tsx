@@ -16,6 +16,7 @@ import {
   useCreateInvoice,
   useUploadInvoice,
   useDownloadInvoice,
+  useIssueInvoice,
 } from "@/client/queries/invoices.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
@@ -55,7 +56,8 @@ function InvoiceBusiness({
   const list = useInvoices(filters);
   const create = useCreateInvoice(),
     upload = useUploadInvoice(),
-    download = useDownloadInvoice();
+    download = useDownloadInvoice(),
+    issue = useIssueInvoice();
   const lifecycle = useLifecycleState(workspaceId);
   const form = useForm<CreateInvoiceInput>({
     resolver: zodResolver(createInvoiceSchema),
@@ -66,7 +68,7 @@ function InvoiceBusiness({
       currency: "INR",
     },
   });
-  const error = create.error ?? upload.error ?? download.error;
+  const error = create.error ?? upload.error ?? download.error ?? issue.error;
   return (
     <div className="min-w-0 max-w-full space-y-6">
       {lifecycle.error && <p role="alert">{toUserMessage(lifecycle.error)}</p>}
@@ -231,6 +233,29 @@ function InvoiceBusiness({
                           invoiceId={row.id}
                         />
                       )}
+                      {canManageLifecycle &&
+                        row.status === "uploaded" &&
+                        row.customerId &&
+                        !row.issuedAt &&
+                        !["void", "cancelled"].includes(
+                          row.financialStatus,
+                        ) && (
+                          <button
+                            className="underline"
+                            type="button"
+                            disabled={issue.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `Record that invoice ${row.invoiceNumber} was issued to its customer? This makes its status available to the customer.`,
+                                )
+                              )
+                                issue.mutate(row.id);
+                            }}
+                          >
+                            Record issuance
+                          </button>
+                        )}
                       <PaymentForm
                         id={row.id}
                         invoiceNumber={row.invoiceNumber}

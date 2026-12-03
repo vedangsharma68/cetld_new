@@ -21,3 +21,5 @@ export * from "./profiles";
 export * from "./business-records";
 
 export * from "./invoice-correction-audits";
+
+export * from "./hosted-whatsapp";

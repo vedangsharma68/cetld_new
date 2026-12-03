@@ -4,6 +4,7 @@ export type OfflineInvoiceReview = {
   sourceMessageId: string;
   stage: "incomplete" | "proposal" | "canceled" | "saved";
   invoice: Record<string, unknown> & { direction: "uncertain" | "receivable" };
+  exactMoney?: boolean;
   printedEvidence?: Record<string, { value: unknown }>;
   ownerProvidedFacts?: Record<string, unknown>;
   fixtureDocument?: {
@@ -25,6 +26,7 @@ export function resolveOfflineReview(
 export function offlineReviewDraft(
   extracted: unknown,
   sourceMessageId: string,
+  options?: { exactMoney?: boolean },
 ): OfflineInvoiceReview;
 export function offlineReviewClarification(
   action: unknown,

@@ -163,9 +163,10 @@ async function processCommand(
     if (input.request.action === "status") {
       if (
         audience === "customer" &&
-        !["open", "sent", "overdue", "partially_paid", "paid"].includes(
-          invoice.financialStatus,
-        )
+        (!invoice.issuedAt ||
+          !["open", "sent", "overdue", "partially_paid", "paid"].includes(
+            invoice.financialStatus,
+          ))
       )
         blockInvoiceAction("INVOICE_REFERENCE_UNAVAILABLE");
       const total = moneyString(moneyUnits(invoice.amount));

@@ -1,4 +1,5 @@
 import "server-only";
+import { INVOICE_MONEY_NUMBER_LIMIT } from "../../../../ai/invoice-ops.mjs";
 import {
   offlineReviewClarification,
   type OfflineInvoiceReview,
@@ -12,6 +13,9 @@ import {
   offlineReviewTextFallback,
 } from "../../../../automation/whatsapp/public-reply-copy.mjs";
 import { isSupportedCurrency } from "../../../../currency-contract.mjs";
+
+import { printedDecimal } from "./printed-money";
+import { moneyUnits } from "@/shared/schemas/exact-money";
 
 export const reviewLifetimeMs = 10 * 60 * 1000;
 type ReviewRef = {
@@ -70,18 +74,20 @@ export function visibleFixtureReview(
 
 // Reuse the shared review validator and provenance accounting after parsing a
 // closed set of fixture edits. A comma is accepted only as valid grouping.
-const groupedAmount =
-  /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,2})?$/;
 function decimalAmount(raw: string) {
-  if (!groupedAmount.test(raw)) return null;
-  const [whole, fraction = ""] = raw.replaceAll(",", "").split(".");
-  const decimal = `${BigInt(whole)}.${fraction.padEnd(2, "0")}`;
+  if (
+    !/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,2})?$/.test(
+      raw,
+    )
+  )
+    return null;
+  const decimal = printedDecimal(raw);
+  if (decimal === null || decimal === "0.00") return null;
   const amount = Number(decimal);
-  return amount > 0 &&
-    Number.isSafeInteger(Math.round(amount * 100)) &&
-    amount.toFixed(2) === decimal
+  return amount < INVOICE_MONEY_NUMBER_LIMIT &&
+    moneyUnits(String(amount)) === moneyUnits(decimal)
     ? amount
-    : null;
+    : decimal;
 }
 
 export function isFixtureCorrection(text: string) {

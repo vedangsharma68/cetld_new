@@ -2,14 +2,17 @@ import "server-only";
 import { and, eq, sql, desc } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import {
+  blockQueuedHostedDeliveries,
+  hostedDeliveryRisk,
+} from "../hosted-whatsapp/delivery";
+import {
   invoices,
   invoiceLifecycleProposals as proposals,
   payments,
   workspaceMembers,
   workspaces,
 } from "@/server/db/schema";
-// No integration may mark imported reminder risk verified until its full delivery
-// inventory is mapped. Fresh candidate invoices cannot send reminders yet.
+// Fresh invoices use the current delivery ledger. Imported risk remains unverified.
 export const lifecycleRepository = {
   async deleted(userId: string, workspaceId: string) {
     return db
@@ -235,6 +238,8 @@ export async function withLockedLifecycle<T>(
       ),
     updateInvoice: async (values: Partial<typeof invoices.$inferInsert>) => {
       await tx.update(invoices).set(values).where(eq(invoices.id, invoice.id));
+      if (values.deletedAt)
+        await blockQueuedHostedDeliveries(tx, invoice.workspaceId, invoice.id);
     },
     updateProposal: async (
       id: string,
@@ -254,5 +259,16 @@ export async function withLockedLifecycle<T>(
           .returning(),
       ),
   };
-  return run({ invoice, now, store, deliveryRisk });
+  const hosted = await hostedDeliveryRisk(tx, invoice.workspaceId, invoice.id);
+  return run({
+    invoice,
+    now,
+    store,
+    deliveryRisk: {
+      hadSentReminder:
+        hosted.hadSentReminder || Boolean(deliveryRisk?.hadSentReminder),
+      activeDispatch:
+        hosted.activeDispatch || Boolean(deliveryRisk?.activeDispatch),
+    },
+  });
 }

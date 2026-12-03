@@ -49,8 +49,8 @@ const mediaTypes = new Set([
 const maxBody = 256 * 1024;
 const headers = { "Cache-Control": "no-store" };
 
-class BodyTooLarge extends Error {}
-async function rawBody(request: Request) {
+export class BodyTooLarge extends Error {}
+export async function rawBody(request: Request) {
   if (Number(request.headers.get("content-length")) > maxBody)
     throw new BodyTooLarge();
   const reader = request.body?.getReader();

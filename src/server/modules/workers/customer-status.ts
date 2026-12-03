@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { invoices } from "@/server/db/schema/invoices";
 import type { WorkerTx } from "./db";
 
@@ -27,6 +27,7 @@ export async function fixtureCustomerStatus(
         eq(invoices.customerId, customerId),
         eq(invoices.invoiceNumber, invoiceNumber),
         isNull(invoices.deletedAt),
+        isNotNull(invoices.issuedAt),
         inArray(invoices.financialStatus, [
           "open",
           "sent",

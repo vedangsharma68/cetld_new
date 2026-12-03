@@ -20,6 +20,7 @@ import {
   assertFixtureDelivery,
   FixtureDeliveryUnavailable,
 } from "./delivery-control";
+import { preservePrintedMoney } from "./printed-money";
 import { saveFixtureInvoice } from "./invoice-save";
 import { fixtureAuthority } from "./recipient-scope";
 import {
@@ -122,7 +123,9 @@ export async function reviewFixtureInvoice(
       mimeType: media.mimeType,
       deadlineAt: Date.now() + 18_000,
     });
-    draft = offlineReviewDraft(extracted, event.id);
+    draft = offlineReviewDraft(preservePrintedMoney(extracted), event.id, {
+      exactMoney: true,
+    });
     const fingerprint = fixtureFileFingerprint(media.mimeType, media.bytes);
     if (fingerprint)
       draft.fixtureDocument = {
