@@ -218,6 +218,13 @@
       "when": 1796309499533,
       "tag": "0030_clerk_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796321584764,
+      "tag": "0031_clerk_webhook_ban_pending",
+      "breakpoints": true
     }
   ]
 }

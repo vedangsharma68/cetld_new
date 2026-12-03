@@ -62,7 +62,10 @@ it("returns 401 and 403 before attempting a ban", async () => {
 
 it("blocks local access before asking Clerk to revoke every session", async () => {
   expect((await POST(request(), context)).status).toBe(204);
-  expect(markPending).toHaveBeenCalledWith({ clerkBanPending: true });
+  expect(markPending).toHaveBeenCalledWith({
+    clerkBanPending: true,
+    clerkWebhookBanPending: false,
+  });
   expect(markPending.mock.invocationCallOrder[0]).toBeLessThan(
     banUser.mock.invocationCallOrder[0],
   );
@@ -75,7 +78,10 @@ it("blocks local access before asking Clerk to revoke every session", async () =
 it("keeps a failed provider ban locally blocked so the admin can retry", async () => {
   banUser.mockRejectedValueOnce(new Error("provider unavailable"));
   expect((await POST(request(), context)).status).toBe(500);
-  expect(markPending).toHaveBeenCalledWith({ clerkBanPending: true });
+  expect(markPending).toHaveBeenCalledWith({
+    clerkBanPending: true,
+    clerkWebhookBanPending: false,
+  });
   expect(sync).not.toHaveBeenCalled();
   expect((await POST(request(), context)).status).toBe(204);
 });

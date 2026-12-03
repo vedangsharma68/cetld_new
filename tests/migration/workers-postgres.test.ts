@@ -2992,27 +2992,31 @@ it.each([
 it("catches payment that commits while dispatch waits on the invoice lock", async () => {
   const { invoice } = await seed();
   await runWorker("reminders", env);
-  const updated = Promise.withResolvers<void>();
+  const updated = Promise.withResolvers<number>();
   const allowCommit = Promise.withResolvers<void>();
   const payment = db.transaction(async (tx) => {
+    const [{ pid }] = await tx.execute<{ pid: number }>(
+      sql`select pg_backend_pid() as pid`,
+    );
     await tx
       .update(invoices)
       .set({ financialStatus: "paid", amountPaid: "125.00" })
       .where(eq(invoices.id, invoice.id));
-    updated.resolve();
+    updated.resolve(pid);
     await allowCommit.promise;
   });
-  await updated.promise;
+  const paymentPid = await updated.promise;
   const dispatch = dispatchOne(db);
   try {
     await expect
       .poll(
         async () => {
+          // PostgreSQL reports FOR SHARE as RowShareLock on the invoice tuple.
           const [row] = await db.execute<{ waiting: boolean }>(sql`
         select exists (
-          select 1 from pg_stat_activity
-          where wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0
-          and query like '%for share'
+          select 1 from pg_locks
+          where locktype = 'tuple' and relation = 'public.invoices'::regclass
+          and mode = 'RowShareLock' and ${paymentPid} = any(pg_blocking_pids(pid))
         ) as waiting`);
           return row.waiting;
         },

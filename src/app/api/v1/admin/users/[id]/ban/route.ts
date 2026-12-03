@@ -20,7 +20,7 @@ export const POST = withHandler(async (_request, { params }) => {
   // Block token reuse immediately, including when the provider call needs a retry.
   const [user] = await db
     .update(users)
-    .set({ clerkBanPending: true })
+    .set({ clerkBanPending: true, clerkWebhookBanPending: false })
     .where(
       and(
         eq(users.id, target.data),

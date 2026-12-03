@@ -30,7 +30,10 @@ and create an owned workspace after verifying their email.
 The Clerk webhook verifies its signature, records the delivery ID, and
 applies the identity update in one transaction. Tied update timestamps are
 reconciled with Clerk's current user record. If the lookup or persistence
-fails, the delivery receives a retryable failure and its receipt rolls back.
+fails, the delivery receives a retryable failure without a receipt. A signed
+ban with a failed lookup also sets a pending block on the linked account.
+Successful reconciliation clears the webhook's pending block and applies
+Clerk's current ban state.
 
 Workspace invitations bind a code digest to a verified email and an explicit
 workspace. Expired, revoked, or legacy unscoped invitations return 404. Issue

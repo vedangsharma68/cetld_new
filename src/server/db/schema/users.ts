@@ -17,6 +17,9 @@ export const users = pgTable(
     clerkUserId: text("clerk_user_id").unique(),
     clerkBanned: boolean("clerk_banned").notNull().default(false),
     clerkBanPending: boolean("clerk_ban_pending").notNull().default(false),
+    clerkWebhookBanPending: boolean("clerk_webhook_ban_pending")
+      .notNull()
+      .default(false),
     role: text("role", { enum: ["admin", "member", "viewer"] })
       .notNull()
       .default("viewer"),

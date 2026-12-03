@@ -638,9 +638,10 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
   try {
     const migrations = "src/server/db/migrations";
     const upgradeFile = "0030_clerk_identity.sql";
-    const baseline = (await readdir(migrations))
-      .filter((file) => file.endsWith(".sql") && file < upgradeFile)
+    const files = (await readdir(migrations))
+      .filter((file) => file.endsWith(".sql"))
       .sort();
+    const baseline = files.filter((file) => file < upgradeFile);
     expect(baseline.at(-1)).toMatch(/^0029_/);
     for (const file of baseline) await upgrade.file(join(migrations, file));
 
@@ -661,7 +662,8 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
     await upgrade`insert into signup_invites_v2 (email, code_hash, expires_at)
       values (${email}, ${digest(legacy)}, clock_timestamp() + interval '1 hour')`;
 
-    await upgrade.file(join(migrations, upgradeFile));
+    for (const file of files.filter((file) => file >= upgradeFile))
+      await upgrade.file(join(migrations, file));
     const { getSessionUser } = await import("@/server/lib/auth");
     const { acceptWorkspaceInvite } =
       await import("@/server/modules/auth/invite");
@@ -866,6 +868,97 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
     await upgrade.end();
   }
 }, 30_000);
+
+it.each([
+  { banned: true, adminPending: false },
+  { banned: false, adminPending: false },
+  { banned: false, adminPending: true },
+])(
+  "keeps a failed signed Clerk ban retryable (resolved banned=$banned, admin pending=$adminPending)",
+  async ({ banned, adminPending }) => {
+    const { POST: clerkWebhook } =
+      await import("@/app/api/webhooks/clerk/route");
+    const { getSessionUser } = await import("@/server/lib/auth");
+    const id = randomUUID();
+    const clerkUserId = "user_" + id;
+    const deliveryId = "msg_ban_" + id;
+    const email = `${id}@example.test`;
+    const version = Date.now();
+    const [user] = await appDb
+      .insert(users)
+      .values({
+        clerkUserId,
+        email,
+        emailVerifiedAt: new Date(),
+        clerkBanPending: adminPending,
+      })
+      .returning();
+    await appDb.insert(clerkIdentitySync).values({
+      clerkUserId,
+      updatedAtMs: version,
+    });
+    const deliver = () =>
+      clerkWebhook(
+        clerkWebhookRequest(deliveryId, {
+          type: "user.updated",
+          data: {
+            id: clerkUserId,
+            email_addresses: [],
+            banned: true,
+            updated_at: version,
+          },
+        }),
+      );
+    const readUser = () =>
+      appDb.select().from(users).where(eq(users.id, user.id));
+    const readReceipt = () =>
+      appDb
+        .select()
+        .from(clerkWebhookReceipts)
+        .where(eq(clerkWebhookReceipts.id, deliveryId));
+    const expectBlocked = () =>
+      expect(getSessionUser()).rejects.toMatchObject({ statusCode: 403 });
+
+    vi.stubEnv("CLERK_WEBHOOK_SIGNING_SECRET", clerkWebhookSecret);
+    clerkAuth.mockResolvedValue({ userId: clerkUserId, sessionId: "sess_ban" });
+    try {
+      if (!adminPending)
+        expect(await getSessionUser()).toMatchObject({ id: user.id });
+      clerkGetUser.mockRejectedValueOnce(new Error("Clerk unavailable"));
+      expect((await deliver()).status).toBe(500);
+      expect(clerkGetUser).toHaveBeenCalledWith(clerkUserId);
+      expect(await readUser()).toMatchObject([
+        { clerkBanned: false, clerkBanPending: true },
+      ]);
+      expect(await readReceipt()).toEqual([]);
+      await expectBlocked();
+
+      clerkGetUser.mockResolvedValueOnce({
+        id: clerkUserId,
+        updatedAt: version,
+        banned,
+        primaryEmailAddressId: "primary",
+        emailAddresses: [
+          {
+            id: "primary",
+            emailAddress: email,
+            verification: { status: "verified" },
+          },
+        ],
+      });
+      expect((await deliver()).status).toBe(204);
+      expect(await readReceipt()).toHaveLength(1);
+      expect(await readUser()).toMatchObject([
+        { clerkBanned: banned, clerkBanPending: adminPending },
+      ]);
+      if (banned || adminPending) await expectBlocked();
+      else expect(await getSessionUser()).toMatchObject({ id: user.id });
+    } finally {
+      clerkAuth.mockReset();
+      clerkGetUser.mockReset();
+    }
+  },
+);
 
 it("previews the legacy wipe without changes and verifies only an empty, matching synthetic scope", async () => {
   const url = new URL(process.env.NEWAPP_WORKER_DATABASE_URL!);

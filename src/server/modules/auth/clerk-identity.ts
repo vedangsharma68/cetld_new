@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/server/db/client";
 import {
@@ -59,10 +59,26 @@ async function applyIdentity(
   ) {
     // Distinct deliveries can share a version. Read Clerk under the identity
     // lock so an older snapshot cannot overwrite the current ban state.
-    const current = await getClerkIdentity(identity.id);
-    if (current.id !== identity.id || current.updatedAt < state.updatedAtMs)
-      throw new Error("Clerk returned a stale identity during reconciliation");
-    identity = current;
+    try {
+      const current = await getClerkIdentity(identity.id);
+      if (current.id !== identity.id || current.updatedAt < state.updatedAtMs)
+        throw new Error(
+          "Clerk returned a stale identity during reconciliation",
+        );
+      identity = current;
+    } catch (error) {
+      if (!deliveryId || !identity.banned || !linked) throw error;
+
+      // Commit the local block and leave the delivery open for retry.
+      await tx
+        .update(users)
+        .set({ clerkBanPending: true, clerkWebhookBanPending: true })
+        .where(and(eq(users.id, linked.id), not(users.clerkBanPending)));
+      await tx
+        .delete(clerkWebhookReceipts)
+        .where(eq(clerkWebhookReceipts.id, deliveryId));
+      return { error };
+    }
   }
 
   await tx
@@ -99,7 +115,10 @@ async function applyIdentity(
           ? sql`coalesce(${users.emailVerifiedAt}, clock_timestamp())`
           : null,
         clerkBanned: identity.banned,
-        clerkBanPending: identity.banned ? false : undefined,
+        clerkBanPending: identity.banned
+          ? false
+          : sql`${users.clerkBanPending} and not ${users.clerkWebhookBanPending}`,
+        clerkWebhookBanPending: false,
       })
       .where(eq(users.id, linked.id));
     return;
@@ -162,11 +181,11 @@ async function applyIdentity(
     .values({ workspaceId: workspace.id, businessName: business.name });
 }
 
-export function syncClerkIdentity(
+export async function syncClerkIdentity(
   identity: IdentityChange,
   deliveryId?: string,
 ) {
-  return db.transaction(async (tx) => {
+  const failure = await db.transaction(async (tx) => {
     if (deliveryId) {
       const [receipt] = await tx
         .insert(clerkWebhookReceipts)
@@ -175,6 +194,7 @@ export function syncClerkIdentity(
         .returning({ id: clerkWebhookReceipts.id });
       if (!receipt) return;
     }
-    await applyIdentity(tx, identity, deliveryId);
+    return applyIdentity(tx, identity, deliveryId);
   });
+  if (failure) throw failure.error;
 }
