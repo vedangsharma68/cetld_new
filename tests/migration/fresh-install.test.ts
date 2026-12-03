@@ -960,6 +960,97 @@ it.each([
   },
 );
 
+it("keeps a failed Clerk webhook ban pending during an in-flight session refresh", async () => {
+  const { POST: clerkWebhook } = await import("@/app/api/webhooks/clerk/route");
+  const { getSessionUser } = await import("@/server/lib/auth");
+  const id = randomUUID();
+  const clerkUserId = "user_" + id;
+  const deliveryId = "msg_racing_ban_" + id;
+  const email = `${id}@example.test`;
+  const version = Date.now();
+  await appDb.insert(users).values({
+    clerkUserId,
+    email,
+    emailVerifiedAt: new Date(),
+  });
+  await appDb.insert(clerkIdentitySync).values({
+    clerkUserId,
+    updatedAtMs: version,
+  });
+
+  const unavailable = new Error("Clerk unavailable");
+  const webhookLookupStarted = Promise.withResolvers<void>();
+  const finishWebhookLookup = Promise.withResolvers<void>();
+  const refreshFetched = Promise.withResolvers<void>();
+  vi.stubEnv("CLERK_WEBHOOK_SIGNING_SECRET", clerkWebhookSecret);
+  clerkAuth.mockResolvedValue({
+    userId: clerkUserId,
+    sessionId: "sess_racing_ban",
+  });
+  clerkGetUser
+    .mockImplementationOnce(async () => {
+      webhookLookupStarted.resolve();
+      await finishWebhookLookup.promise;
+      throw unavailable;
+    })
+    .mockImplementationOnce(async () => {
+      refreshFetched.resolve();
+      return {
+        id: clerkUserId,
+        updatedAt: version,
+        banned: false,
+        primaryEmailAddressId: "primary",
+        emailAddresses: [
+          {
+            id: "primary",
+            emailAddress: email,
+            verification: { status: "verified" },
+          },
+        ],
+      };
+    })
+    .mockRejectedValueOnce(unavailable);
+  try {
+    const webhook = clerkWebhook(
+      clerkWebhookRequest(deliveryId, {
+        type: "user.updated",
+        data: {
+          id: clerkUserId,
+          email_addresses: [],
+          banned: true,
+          updated_at: version,
+        },
+      }),
+    );
+    await webhookLookupStarted.promise;
+    const refresh = getSessionUser({ refreshIdentity: true });
+    await refreshFetched.promise;
+    finishWebhookLookup.resolve();
+    await Promise.all([
+      expect(webhook).resolves.toMatchObject({ status: 500 }),
+      expect(refresh).rejects.toThrow(unavailable),
+    ]);
+    expect(clerkGetUser).toHaveBeenCalledTimes(3);
+    expect(
+      await appDb
+        .select()
+        .from(users)
+        .where(eq(users.clerkUserId, clerkUserId)),
+    ).toMatchObject([
+      {
+        clerkBanned: false,
+        clerkBanPending: true,
+        clerkWebhookBanPending: true,
+      },
+    ]);
+    await expect(getSessionUser()).rejects.toMatchObject({ statusCode: 403 });
+  } finally {
+    finishWebhookLookup.resolve();
+    clerkAuth.mockReset();
+    clerkGetUser.mockReset();
+  }
+});
+
 it("previews the legacy wipe without changes and verifies only an empty, matching synthetic scope", async () => {
   const url = new URL(process.env.NEWAPP_WORKER_DATABASE_URL!);
   url.pathname = "/postgres";

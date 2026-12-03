@@ -50,18 +50,23 @@ async function applyIdentity(
 
   if (state && state.updatedAtMs > identity.updatedAt) return;
   const [linked] = await tx
-    .select({ id: users.id, banned: users.clerkBanned })
+    .select({
+      id: users.id,
+      banned: users.clerkBanned,
+      webhookBanPending: users.clerkWebhookBanPending,
+    })
     .from(users)
     .where(eq(users.clerkUserId, identity.id));
   if (
-    state?.updatedAtMs === identity.updatedAt &&
-    (deliveryId || (linked && linked.banned !== identity.banned))
+    linked?.webhookBanPending ||
+    (state?.updatedAtMs === identity.updatedAt &&
+      (deliveryId || (linked && linked.banned !== identity.banned)))
   ) {
-    // Distinct deliveries can share a version. Read Clerk under the identity
-    // lock so an older snapshot cannot overwrite the current ban state.
+    // Snapshots fetched before locking can share a version or predate a pending
+    // ban. Confirm Clerk's current state under the lock before reconciling.
     try {
       const current = await getClerkIdentity(identity.id);
-      if (current.id !== identity.id || current.updatedAt < state.updatedAtMs)
+      if (current.id !== identity.id || current.updatedAt < identity.updatedAt)
         throw new Error(
           "Clerk returned a stale identity during reconciliation",
         );
