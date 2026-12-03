@@ -299,6 +299,7 @@ export async function stageHostedOwnerReview(
       : null;
   if (event.payload.message_type !== "text" && !decision) return false;
   if (
+    (!decision && !context) ||
     !event.providerTimestamp ||
     !(await acceptedReference(tx, previous, context, event.providerTimestamp))
   )
@@ -306,7 +307,6 @@ export async function stageHostedOwnerReview(
 
   if (decision === "confirm" || OFFLINE_CONFIRMATION_REPLY.test(text)) {
     if (
-      (!decision && !context) ||
       resolveOfflineReview(review.draft).stage !== "proposal" ||
       review.draft.exactMoney !== true ||
       !visibleFixtureReview(review.draft, review.replyBody)
@@ -356,7 +356,7 @@ export async function stageHostedOwnerReview(
   const correction = decision === "issued_by_me" ? "Issued by me" : text;
   if (
     !offlineDirectionEvidence(correction) &&
-    (!context || !parseFixtureCorrection(correction))
+    !parseFixtureCorrection(correction)
   )
     return false;
   const updated = correctOfflineReview(review.draft, correction, {

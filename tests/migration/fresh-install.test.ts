@@ -1588,6 +1588,14 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     ).toBe(true);
   };
   await accept(reviewPhoto.id, "wamid.synthetic-owner-review");
+  const unquotedDirection = {
+    ...text(person, "Issued by me", 3),
+    timestamp: String(Math.floor(Date.now() / 1000)),
+  };
+  await post(unquotedDirection);
+  await run();
+  expect((await event(unquotedDirection.id)).state).toBe("held");
+  expect(await job(unquotedDirection.id)).toBeUndefined();
   const direction = text(
     person,
     "Issued by me",
@@ -1602,6 +1610,12 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     ...text(person, "Set total to 4490.00 INR", 4),
     timestamp: String(Math.floor(Date.now() / 1000)),
   };
+  const staleQuote = text(
+    person,
+    "Set total to 4490.00 INR",
+    4,
+    "wamid.synthetic-owner-review",
+  );
   const delayed = {
     ...text(
       person,
@@ -1611,11 +1625,13 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     ),
     timestamp: time(4),
   };
-  await post(unquoted, delayed);
+  await post(unquoted, staleQuote, delayed);
   await run();
   expect((await event(unquoted.id)).state).toBe("held");
+  expect((await event(staleQuote.id)).state).toBe("held");
   expect((await event(delayed.id)).state).toBe("held");
   expect(await job(unquoted.id)).toBeUndefined();
+  expect(await job(staleQuote.id)).toBeUndefined();
   expect(await job(delayed.id)).toBeUndefined();
   const correction = text(
     person,
