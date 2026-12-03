@@ -50,5 +50,5 @@ The Next app's `/api/whatsapp` route and existing worker ticks form an isolated 
 ## Remaining before the clean-slate switch
 
 1. Approve and verify hosted signed intake, durable callback hold, exact sender bindings, fresh owner verification and customer consent provisioning. Prove the candidate's production database, privacy snapshot adapter, scheduler and transport with writes and sends fenced.
-2. Complete the isolated Google, SMTP and private bucket handshakes. Verify the eligible invoice issuance path, original media scope, approval catalog, accounting boundaries and exact amounts before enabling their respective effects.
+2. Complete the isolated Clerk and private bucket handshakes. Verify the eligible invoice issuance path, original media scope, approval catalog, accounting boundaries and exact amounts before enabling their respective effects.
 3. Follow the [clean-slate cutover and rollback runbook](cutover-runbook.md) and [legacy wipe plan](legacy-wipe-plan.md). Retire legacy leases and routing before enabling their replacements. Resolve late old delivery receipts on the frozen side and wipe only after rollback and retention approvals.

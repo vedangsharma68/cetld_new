@@ -24,7 +24,10 @@ const identity = {
 const targetWorkspace = "44444444-4444-4444-8444-444444444444";
 
 try {
-  await syncClerkIdentity({ ...identity, email: null }, "msg_unverified");
+  await syncClerkIdentity(
+    { ...identity, email: null, updatedAt: identity.updatedAt - 1 },
+    "msg_unverified",
+  );
   assert.equal(
     (await sql`select id from users where clerk_user_id=${identity.id}`).length,
     0,
@@ -32,8 +35,8 @@ try {
   await Promise.all([
     syncClerkIdentity(identity, "msg_native_created"),
     syncClerkIdentity(identity, "msg_native_created"),
-    syncClerkIdentity(identity),
   ]);
+  await syncClerkIdentity(identity);
   const [created] =
     await sql`select id, role from users where clerk_user_id=${identity.id}`;
   assert.equal(created!.role, "viewer");

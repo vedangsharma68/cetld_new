@@ -15,7 +15,7 @@ import {
 } from "../../ai/offline-invoice-review.mjs";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -40,8 +40,11 @@ import {
 } from "@/app/api/whatsapp/route";
 import * as appSchema from "@/server/db/schema";
 import {
+  clerkIdentitySync,
+  clerkWebhookReceipts,
   customers,
   invoices,
+  signupInvites,
   users,
   workspaces,
   workspaceMembers,
@@ -77,6 +80,19 @@ import {
   reviewConfirmations,
   suppressions,
 } from "@/server/modules/workers/schema";
+
+const { clerkAuth, clerkBanUser, clerkGetUser } = vi.hoisted(() => ({
+  clerkAuth: vi.fn(),
+  clerkBanUser: vi.fn(),
+  clerkGetUser: vi.fn(),
+}));
+vi.mock("@clerk/nextjs/server", async (load) => ({
+  ...(await load<typeof import("@clerk/nextjs/server")>()),
+  auth: clerkAuth,
+  clerkClient: async () => ({
+    users: { banUser: clerkBanUser, getUser: clerkGetUser },
+  }),
+}));
 
 vi.mock("@/server/db/client", () => ({
   get db() {
@@ -505,6 +521,7 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
   expect(
     await (await issue(issueRequest(), issueContext)).json(),
   ).toMatchObject({ data: { issuedAt: published.issuedAt } });
+  vi.doUnmock("@/server/lib/auth");
   const eligible = await customerReply(status());
   expect(eligible.replyText).toMatch(/INR 90071992547409\.91/);
   const customerReceipt = await fakeSend(eligible.id);
@@ -559,10 +576,295 @@ it("boots a new owner and customer from empty migrations and rehearses signed in
     state: "blocked",
     errorCode: "CONSENT_REVOKED",
   });
+  const queuedOwner = await processReply(
+    {
+      id: randomUUID(),
+      from: ownerPhone.slice(1),
+      type: "document",
+      document: { id: mediaId, mime_type: "application/pdf" },
+    },
+    bindings.ownerRecipientId,
+  );
+  expect(
+    await db.select().from(outbox).where(eq(outbox.key, queuedOwner.id)),
+  ).toMatchObject([{ state: "queued" }]);
+  expect(
+    (
+      await clerkWebhook(
+        clerkWebhookRequest("msg_fixture_owner_banned", {
+          type: "user.updated",
+          data: {
+            ...event.data,
+            banned: true,
+            updated_at: event.data.updated_at + 1,
+          },
+        }),
+      )
+    ).status,
+  ).toBe(204);
+  await runWorker("outbound", process.env, { fakeSend: true });
+  expect(
+    await db.select().from(outbox).where(eq(outbox.key, queuedOwner.id)),
+  ).toMatchObject([{ state: "blocked", errorCode: "BINDING_UNVERIFIED" }]);
+  await submit(textMessage(ownerPhone, "STOP"));
+  expect(
+    await db
+      .select()
+      .from(suppressions)
+      .where(eq(suppressions.phone, ownerPhone)),
+  ).toHaveLength(1);
   expect(await db.select().from(reminders)).toEqual([]);
   expect(await db.select().from(retainedQueue)).toEqual([]);
   expect(await db.select().from(invoices)).toHaveLength(1);
   expect(network).not.toHaveBeenCalled();
+}, 30_000);
+
+it("upgrades populated 0029 identities and invitations, and retries a rolled-back Clerk delivery", async () => {
+  const url = new URL(process.env.NEWAPP_WORKER_DATABASE_URL!);
+  url.pathname = "/postgres";
+  const admin = postgres(url.toString());
+  try {
+    await admin`create database cetld_clerk_upgrade`;
+  } finally {
+    await admin.end();
+  }
+  url.pathname = "/cetld_clerk_upgrade";
+  const upgrade = postgres(url.toString(), {
+    prepare: false,
+    onnotice: () => {},
+  });
+  const previousDb = appDb;
+  appDb = drizzle(upgrade, { schema: appSchema });
+  try {
+    const migrations = "src/server/db/migrations";
+    const upgradeFile = "0030_clerk_identity.sql";
+    const baseline = (await readdir(migrations))
+      .filter((file) => file.endsWith(".sql") && file < upgradeFile)
+      .sort();
+    expect(baseline.at(-1)).toMatch(/^0029_/);
+    for (const file of baseline) await upgrade.file(join(migrations, file));
+
+    const userId = randomUUID();
+    const workspaceId = randomUUID();
+    const email = "existing-0029@example.test";
+    const foreignEmail = "other-0029@example.test";
+    const digest = (code: string) =>
+      createHash("sha256").update(code).digest("hex");
+    const legacy = "1".repeat(64);
+    await upgrade`
+      insert into users (id, email, role, password_hash, session_version, email_verified_at)
+      values (${userId}, ${email}, 'admin', 'retired-fixture-hash', 7, clock_timestamp()),
+             (${randomUUID()}, ${foreignEmail}, 'member', null, 0, clock_timestamp())`;
+    await upgrade`insert into profiles (user_id, full_name) values (${userId}, 'Existing Profile')`;
+    await upgrade`insert into workspaces (id, owner_id, name) values (${workspaceId}, ${userId}, 'Existing Workspace')`;
+    await upgrade`insert into workspace_members (workspace_id, user_id, role) values (${workspaceId}, ${userId}, 'owner')`;
+    await upgrade`insert into signup_invites_v2 (email, code_hash, expires_at)
+      values (${email}, ${digest(legacy)}, clock_timestamp() + interval '1 hour')`;
+
+    await upgrade.file(join(migrations, upgradeFile));
+    const { getSessionUser } = await import("@/server/lib/auth");
+    const { acceptWorkspaceInvite } =
+      await import("@/server/modules/auth/invite");
+    const { POST: clerkWebhook } =
+      await import("@/app/api/webhooks/clerk/route");
+    const clerkId = "user_populated_upgrade";
+    const readUser = async () =>
+      (await appDb.select().from(users).where(eq(users.id, userId)))[0];
+    const version = Date.now();
+    const providerUser = (
+      address: string,
+      updatedAt: number,
+      banned: boolean,
+    ) => ({
+      id: clerkId,
+      externalId: userId,
+      firstName: "Existing User",
+      primaryEmailAddressId: "primary",
+      emailAddresses: [
+        {
+          id: "primary",
+          emailAddress: address,
+          verification: { status: "verified" },
+        },
+      ],
+      updatedAt,
+      banned,
+    });
+    const deliver = (
+      id: string,
+      address: string,
+      updatedAt: number,
+      banned = false,
+    ) =>
+      clerkWebhook(
+        clerkWebhookRequest(id, {
+          type: "user.updated",
+          data: {
+            id: clerkId,
+            external_id: userId,
+            first_name: "Existing User",
+            primary_email_address_id: "primary",
+            email_addresses: [
+              {
+                id: "primary",
+                email_address: address,
+                verification: { status: "verified" },
+              },
+            ],
+            updated_at: updatedAt,
+            banned,
+          },
+        }),
+      );
+
+    vi.stubEnv("CLERK_WEBHOOK_SIGNING_SECRET", clerkWebhookSecret);
+    clerkAuth.mockResolvedValue({
+      userId: clerkId,
+      sessionId: "sess_populated_upgrade",
+    });
+    for (const [i, wrongEmail] of [
+      foreignEmail,
+      "unused-0029@example.test",
+    ].entries()) {
+      expect(
+        (await deliver("msg_wrong_email_" + i, wrongEmail, version + i)).status,
+      ).toBe(204);
+      clerkGetUser.mockResolvedValue(
+        providerUser(wrongEmail, version + i, false),
+      );
+      await expect(getSessionUser()).rejects.toMatchObject({ statusCode: 403 });
+      expect(await readUser()).toMatchObject({
+        clerkUserId: null,
+        email,
+        role: "admin",
+      });
+    }
+    expect(await appDb.select().from(users)).toHaveLength(2);
+    expect(await appDb.select().from(workspaces)).toHaveLength(1);
+    expect(
+      (await deliver("msg_matching_email", email, version + 2)).status,
+    ).toBe(204);
+    expect(await getSessionUser()).toEqual({
+      id: userId,
+      email,
+      role: "admin",
+    });
+    expect(await appDb.select().from(appSchema.profiles)).toMatchObject([
+      { userId, fullName: "Existing Profile" },
+    ]);
+    expect(await appDb.select().from(workspaceMembers)).toMatchObject([
+      { userId, workspaceId, role: "owner" },
+    ]);
+    expect(
+      await upgrade`select column_name from information_schema.columns
+      where table_name = 'users' and column_name in ('password_hash', 'session_version')`,
+    ).toEqual([]);
+
+    const expired = "2".repeat(64);
+    const revoked = "3".repeat(64);
+    const active = "4".repeat(64);
+    const inviteeId = randomUUID();
+    await appDb.insert(users).values({
+      id: inviteeId,
+      email: "invitee-0029@example.test",
+      emailVerifiedAt: new Date(),
+    });
+    await appDb.insert(signupInvites).values([
+      { email, workspaceId, codeHash: digest(expired), expiresAt: new Date(0) },
+      {
+        email,
+        workspaceId,
+        codeHash: digest(revoked),
+        expiresAt: new Date(Date.now() + 60_000),
+        revokedAt: new Date(),
+      },
+      {
+        email: "invitee-0029@example.test",
+        workspaceId,
+        codeHash: digest(active),
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    ]);
+    for (const code of [legacy, expired, revoked])
+      await expect(acceptWorkspaceInvite(userId, code)).rejects.toMatchObject({
+        statusCode: 404,
+      });
+    expect(await appDb.select().from(signupInvites)).toHaveLength(4);
+    expect(
+      (await appDb.select().from(signupInvites)).every(
+        ({ consumedAt, consumedBy }) => !consumedAt && !consumedBy,
+      ),
+    ).toBe(true);
+    expect(await appDb.select().from(workspaceMembers)).toHaveLength(1);
+    expect(await acceptWorkspaceInvite(inviteeId, active)).toEqual({
+      workspaceId,
+    });
+    expect(await acceptWorkspaceInvite(inviteeId, active)).toEqual({
+      workspaceId,
+    });
+    expect(
+      await appDb
+        .select()
+        .from(workspaceMembers)
+        .where(eq(workspaceMembers.userId, inviteeId)),
+    ).toMatchObject([{ workspaceId, role: "member" }]);
+
+    const tiedVersion = version + 3;
+    const banReceipt = "msg_upgrade_ban";
+    await upgrade`alter table users add constraint fixture_reject_ban check (not clerk_banned)`;
+    expect((await deliver(banReceipt, email, tiedVersion, true)).status).toBe(
+      500,
+    );
+    expect(
+      await appDb
+        .select()
+        .from(clerkWebhookReceipts)
+        .where(eq(clerkWebhookReceipts.id, banReceipt)),
+    ).toEqual([]);
+    expect(await appDb.select().from(clerkIdentitySync)).toMatchObject([
+      { updatedAtMs: version + 2 },
+    ]);
+    expect(await readUser()).toMatchObject({ clerkBanned: false });
+
+    await upgrade`alter table users drop constraint fixture_reject_ban`;
+    expect((await deliver(banReceipt, email, tiedVersion, true)).status).toBe(
+      204,
+    );
+    expect(
+      await appDb
+        .select()
+        .from(clerkWebhookReceipts)
+        .where(eq(clerkWebhookReceipts.id, banReceipt)),
+    ).toHaveLength(1);
+    expect(await readUser()).toMatchObject({ clerkBanned: true });
+    await expect(getSessionUser()).rejects.toMatchObject({ statusCode: 403 });
+
+    const stale = "msg_upgrade_tied_unbanned";
+    clerkGetUser.mockRejectedValueOnce(new Error("Clerk unavailable"));
+    expect((await deliver(stale, email, tiedVersion)).status).toBe(500);
+    expect(
+      await appDb
+        .select()
+        .from(clerkWebhookReceipts)
+        .where(eq(clerkWebhookReceipts.id, stale)),
+    ).toEqual([]);
+    expect(await readUser()).toMatchObject({ clerkBanned: true });
+
+    clerkGetUser.mockResolvedValue(providerUser(email, tiedVersion, true));
+    expect((await deliver(stale, email, tiedVersion)).status).toBe(204);
+    expect(clerkGetUser).toHaveBeenLastCalledWith(clerkId);
+    expect(await readUser()).toMatchObject({ clerkBanned: true });
+    clerkGetUser.mockResolvedValue(providerUser(email, tiedVersion, false));
+    expect(
+      (await deliver("msg_upgrade_tied_real_unban", email, tiedVersion)).status,
+    ).toBe(204);
+    expect(await readUser()).toMatchObject({ clerkBanned: false });
+  } finally {
+    appDb = previousDb;
+    clerkAuth.mockReset();
+    clerkGetUser.mockReset();
+    await upgrade.end();
+  }
 }, 30_000);
 
 it("previews the legacy wipe without changes and verifies only an empty, matching synthetic scope", async () => {
@@ -1452,6 +1754,7 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     .values({
       name: "Worker Owner",
       email: "worker-owner@example.test",
+      clerkUserId: "user_hosted_whatsapp_owner",
       emailVerifiedAt: past,
     })
     .returning();
@@ -2032,4 +2335,162 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     "service",
   ]);
   expect(graph).toHaveBeenCalledTimes(3);
+
+  // Stage distinct deliveries while the owner is authorized so both forms of
+  // the ban are checked against actual queued work.
+  const pendingBanApproval = await approve("REMINDER-PENDING-BAN");
+  const confirmedBanApproval = await approve("REMINDER-CONFIRMED-BAN");
+  await run();
+  await run();
+  const deliveryForApproval = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(whatsappDeliveries)
+        .where(eq(whatsappDeliveries.reminderApprovalId, id))
+    )[0];
+  expect(await deliveryForApproval(pendingBanApproval.id)).toMatchObject({
+    state: "queued",
+  });
+  expect(await deliveryForApproval(confirmedBanApproval.id)).toMatchObject({
+    state: "queued",
+  });
+
+  const ownerReply = photo(11);
+  await post(ownerReply);
+  await db
+    .update(whatsappEvents)
+    .set({
+      ownerReview: shortReview,
+      reviewExpiresAt: new Date(Date.now() + 600_000),
+    })
+    .where(eq(whatsappEvents.id, (await event(ownerReply.id)).id));
+  await run();
+  expect(await job(ownerReply.id)).toMatchObject({ state: "queued" });
+  const waitingTurn = text(
+    person,
+    "confirm",
+    12,
+    "wamid.synthetic-owner-fallback",
+  );
+  await post(waitingTurn);
+  expect((await event(waitingTurn.id)).state).toBe("pending");
+
+  const admin = await db
+    .insert(users)
+    .values({
+      email: "hosted-whatsapp-admin@example.test",
+      clerkUserId: "user_hosted_whatsapp_admin",
+      emailVerifiedAt: past,
+      role: "admin",
+    })
+    .returning();
+  clerkAuth.mockResolvedValue({
+    userId: admin[0].clerkUserId,
+    sessionId: "sess_hosted_whatsapp_admin",
+  });
+  const { POST: ban } = await import("@/app/api/v1/admin/users/[id]/ban/route");
+  const banOwner = () =>
+    ban(
+      new Request(`http://localhost:3000/api/v1/admin/users/${owner.id}/ban`, {
+        method: "POST",
+        headers: { origin: "http://localhost:3000" },
+      }),
+      { params: Promise.resolve({ id: owner.id }) },
+    );
+  const ownerState = async () =>
+    (await db.select().from(users).where(eq(users.id, owner.id)))[0];
+  clerkBanUser.mockImplementationOnce(async () => {
+    expect(await ownerState()).toMatchObject({
+      clerkBanPending: true,
+      clerkBanned: false,
+      bannedUntil: null,
+    });
+    throw new Error("Clerk unavailable after pending was committed");
+  });
+  expect((await banOwner()).status).toBe(500);
+  expect(await ownerState()).toMatchObject({
+    clerkBanPending: true,
+    clerkBanned: false,
+    bannedUntil: null,
+  });
+
+  const expectHeld = async (message: ReturnType<typeof photo>) => {
+    await post(message);
+    expect(await event(message.id)).toMatchObject({
+      state: "held",
+      resultCode: "INTAKE_HELD",
+      recipientId: null,
+    });
+  };
+  const expectBlockedDelivery = async (id: string, resultCode: string) => {
+    expect(
+      await reserveHostedDelivery(
+        appDb,
+        hostedWorkerConfig(process.env)!,
+        space.id,
+        id,
+      ),
+    ).toBeNull();
+    expect(
+      (
+        await db
+          .select()
+          .from(whatsappDeliveries)
+          .where(eq(whatsappDeliveries.id, id))
+      )[0],
+    ).toMatchObject({ state: "blocked", resultCode, attempts: 0 });
+  };
+  await expectHeld(photo(13));
+  await expectBlockedDelivery(
+    (await job(ownerReply.id))!.id,
+    "OWNER_REVIEW_NO_LONGER_ELIGIBLE",
+  );
+  await expectBlockedDelivery(
+    (await deliveryForApproval(pendingBanApproval.id)).id,
+    "REMINDER_NO_LONGER_ELIGIBLE",
+  );
+  const blockedApproval = await approve("REMINDER-AFTER-BAN");
+  await run();
+  expect((await event(waitingTurn.id)).state).toBe("held");
+  expect((await readApproval(blockedApproval.id)).state).toBe("blocked");
+  expect(graph).toHaveBeenCalledTimes(3);
+
+  clerkBanUser.mockResolvedValueOnce({
+    id: owner.clerkUserId,
+    banned: true,
+    updatedAt: Date.now(),
+    primaryEmailAddressId: "primary",
+    emailAddresses: [
+      {
+        id: "primary",
+        emailAddress: owner.email,
+        verification: { status: "verified" },
+      },
+    ],
+  });
+  expect((await banOwner()).status).toBe(204);
+  expect(clerkBanUser).toHaveBeenLastCalledWith(owner.clerkUserId);
+  expect(await ownerState()).toMatchObject({
+    clerkBanPending: false,
+    clerkBanned: true,
+    bannedUntil: null,
+  });
+  await expectHeld(photo(14));
+  await expectBlockedDelivery(
+    (await deliveryForApproval(confirmedBanApproval.id)).id,
+    "REMINDER_NO_LONGER_ELIGIBLE",
+  );
+  const stop = text(person, "STOP", 15);
+  await post(stop);
+  expect(await event(stop.id)).toMatchObject({
+    state: "applied",
+    resultCode: "STOP_RECORDED",
+  });
+  expect(
+    await db
+      .select()
+      .from(whatsappSuppressions)
+      .where(eq(whatsappSuppressions.accountId, binding.id)),
+  ).toMatchObject([{ phone: person }]);
 }, 45_000);

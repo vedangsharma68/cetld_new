@@ -1,9 +1,7 @@
 import type { NextRequest } from "next/server";
 import { verifyWebhook } from "@clerk/nextjs/webhooks";
-import {
-  syncClerkIdentity,
-  verifiedPrimaryEmail,
-} from "@/server/modules/auth/clerk-identity";
+import { syncClerkIdentity } from "@/server/modules/auth/clerk-identity";
+import { verifiedPrimaryEmail } from "@/server/modules/auth/clerk-user";
 import { logger } from "@/server/lib/logger";
 
 export const runtime = "nodejs";

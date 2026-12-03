@@ -18,7 +18,6 @@ vi.mock("@/server/db/client", () => ({
 }));
 vi.mock("@/server/modules/auth/clerk-identity", () => ({
   syncClerkIdentity: sync,
-  verifiedPrimaryEmail: () => "fixture@example.test",
 }));
 
 import { POST } from "@/app/api/v1/admin/users/[id]/ban/route";

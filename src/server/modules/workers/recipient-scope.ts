@@ -6,6 +6,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/server/db/schema";
+import { userIsNotBanned } from "@/server/lib/user-ban";
 import type { WorkerTx } from "./db";
 import {
   recipients,
@@ -40,7 +41,7 @@ export async function verifiedFixtureOwner(
         eq(workspaces.id, recipient.workspaceId),
         eq(workspaces.ownerId, recipient.ownerId),
         isNull(users.deletedAt),
-        sql`(${users.bannedUntil} is null or ${users.bannedUntil} <= ${fixtureClock})`,
+        userIsNotBanned,
         sql`${recipient.verifiedAt.toISOString()}::timestamptz <= ${fixtureClock}`,
       ),
     )

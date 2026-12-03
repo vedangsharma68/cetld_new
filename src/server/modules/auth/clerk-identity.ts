@@ -12,32 +12,18 @@ import {
   workspaceMembers,
   workspaceSettings,
 } from "@/server/db/schema";
+import { getClerkIdentity, type ClerkIdentity } from "./clerk-user";
 import { providerDisplayName } from "@/shared/schemas/provider-name";
 import { planBusinessCreation } from "../workspaces/business-create-plan";
-
-export type ClerkIdentity = {
-  id: string;
-  updatedAt: number;
-  email: string | null;
-  name: string;
-  externalId: string | null;
-  banned: boolean;
-  businessName?: unknown;
-};
 
 type IdentityChange = ClerkIdentity | { id: string; deleted: true };
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export function verifiedPrimaryEmail(
-  addresses: { id: string; email: string; status?: string | null }[],
-  primaryId: string | null,
+async function applyIdentity(
+  tx: Transaction,
+  identity: IdentityChange,
+  deliveryId?: string,
 ) {
-  const primary = addresses.find(({ id }) => id === primaryId);
-  if (primary?.status !== "verified") return null;
-  return z.email().safeParse(primary.email.trim().toLowerCase()).data ?? null;
-}
-
-async function applyIdentity(tx: Transaction, identity: IdentityChange) {
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${identity.id}, 8))`,
   );
@@ -63,6 +49,22 @@ async function applyIdentity(tx: Transaction, identity: IdentityChange) {
   }
 
   if (state && state.updatedAtMs > identity.updatedAt) return;
+  const [linked] = await tx
+    .select({ id: users.id, banned: users.clerkBanned })
+    .from(users)
+    .where(eq(users.clerkUserId, identity.id));
+  if (
+    state?.updatedAtMs === identity.updatedAt &&
+    (deliveryId || (linked && linked.banned !== identity.banned))
+  ) {
+    // Distinct deliveries can share a version. Read Clerk under the identity
+    // lock so an older snapshot cannot overwrite the current ban state.
+    const current = await getClerkIdentity(identity.id);
+    if (current.id !== identity.id || current.updatedAt < state.updatedAtMs)
+      throw new Error("Clerk returned a stale identity during reconciliation");
+    identity = current;
+  }
+
   await tx
     .insert(clerkIdentitySync)
     .values({ clerkUserId: identity.id, updatedAtMs: identity.updatedAt })
@@ -76,15 +78,10 @@ async function applyIdentity(tx: Transaction, identity: IdentityChange) {
       sql`select pg_advisory_xact_lock(hashtextextended(${identity.email}, 5))`,
     );
   }
-  const [linked] = await tx
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.clerkUserId, identity.id));
   const [emailOwner] = identity.email
     ? await tx
         .select({
           id: users.id,
-          clerkUserId: users.clerkUserId,
           deletedAt: users.deletedAt,
         })
         .from(users)
@@ -109,9 +106,14 @@ async function applyIdentity(tx: Transaction, identity: IdentityChange) {
   }
 
   if (!identity.email) return;
-  if (emailOwner) {
-    // externalId is set by a trusted Clerk backend operator during migration.
-    if (emailOwner.id === identity.externalId && !emailOwner.deletedAt) {
+  if (identity.externalId || emailOwner) {
+    // An explicit migration binding must match an existing account and its
+    // verified email. A mismatch must not provision a new account either.
+    if (
+      emailOwner &&
+      emailOwner.id === identity.externalId &&
+      !emailOwner.deletedAt
+    ) {
       await tx
         .update(users)
         .set({
@@ -173,6 +175,6 @@ export function syncClerkIdentity(
         .returning({ id: clerkWebhookReceipts.id });
       if (!receipt) return;
     }
-    await applyIdentity(tx, identity);
+    await applyIdentity(tx, identity, deliveryId);
   });
 }

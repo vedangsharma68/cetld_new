@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { verifiedPrimaryEmail } from "@/server/modules/auth/clerk-identity";
+import { verifiedPrimaryEmail } from "@/server/modules/auth/clerk-user";
 import { providerDisplayName } from "@/shared/schemas/provider-name";
 
 it("uses and normalizes only the verified primary address", () => {

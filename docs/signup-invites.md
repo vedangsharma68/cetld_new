@@ -1,4 +1,15 @@
-# Invite-only registration and new businesses
+# Workspace invitations
+
+The Next app has open Clerk signup. An invitation grants membership in an
+existing workspace. Store the SHA-256 code digest, verified invitee email,
+expiration, and intended `workspace_id` in `signup_invites_v2`. The invitee
+opens `/invite?code=…` and signs in with the matching verified email.
+
+Legacy codes without a workspace return 404 and remain unconsumed. Issue a
+new workspace-scoped invitation when access to an existing workspace is
+intended. Expired, revoked, and cross-email invitations also return 404.
+
+# Legacy invite-only registration and new businesses
 
 The database is the enforcement boundary for password signup, first Google
 sign-in, and **every new workspace**, including direct REST and nested RPCs.

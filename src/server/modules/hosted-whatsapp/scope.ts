@@ -1,6 +1,7 @@
 import "server-only";
-import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { db } from "@/server/db/client";
+import { userIsNotBanned } from "@/server/lib/user-ban";
 import {
   customers,
   users,
@@ -62,11 +63,8 @@ export async function currentWhatsAppRecipient(
           eq(workspaces.id, workspaceId),
           eq(users.id, recipient.ownerId),
           isNull(users.deletedAt),
-          or(
-            isNull(users.bannedUntil),
-            lte(users.bannedUntil, sql`clock_timestamp()`),
-          ),
-          sql`${users.emailVerifiedAt} is not null`,
+          isNotNull(users.emailVerifiedAt),
+          userIsNotBanned,
         ),
       )
       .for("share");

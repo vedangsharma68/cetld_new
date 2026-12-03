@@ -2,7 +2,17 @@ name: Next migration validation
 on:
   pull_request:
     branches: [main, repair/whatsapp-lazy-admission-20261122]
-    paths: ['src/**', 'tests/migration/**', 'package*.json', '*config*', 'scripts/migration/**', '.github/workflows/migration-next.yml']
+    paths:
+      - 'src/**'
+      - 'tests/migration/**'
+      - 'package*.json'
+      - '*config*'
+      - 'scripts/migration/**'
+      - 'migration-evidence/*.md'
+      - 'docs/auth.md'
+      - 'docs/signup-invites.md'
+      - '.env.example'
+      - '.github/workflows/migration-next.yml'
 permissions:
   contents: read
 jobs:
@@ -42,6 +52,8 @@ jobs:
       - run: npm run check:boundaries
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test
+      - name: Test Next routes, Clerk sync, and the populated database upgrade
+        run: npm test
       - run: npx playwright install --with-deps chromium
-      - run: python3 scripts/migration/ci-native-e2e.py
+      - name: Run native proofs and browser tests with synthetic Clerk sessions
+        run: python3 scripts/migration/ci-native-e2e.py

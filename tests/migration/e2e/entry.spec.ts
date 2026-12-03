@@ -42,6 +42,16 @@ test("signed-out customer route redirects and API401", async ({
     error: { code: "UNAUTHORIZED", requestId: expect.any(String) },
   });
 });
+test("dependency health requires a signed-in Clerk user", async ({
+  request,
+}) => {
+  const response = await request.get("/api/health");
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toMatchObject({
+    success: false,
+    error: { code: "UNAUTHORIZED" },
+  });
+});
 test("wrong-origin authenticated writes are rejected", async ({ request }) => {
   const response = await request.post("/api/v1/invites/accept", {
     headers: {

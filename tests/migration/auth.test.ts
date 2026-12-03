@@ -17,7 +17,6 @@ vi.mock("@/server/db/client", () => ({
 }));
 vi.mock("@/server/modules/auth/clerk-identity", () => ({
   syncClerkIdentity: sync,
-  verifiedPrimaryEmail: () => "test@example.test",
 }));
 
 import { getSessionUser, requireRole } from "@/server/lib/auth";

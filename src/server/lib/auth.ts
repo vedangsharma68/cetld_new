@@ -1,11 +1,12 @@
 import "server-only";
-import { auth, clerkClient } from "@clerk/nextjs/server";
+import { auth } from "@clerk/nextjs/server";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { users } from "@/server/db/schema";
 import { syncClerkIdentity } from "@/server/modules/auth/clerk-identity";
-import { fromClerkUser } from "@/server/modules/auth/clerk-user";
+import { getClerkIdentity } from "@/server/modules/auth/clerk-user";
 import { ForbiddenError, UnauthorizedError } from "./errors";
+import { userIsNotBanned } from "./user-ban";
 
 export type SessionUser = {
   id: string;
@@ -21,9 +22,7 @@ function findUser(clerkUserId: string) {
       role: users.role,
       active: sql<boolean>`${users.deletedAt} is null
         and ${users.emailVerifiedAt} is not null
-        and not ${users.clerkBanned}
-        and not ${users.clerkBanPending}
-        and (${users.bannedUntil} is null or ${users.bannedUntil} <= clock_timestamp())`,
+        and ${userIsNotBanned}`,
     })
     .from(users)
     .where(eq(users.clerkUserId, clerkUserId))
@@ -39,9 +38,8 @@ export async function getSessionUser({
   let [user] = await findUser(userId);
   if (!user || (user.active && refreshIdentity)) {
     // First sign-in may beat the webhook. Invite claims also need the current email.
-    const clerk = await clerkClient();
     try {
-      await syncClerkIdentity(fromClerkUser(await clerk.users.getUser(userId)));
+      await syncClerkIdentity(await getClerkIdentity(userId));
     } catch (error) {
       if (
         error &&

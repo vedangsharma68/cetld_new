@@ -21,6 +21,7 @@ import {
   whatsappEvents,
   whatsappReminderApprovals,
 } from "@/server/db/schema";
+import { userIsNotBanned } from "@/server/lib/user-ban";
 import { moneyString, moneyUnits } from "@/shared/schemas/exact-money";
 import { isSupportedCurrency } from "../../../../currency-contract.mjs";
 import { expectedAdmissionRevision } from "../../../../automation/whatsapp/admission-revision.mjs";
@@ -129,7 +130,7 @@ export async function hostedReminderIntent(
         eq(users.id, approval.ownerId),
         isNull(users.deletedAt),
         isNotNull(users.emailVerifiedAt),
-        sql`(${users.bannedUntil} is null or ${users.bannedUntil} <= clock_timestamp())`,
+        userIsNotBanned,
       ),
     )
     .where(

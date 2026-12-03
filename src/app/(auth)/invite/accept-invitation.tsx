@@ -31,12 +31,11 @@ export function AcceptInvitation({ code }: { code: string }) {
       }
       await queryClient.invalidateQueries({ queryKey: qk.workspaces.all });
       const { data } = (await response.json()) as {
-        data: { workspaceId: string | null };
+        data: { workspaceId: string };
       };
-      const query = data.workspaceId
-        ? "?" + new URLSearchParams({ workspaceId: data.workspaceId })
-        : "";
-      router.replace("/customers" + query);
+      router.replace(
+        "/customers?" + new URLSearchParams({ workspaceId: data.workspaceId }),
+      );
     } catch {
       setError("Unable to accept the invitation. Please try again.");
     } finally {

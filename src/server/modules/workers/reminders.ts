@@ -1,7 +1,8 @@
 import "server-only";
 import { and, asc, eq, isNotNull, lte, sql } from "drizzle-orm";
 import { invoices } from "@/server/db/schema/invoices";
-import { customers, workspaceSettings } from "@/server/db/schema";
+import { customers, users, workspaceSettings } from "@/server/db/schema";
+import { userIsNotBanned } from "@/server/lib/user-ban";
 import {
   buildReminderTemplate,
   matchesApprovedReminderTemplate,
@@ -176,10 +177,12 @@ async function invoiceError(
     ), false)`,
     })
     .from(invoices)
+    .innerJoin(users, eq(users.id, invoices.ownerId))
     .where(
       and(
         eq(invoices.workspaceId, occurrence.workspaceId),
         eq(invoices.id, occurrence.invoiceId),
+        userIsNotBanned,
       ),
     )
     // A share lock conflicts with ordinary payment, cancellation and invoice
