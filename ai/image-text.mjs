@@ -11,7 +11,8 @@ const MAX_PIXELS = 12_000_000;
 const MAX_TEXT_CHARS = 100_000;
 const FIELD_CONFIDENCE_CAP = 0.69;
 const MODEL_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../vendor/tessdata');
-const require = createRequire(import.meta.url);
+// Keep this as a Node resolver so the bundled worker gets a real file path.
+const resolveOcrPackage = createRequire(path.resolve("package.json")).resolve;
 const DEFAULT_OCR_TIMEOUT_MS = 16_000;
 const OCR_WORKER_IDLE_MS = 30_000;
 const UNCERTAIN_FIELDS = [
@@ -25,7 +26,7 @@ let idleWorkerTimer;
 let ocrQueue = Promise.resolve();
 
 async function assertOcrAssets() {
-  const coreDirectory = path.dirname(require.resolve('tesseract.js-core/package.json'));
+  const coreDirectory = path.dirname(resolveOcrPackage('tesseract.js-core/package.json'));
   await access(path.join(coreDirectory, 'tesseract-core-relaxedsimd.wasm'));
   try {
     await access(path.join(MODEL_PATH, 'eng.traineddata'));
