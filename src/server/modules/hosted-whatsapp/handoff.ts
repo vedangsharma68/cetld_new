@@ -27,6 +27,11 @@ import { lockWhatsAppPhone, type HostedTx } from "./scope";
 
 type Job = typeof whatsappDeliveries.$inferSelect;
 type Account = typeof whatsappAccounts.$inferSelect;
+type Intent = Pick<
+  Job,
+  "recipientId" | "invoiceId" | "consentEventId" | "frame"
+>;
+type HandoffDecision = { intent: Intent } | { blocked: string } | null;
 const handoffLeaseMs = 40_000;
 
 async function rebuildIntent(
@@ -35,10 +40,11 @@ async function rebuildIntent(
   job: Job,
   lanes: HostedLanes,
   secret: string,
-) {
+): Promise<HandoffDecision> {
   if (job.kind === "reminder") {
-    if (!lanes.reminders || !job.reminderApprovalId || !job.invoiceId)
-      return null;
+    if (!lanes.reminders) return null;
+    if (!job.reminderApprovalId || !job.invoiceId)
+      return { blocked: "REMINDER_APPROVAL_UNAVAILABLE" };
     const [approval] = await tx
       .select()
       .from(whatsappReminderApprovals)
@@ -53,18 +59,20 @@ async function rebuildIntent(
         ),
       )
       .for("share");
-    if (!approval) return null;
+    if (!approval) return { blocked: "REMINDER_APPROVAL_UNAVAILABLE" };
     const intent = await hostedReminderIntent(tx, account, approval);
-    return (
-      intent && {
-        ...intent,
-        recipientId: approval.recipientId,
-        invoiceId: approval.invoiceId,
-      }
-    );
+    return intent
+      ? {
+          intent: {
+            ...intent,
+            recipientId: approval.recipientId,
+            invoiceId: approval.invoiceId,
+          },
+        }
+      : { blocked: "REMINDER_NO_LONGER_ELIGIBLE" };
   }
 
-  if (!job.sourceEventId) return null;
+  if (!job.sourceEventId) return { blocked: "REPLY_SOURCE_UNAVAILABLE" };
   const [event] = await tx
     .select()
     .from(whatsappEvents)
@@ -78,11 +86,20 @@ async function rebuildIntent(
         eq(whatsappEvents.state, "applied"),
       ),
     );
-  if (!event || !(event.ownerReview ? lanes.owner : lanes.service)) return null;
+  if (!event) return { blocked: "REPLY_SOURCE_UNAVAILABLE" };
+  if (!(event.ownerReview ? lanes.owner : lanes.service)) return null;
   await lockWhatsAppPhone(tx, account.id, event.phone);
-  return event.ownerReview
-    ? currentHostedOwnerReply(tx, account, event, secret)
-    : liveCustomerStatus(tx, account, event);
+  if (event.ownerReview) {
+    if (
+      !event.reviewExpiresAt ||
+      event.reviewExpiresAt <= (await hostedClock(tx))
+    )
+      return { blocked: "OWNER_REVIEW_EXPIRED" };
+    const intent = await currentHostedOwnerReply(tx, account, event, secret);
+    return intent ? { intent } : { blocked: "OWNER_REVIEW_NO_LONGER_ELIGIBLE" };
+  }
+  const intent = await liveCustomerStatus(tx, account, event);
+  return intent ? { intent } : { blocked: "INVOICE_REPLY_NO_LONGER_ELIGIBLE" };
 }
 
 // Internal ledger boundary. The hosted worker has no enabled transport and
@@ -122,22 +139,38 @@ export async function reserveHostedDelivery(
 
     // Rebuild under the account, recipient and invoice locks before locking
     // the delivery. STOP and invoice mutations use the same ordered fences.
-    const intent = await rebuildIntent(
+    const decision = await rebuildIntent(
       tx,
       account,
       job,
       lanes,
       config.appSecret,
     );
-    if (
-      !intent ||
-      intent.recipientId !== job.recipientId ||
-      intent.invoiceId !== job.invoiceId ||
-      intent.consentEventId !== job.consentEventId ||
-      intent.frame !== job.frame ||
-      hostedFrameDigest(intent.frame) !== job.frameDigest
-    )
+    if (!decision) return null;
+    const currentJob = and(
+      scope,
+      eq(whatsappDeliveries.accountId, job.accountId),
+      eq(whatsappDeliveries.recipientId, job.recipientId),
+      eq(whatsappDeliveries.consentEventId, job.consentEventId),
+      eq(whatsappDeliveries.frame, job.frame),
+      eq(whatsappDeliveries.frameDigest, job.frameDigest),
+      eq(whatsappDeliveries.attempts, job.attempts),
+      eq(whatsappDeliveries.kind, job.kind),
+      sql`${whatsappDeliveries.invoiceId} is not distinct from ${job.invoiceId}::uuid`,
+      sql`${whatsappDeliveries.sourceEventId} is not distinct from ${job.sourceEventId}::uuid`,
+      sql`${whatsappDeliveries.reminderApprovalId} is not distinct from ${job.reminderApprovalId}::uuid`,
+    );
+    const blocked =
+      "blocked" in decision
+        ? decision.blocked
+        : changedIntent(job, decision.intent);
+    if (blocked) {
+      await tx
+        .update(whatsappDeliveries)
+        .set({ state: "blocked", resultCode: blocked })
+        .where(currentJob);
       return null;
+    }
     const now = await hostedClock(tx);
     const [reserved] = await tx
       .update(whatsappDeliveries)
@@ -147,22 +180,20 @@ export async function reserveHostedDelivery(
         attempts: job.attempts + 1,
         leaseUntil: new Date(now.getTime() + handoffLeaseMs),
       })
-      .where(
-        and(
-          scope,
-          eq(whatsappDeliveries.accountId, job.accountId),
-          eq(whatsappDeliveries.recipientId, job.recipientId),
-          eq(whatsappDeliveries.consentEventId, job.consentEventId),
-          eq(whatsappDeliveries.frame, job.frame),
-          eq(whatsappDeliveries.frameDigest, job.frameDigest),
-          eq(whatsappDeliveries.attempts, job.attempts),
-          eq(whatsappDeliveries.kind, job.kind),
-          sql`${whatsappDeliveries.invoiceId} is not distinct from ${job.invoiceId}::uuid`,
-          sql`${whatsappDeliveries.sourceEventId} is not distinct from ${job.sourceEventId}::uuid`,
-          sql`${whatsappDeliveries.reminderApprovalId} is not distinct from ${job.reminderApprovalId}::uuid`,
-        ),
-      )
+      .where(currentJob)
       .returning();
     return reserved ?? null;
   });
+}
+
+function changedIntent(job: Job, intent: Intent) {
+  if (hostedFrameDigest(job.frame) !== job.frameDigest)
+    return "FRAME_DIGEST_CHANGED";
+  if (intent.recipientId !== job.recipientId) return "RECIPIENT_CHANGED";
+  if (intent.consentEventId !== job.consentEventId) return "CONSENT_CHANGED";
+  if (intent.invoiceId !== job.invoiceId || intent.frame !== job.frame)
+    return job.invoiceId
+      ? "INVOICE_FRAME_CHANGED"
+      : "OWNER_REVIEW_FRAME_CHANGED";
+  return null;
 }

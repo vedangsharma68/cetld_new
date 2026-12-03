@@ -108,14 +108,14 @@ function amountFromLine(spans, labels, warnings, fieldName) {
 const integerDigits = String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)`;
 const amountDigits = String.raw`${integerDigits}(?:\.\d{1,2})?`;
 const moneyPrefix = String.raw`(?:INR|Rs\.?|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|[₹$€£])`;
-const gstComponents = ['cgst','sgst','igst','utgst'];
+export const gstComponents = Object.freeze(['cgst','sgst','igst','utgst']);
 const taxRate = String.raw`(?:@? *\d{1,3}(?:[.,]\d{1,4})? *%|\( *\d{1,3}(?:[.,]\d{1,4})? *% *\))`;
 const moneyPattern = new RegExp(String.raw`^(?:${moneyPrefix} *)?(-?${integerDigits}(?:\.\d{1,2}|,\d{2})?)(?: *(?:INR|Rs\.?|₹))?$`, 'i');
 const totalLabels = ['grand total', 'invoice total', 'net total', 'net payable', 'total'];
 const dueLabels = ['amount due', 'total due', 'outstanding', 'outstanding amount'];
 const subtotalLabels = ['subtotal','sub total','taxable','taxable subtotal','taxable value','taxable amount','total taxable value','total taxable amount'];
-const aggregateTaxLabels = ['gst','sales tax','tax','vat','tax amount','gst amount','tax total','gst total',
-  'total tax','total tax amount','total gst','total gst amount'];
+export const aggregateTaxLabels = Object.freeze(['gst','sales tax','tax','vat','tax amount','gst amount','tax total','gst total',
+  'total tax','total tax amount','total gst','total gst amount']);
 const taxLabels = [...gstComponents,...aggregateTaxLabels].sort((a,b)=>b.length-a.length).join('|');
 const summaryLabels = [...totalLabels,...subtotalLabels,...gstComponents,...aggregateTaxLabels];
 const labelOnly = new RegExp(`^(${[...summaryLabels].sort((a,b)=>b.length-a.length).join('|')})(?: ${taxRate})?(?= |[:|₹$€£]|$)`,'i');

@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   and,
   asc,
@@ -48,7 +49,9 @@ type Event = typeof whatsappEvents.$inferSelect;
 const earlier = alias(whatsappEvents, "earlier_event");
 const leaseMs = 40_000;
 const maxAttempts = 4;
+const mediaPausePollMs = 250;
 const due = () => sql`clock_timestamp()`;
+class HostedMediaPaused extends Error {}
 
 async function recover(tx: HostedTx) {
   const expired = await tx
@@ -295,6 +298,61 @@ async function complete(
   return !!released;
 }
 
+function deferPausedLease(tx: HostedTx, lease: Event) {
+  return complete(tx, lease, "pending", "LANE_PAUSED", {
+    attempts: lease.attempts - 1,
+  });
+}
+
+async function readMediaWhileEnabled(
+  database: Database,
+  config: HostedWorkerConfig,
+  lease: Event,
+  phoneNumberId: string,
+  fetcher: typeof fetch,
+) {
+  if (!config.mediaAccess) return null;
+  const cancellation = new AbortController();
+  const finished = new AbortController();
+  const check = async () => {
+    cancellation.signal.throwIfAborted();
+    const enabled = await database.transaction(
+      async (tx) =>
+        hostedLanes(config, await hostedWorkerControl(tx, false)).media,
+    );
+    if (!enabled) cancellation.abort(new HostedMediaPaused());
+    cancellation.signal.throwIfAborted();
+  };
+  const monitor = (async () => {
+    try {
+      while (!finished.signal.aborted) {
+        await delay(mediaPausePollMs, undefined, { signal: finished.signal });
+        await check();
+      }
+    } catch (error) {
+      if (!finished.signal.aborted) cancellation.abort(error);
+    }
+  })();
+  try {
+    return await readHostedMedia(
+      lease,
+      phoneNumberId,
+      config.mediaAccess,
+      fetcher,
+      {
+        signal: cancellation.signal,
+        check,
+      },
+    );
+  } catch (error) {
+    cancellation.signal.throwIfAborted();
+    throw error;
+  } finally {
+    finished.abort();
+    await monitor;
+  }
+}
+
 export async function runHostedWhatsAppTick(
   database: Database,
   config: HostedWorkerConfig,
@@ -332,15 +390,15 @@ export async function runHostedWhatsAppTick(
     }
     try {
       if (claimed.download) downloaded = true;
-      const media =
-        claimed.download && config.mediaAccess
-          ? await readHostedMedia(
-              lease,
-              claimed.account.phoneNumberId,
-              config.mediaAccess,
-              fetcher,
-            )
-          : null;
+      const media = claimed.download
+        ? await readMediaWhileEnabled(
+            database,
+            config,
+            lease,
+            claimed.account.phoneNumberId,
+            fetcher,
+          )
+        : null;
       const result = await database.transaction(async (tx) => {
         const lanes = hostedLanes(config, await hostedWorkerControl(tx));
         const [event] = await tx
@@ -351,9 +409,7 @@ export async function runHostedWhatsAppTick(
         if (!event) return "deferred" as const;
         const account = await accountFor(tx, event);
         const defer = async () => {
-          await complete(tx, lease, "pending", "LANE_PAUSED", {
-            attempts: lease.attempts - 1,
-          });
+          await deferPausedLease(tx, lease);
           return "deferred" as const;
         };
         if (!lanes.worker) return defer();
@@ -431,7 +487,14 @@ export async function runHostedWhatsAppTick(
       const retryable =
         !(error instanceof HostedMediaFailure) || error.retryable;
       const retry = retryable && lease.attempts < maxAttempts;
-      await database.transaction(async (tx) => {
+      const result = await database.transaction(async (tx) => {
+        if (claimed.download) {
+          const lanes = hostedLanes(config, await hostedWorkerControl(tx));
+          if (error instanceof HostedMediaPaused || !lanes.media) {
+            await deferPausedLease(tx, lease);
+            return "deferred";
+          }
+        }
         await complete(
           tx,
           lease,
@@ -444,8 +507,9 @@ export async function runHostedWhatsAppTick(
             ),
           },
         );
+        return retry ? "deferred" : "held";
       });
-      counts[retry ? "deferred" : "held"]++;
+      counts[result]++;
     }
   }
   if (

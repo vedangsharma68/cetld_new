@@ -363,6 +363,7 @@ export const whatsappDeliveries = hostedWhatsAppSchema
       frame: text().notNull(),
       frameDigest: text("frame_digest").notNull(),
       admissionRevision: text("admission_revision").notNull(),
+      resultCode: text("result_code"),
       availableAt: time("available_at")
         .notNull()
         .default(sql`clock_timestamp()`),

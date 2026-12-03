@@ -140,6 +140,8 @@ async function acceptedReference(
 const reviewConfirmed =
   "Invoice review confirmed. The invoice is awaiting save.";
 const reviewCanceled = "Invoice review canceled.";
+const quoteInstruction = "\nQuote this message when replying by text.";
+const editPrompts = Object.values(OFFLINE_EDIT_PROMPTS);
 
 function renderOwnerFrame(
   event: Event,
@@ -148,7 +150,7 @@ function renderOwnerFrame(
   secret: string,
   message?: string,
 ) {
-  const { replyText, replyButtons } = message
+  const { replyText: rendered, replyButtons } = message
     ? { replyText: message, replyButtons: [] }
     : renderFixtureReview({
         id: event.id,
@@ -158,6 +160,10 @@ function renderOwnerFrame(
         secret,
         draft: review.draft,
       });
+  const needsQuote = message
+    ? editPrompts.includes(message)
+    : !replyButtons.length;
+  const replyText = needsQuote ? rendered + quoteInstruction : rendered;
   const payload = hostedPayload(
     event.phone,
     replyButtons.length
@@ -309,7 +315,12 @@ export async function stageHostedOwnerReview(
     if (
       resolveOfflineReview(review.draft).stage !== "proposal" ||
       review.draft.exactMoney !== true ||
-      !visibleFixtureReview(review.draft, review.replyBody)
+      !visibleFixtureReview(
+        review.draft,
+        review.replyBody.endsWith(quoteInstruction)
+          ? review.replyBody.slice(0, -quoteInstruction.length)
+          : review.replyBody,
+      )
     )
       return false;
     return publishReview(
@@ -414,13 +425,15 @@ export async function currentHostedOwnerReply(
     ? [reviewConfirmed]
     : review.draft.stage === "canceled"
       ? [reviewCanceled, OFFLINE_SUPPLIER_REPLY]
-      : Object.values(OFFLINE_EDIT_PROMPTS);
+      : editPrompts;
   const rendered =
     standard.replyText === review.replyBody
       ? standard
-      : canned.includes(review.replyBody)
-        ? renderOwnerFrame(event, review, expiresAt, secret, review.replyBody)
-        : null;
+      : canned
+          .map((reply) =>
+            renderOwnerFrame(event, review, expiresAt, secret, reply),
+          )
+          .find((reply) => reply.replyText === review.replyBody);
   if (
     !rendered ||
     JSON.stringify(rendered.replyButtons.map(({ id }) => id)) !==

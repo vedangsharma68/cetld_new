@@ -708,6 +708,22 @@ it("holds printed decimals when the source cannot distinguish amounts", async ()
     total: { value: null },
     unresolvedFields: ["total"],
   });
+  const aggregate = "Sales Tax: INR 90071992547409.91";
+  const components = "CGST: INR 45035996273704.95\nSGST: INR 45035996273704.96";
+  expect(
+    preservePrintedMoney({
+      tax: total,
+      printedEvidence: { tax: `${components}\n${aggregate}` },
+    }),
+  ).toMatchObject({ tax: { value: "90071992547409.91" } });
+  expect(
+    preservePrintedMoney({
+      tax: total,
+      printedEvidence: {
+        tax: `${components}\n${aggregate.replace(/91$/, "90")}`,
+      },
+    }),
+  ).toMatchObject({ tax: { value: null }, unresolvedFields: ["tax"] });
   expect(
     preservePrintedMoney({
       total: { value: 12, confidence: 0.99 },
@@ -749,31 +765,46 @@ it("holds printed decimals when the source cannot distinguish amounts", async ()
     stage: "incomplete",
     invoice: { total: null },
   });
-  const gst = await extractInvoiceOffline({
-    bytes: documentWithText(
-      [
-        "Invoice No: GST-1200",
-        "Invoice Date: 2026-01-01",
-        "Bill To: Synthetic",
-        "Currency: INR",
-        "Subtotal: INR 1000.00",
-        "CGST: INR 90.00",
-        "SGST: INR 90.00",
-        "Total Tax: INR 180.00",
-        "Total: INR 1180.00",
-      ].join("\n"),
-    ),
-    mimeType: "application/pdf",
-  });
+  const extractGst = (label: string, component = "90.00") =>
+    extractInvoiceOffline({
+      bytes: documentWithText(
+        [
+          "Invoice No: GST-1200",
+          "Invoice Date: 2026-01-01",
+          "Bill To: Synthetic",
+          "Currency: INR",
+          "Subtotal: INR 1000.00",
+          "CGST: INR 90.00",
+          `SGST: INR ${component}`,
+          `${label}: INR 180.00`,
+          "Total: INR 1180.00",
+        ].join("\n"),
+      ),
+      mimeType: "application/pdf",
+    });
+  for (const label of [
+    "Sales Tax",
+    "Total Tax",
+    "GST Total",
+    "Total GST Amount",
+  ]) {
+    const gst = await extractGst(label);
+    expect(
+      correctOfflineReview(
+        offlineReviewDraft(preservePrintedMoney(gst), "gst-aggregate", {
+          exactMoney: true,
+        }),
+        "Issued by me",
+        { messageId: "synthetic-direction", parseCorrection: () => null },
+      ),
+    ).toMatchObject({ stage: "proposal", invoice: { tax: 180, total: 1180 } });
+  }
   expect(
-    correctOfflineReview(
-      offlineReviewDraft(preservePrintedMoney(gst), "gst-aggregate", {
-        exactMoney: true,
-      }),
-      "Issued by me",
-      { messageId: "synthetic-direction", parseCorrection: () => null },
-    ),
-  ).toMatchObject({ stage: "proposal", invoice: { tax: 180, total: 1180 } });
+    preservePrintedMoney(await extractGst("Sales Tax", "90.01")),
+  ).toMatchObject({
+    tax: { value: null },
+    unresolvedFields: expect.arrayContaining(["tax"]),
+  });
 });
 
 it("commits scoped hosted intake before acknowledging and holds unsafe deliveries", async () => {
@@ -1086,15 +1117,25 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
       workspace.id,
       id,
     );
+  const extraJob = async () => {
+    const message = query();
+    expect((await postWebhook(request({ messages: [message] }))).status).toBe(
+      200,
+    );
+    await tick();
+    return (await jobFor((await find(message.id))[0]!.id))!;
+  };
+  const tampered = await extraJob();
   await db
     .update(whatsappDeliveries)
-    .set({ frame: queued.frame + " " })
-    .where(eq(whatsappDeliveries.id, queued.id));
-  expect(await reserve()).toBeNull();
-  await db
-    .update(whatsappDeliveries)
-    .set({ frame: queued.frame })
-    .where(eq(whatsappDeliveries.id, queued.id));
+    .set({ frame: tampered.frame + " " })
+    .where(eq(whatsappDeliveries.id, tampered.id));
+  expect(await reserve(tampered.id)).toBeNull();
+  expect(await jobFor(tampered.sourceEventId!)).toMatchObject({
+    state: "blocked",
+    resultCode: "FRAME_DIGEST_CHANGED",
+    attempts: 0,
+  });
   await db
     .update(whatsappAccounts)
     .set({ intakeEnabled: false })
@@ -1104,11 +1145,17 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     .update(whatsappAccounts)
     .set({ intakeEnabled: true })
     .where(eq(whatsappAccounts.id, bound!.id));
+  const stale = await extraJob();
   await db
     .update(invoices)
     .set({ amount: "90071992547409.90" })
     .where(eq(invoices.id, invoice.id));
-  expect(await reserve()).toBeNull();
+  expect(await reserve(stale.id)).toBeNull();
+  expect(await jobFor(stale.sourceEventId!)).toMatchObject({
+    state: "blocked",
+    resultCode: "INVOICE_FRAME_CHANGED",
+    attempts: 0,
+  });
   await db
     .update(invoices)
     .set({ amount: "90071992547409.91" })
@@ -1140,11 +1187,15 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     .update(whatsappWorkerControl)
     .set({ admissionRevision: expectedAdmissionRevision })
     .where(eq(whatsappWorkerControl.id, 1));
+  const outdatedBinding = await extraJob();
   await db
     .update(customers)
     .set({ phone: "+12025550146" })
     .where(eq(customers.id, customer.id));
-  expect(await reserve()).toBeNull();
+  expect(await reserve(outdatedBinding.id)).toBeNull();
+  expect(await jobFor(outdatedBinding.sourceEventId!)).toMatchObject({
+    state: "blocked",
+  });
   await db
     .update(customers)
     .set({ phone: customerPhone })
@@ -1293,6 +1344,30 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
   expect((await find(blocked.id))[0]!.state).toBe("held");
   await tick();
   expect(await jobFor((await find(blocked.id))[0]!.id)).toBeUndefined();
+
+  const overflowStop = textMessage(customerPhone, "STOP");
+  const filler = query(invoice.invoiceNumber, "+12025550147");
+  const overflow = { messages: [...Array(100).fill(filler), overflowStop] };
+  let chunks = 0;
+  const failFirstChunk = createHostedWhatsAppWebhook(
+    (run) =>
+      appDb.transaction(async (tx) => {
+        const result = await run(tx);
+        if (++chunks === 1) throw new Error("Synthetic chunk rollback");
+        return result;
+      }),
+    { appSecret: callbackSecret, verifyToken },
+  );
+  expect((await failFirstChunk(request(overflow))).status).toBe(503);
+  expect(chunks).toBe(2);
+  expect(await find(filler.id)).toEqual([]);
+  expect((await find(overflowStop.id))[0]).toMatchObject({
+    state: "applied",
+    resultCode: "STOP_RECORDED",
+  });
+  expect((await postWebhook(request(overflow))).status).toBe(200);
+  expect(await find(overflowStop.id)).toHaveLength(1);
+  expect(await find(filler.id)).toHaveLength(1);
   expect(network).not.toHaveBeenCalled();
 }, 25_000);
 
@@ -1531,6 +1606,37 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   await pause({ workerPaused: false });
   await db
     .update(whatsappEvents)
+    .set({ attempts: 3 })
+    .where(eq(whatsappEvents.id, (await event(reviewPhoto.id)).id));
+  const aborted = vi.fn();
+  graph.mockImplementationOnce(async (_url, init) => {
+    return new Promise<Response>((_, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener(
+        "abort",
+        () => {
+          aborted();
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    });
+  });
+  const inFlightMedia = run();
+  await vi.waitFor(() => expect(graph).toHaveBeenCalledTimes(1));
+  await pause({ mediaPaused: true });
+  expect(await inFlightMedia).toMatchObject({ deferred: 1, held: 0 });
+  expect(aborted).toHaveBeenCalledOnce();
+  expect(await event(reviewPhoto.id)).toMatchObject({
+    state: "pending",
+    attempts: 3,
+    leaseToken: null,
+    resultCode: "LANE_PAUSED",
+  });
+  graph.mockClear();
+  await pause({ mediaPaused: false });
+  await db
+    .update(whatsappEvents)
     .set({
       state: "processing",
       attempts: 1,
@@ -1633,11 +1739,30 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   expect(await job(unquoted.id)).toBeUndefined();
   expect(await job(staleQuote.id)).toBeUndefined();
   expect(await job(delayed.id)).toBeUndefined();
+  const [editDate] = JSON.parse(
+    (await job(direction.id))!.frame,
+  ).interactive.action.sections[0].rows.filter(
+    ({ title }: { title: string }) => title === "Edit date",
+  );
+  const edit = {
+    id: randomUUID(),
+    from: person.slice(1),
+    timestamp: String(Math.floor(Date.now() / 1000)),
+    type: "interactive",
+    context: { id: "wamid.synthetic-owner-direction" },
+    interactive: { type: "list_reply", list_reply: editDate },
+  };
+  await post(edit);
+  await run();
+  expect((await job(edit.id))?.frame).toContain(
+    "Quote this message when replying by text.",
+  );
+  await accept(edit.id, "wamid.synthetic-owner-edit");
   const correction = text(
     person,
     "Set invoice date to 2025-11-02",
     4,
-    "wamid.synthetic-owner-direction",
+    "wamid.synthetic-owner-edit",
   );
   await post(correction);
   await run();
@@ -1657,6 +1782,23 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
     confirmed: true,
     draft: { exactMoney: true },
   });
+  await db
+    .update(whatsappEvents)
+    .set({ reviewExpiresAt: past })
+    .where(eq(whatsappEvents.id, (await event(confirmed.id)).id));
+  expect(
+    await reserveHostedDelivery(
+      appDb,
+      hostedWorkerConfig(process.env)!,
+      space.id,
+      (await job(confirmed.id))!.id,
+    ),
+  ).toBeNull();
+  expect(await job(confirmed.id)).toMatchObject({
+    state: "blocked",
+    resultCode: "OWNER_REVIEW_EXPIRED",
+    attempts: 0,
+  });
   const replacement = photo(6);
   await post(replacement);
   await run();
@@ -1666,6 +1808,40 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   await run();
   expect((await event(replacement.id)).state).toBe("held");
   expect(graph).toHaveBeenCalledTimes(3);
+
+  const fallbackPhoto = photo(7);
+  await post(fallbackPhoto);
+  const shortReview = (await event(confirmed.id)).ownerReview!;
+  await db
+    .update(whatsappEvents)
+    .set({
+      ownerReview: {
+        ...shortReview,
+        draft: {
+          ...shortReview.draft,
+          invoice: {
+            ...shortReview.draft.invoice,
+            lineItems: Array.from({ length: 25 }, () => ({
+              description:
+                "Synthetic service with a long description for this invoice",
+            })),
+          },
+        },
+        confirmed: false,
+      },
+      reviewExpiresAt: new Date(Date.now() + 600_000),
+    })
+    .where(eq(whatsappEvents.id, (await event(fallbackPhoto.id)).id));
+  await run();
+  expect(JSON.parse((await job(fallbackPhoto.id))!.frame)).toMatchObject({
+    type: "text",
+    text: {
+      body: expect.stringContaining(
+        "Quote this message when replying by text.",
+      ),
+    },
+  });
+  await accept(fallbackPhoto.id, "wamid.synthetic-owner-fallback");
 
   const approve = async (number: string, invalid = false) => {
     const [clock] = await db.execute<{ now: Date | string }>(

@@ -1,6 +1,10 @@
 import "server-only";
 import { INVOICE_MONEY_NUMBER_LIMIT } from "../../../../ai/invoice-ops.mjs";
 import {
+  aggregateTaxLabels,
+  gstComponents,
+} from "../../../../ai/image-text.mjs";
+import {
   exactMoneySchema,
   moneyString,
   moneyUnits,
@@ -13,7 +17,7 @@ const fieldLabels = {
   total: "grand total|invoice total|net total|net payable|total|bill amount",
   subtotal:
     "sub\\s*total|taxable subtotal|taxable amount|total taxable value|taxable value|taxable",
-  tax: "(?:total )?(?:tax|gst|igst|cgst|sgst|utgst|vat)(?: amount| total)?",
+  tax: `${aggregateTaxLabels.join("|")}|(?:total\\s+)?(?:${gstComponents.join("|")})(?:\\s+(?:amount|total))?`,
   outstandingAmount:
     "(?:outstanding|balance)(?: amount| due)?|amount due|total due",
 };
@@ -49,6 +53,44 @@ export function printedDecimal(raw: string) {
   }
 }
 
+const taxRow = new RegExp(
+  `^\\s*(${fieldLabels.tax.replaceAll(" ", "\\s+")})(?:\\s*\\(?\\s*@?\\s*\\d{1,3}(?:[.,]\\d+)?\\s*%\\s*\\)?)?\\s*[:|]?\\s*(?:(?:[A-Z]{3}|Rs\\.?|₹|[$€£])\\s*)?([\\d,.]+)(?:\\s*(?:INR|Rs\\.?|₹))?\\s*$`,
+  "i",
+);
+
+function printedTaxEvidence(lines: string[]) {
+  const totals: (string | null)[] = [];
+  const components = new Map<string, string>();
+  for (const [index, line] of lines.entries()) {
+    const next = lines[index + 1];
+    const match =
+      taxRow.exec(line) ?? (next ? taxRow.exec(`${line} ${next}`) : null);
+    if (!match) continue;
+    const label = match[1].toLowerCase().replace(/\s+/g, " ");
+    const amount = printedDecimal(match[2]);
+    if (aggregateTaxLabels.includes(label)) totals.push(amount);
+    else {
+      const component = label.replace(/^total | (?:amount|total)$/g, "");
+      if (
+        !amount ||
+        (components.has(component) && components.get(component) !== amount)
+      )
+        return [null];
+      components.set(component, amount);
+    }
+  }
+  const values = [...components.values()];
+  if (!totals.length) return values.length > 1 ? [null] : values;
+  if (values.length && totals[0]) {
+    const componentSum = values.reduce(
+      (sum, value) => sum + moneyUnits(value),
+      0n,
+    );
+    if (componentSum !== moneyUnits(totals[0])) return [null];
+  }
+  return totals;
+}
+
 export function preservePrintedMoney(input: unknown) {
   if (!input || typeof input !== "object")
     throw new Error("Missing offline invoice extraction");
@@ -64,14 +106,12 @@ export function preservePrintedMoney(input: unknown) {
       "i",
     );
     const lines = (extracted.printedEvidence?.[field] ?? "").split("\n");
-    const aggregateTax = lines.filter((line) =>
-      /^\s*(?:total )?(?:tax|gst|vat)\b/i.test(line),
-    );
-    const evidence = (
-      field === "tax" && aggregateTax.length ? aggregateTax : lines
-    )
-      .map((line) => row.exec(line)?.[1])
-      .flatMap((token) => (token ? [printedDecimal(token)] : []));
+    const evidence =
+      field === "tax"
+        ? printedTaxEvidence(lines)
+        : lines
+            .map((line) => row.exec(line)?.[1])
+            .flatMap((token) => (token ? [printedDecimal(token)] : []));
     const exact = new Set(evidence);
     if (
       exact.size === 1 &&

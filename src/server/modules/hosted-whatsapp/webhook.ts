@@ -30,11 +30,11 @@ const rawMessage = z
 const providerNumber = z.string().regex(/^\d{1,32}$/);
 const envelope = z.object({
   object: z.literal("whatsapp_business_account"),
-  entry: z.array(z.unknown()).max(100),
+  entry: z.array(z.unknown()),
 });
 const entryShape = z.object({
   id: providerNumber,
-  changes: z.array(z.unknown()).max(100),
+  changes: z.array(z.unknown()),
 });
 const changeShape = z.object({ field: z.string(), value: z.unknown() });
 const callbackValue = z.object({
@@ -42,8 +42,9 @@ const callbackValue = z.object({
   messages: z.unknown().optional(),
   statuses: z.unknown().optional(),
 });
-const callbackItems = z.array(z.unknown()).max(100).default([]);
+const callbackItems = z.array(z.unknown()).default([]);
 const headers = { "Cache-Control": "no-store" };
+const transactionBatchSize = 100;
 class CallbackConflict extends Error {}
 
 type Account = typeof whatsappAccounts.$inferSelect;
@@ -251,6 +252,174 @@ async function persistStatus(
   });
 }
 
+type Callback = { wabaId: string; phoneId: string } & (
+  | { kind: "binding" }
+  | { kind: "message"; message: MetaMessage }
+  | { kind: "status"; observed: MetaStatus }
+);
+
+function callbackItemsFrom(events: z.infer<typeof envelope>) {
+  const items: Callback[] = [];
+  let invalid = false;
+  for (const entryInput of events.entry) {
+    const entry = entryShape.safeParse(entryInput);
+    if (!entry.success) {
+      invalid = true;
+      continue;
+    }
+    for (const changeInput of entry.data.changes) {
+      const change = changeShape.safeParse(changeInput);
+      if (!change.success) {
+        invalid = true;
+        continue;
+      }
+      if (change.data.field !== "messages") continue;
+      const value = callbackValue.safeParse(change.data.value);
+      if (!value.success) {
+        invalid = true;
+        continue;
+      }
+      const wabaId = entry.data.id;
+      const phoneId = value.data.metadata.phone_number_id;
+      const before = items.length;
+      const scoped = (fields: {
+        messages?: unknown[];
+        statuses?: unknown[];
+      }) => ({
+        object: events.object,
+        entry: [
+          {
+            id: wabaId,
+            changes: [
+              {
+                field: "messages",
+                value: { metadata: { phone_number_id: phoneId }, ...fields },
+              },
+            ],
+          },
+        ],
+      });
+      const messages = callbackItems.safeParse(value.data.messages);
+      const statuses = callbackItems.safeParse(value.data.statuses);
+      invalid ||= !messages.success || !statuses.success;
+      for (const input of messages.data ?? []) {
+        const raw = rawMessage.safeParse(input);
+        if (!raw.success) {
+          invalid = true;
+          continue;
+        }
+        const source = raw.data;
+        try {
+          const [message] = parseMetaMessages(
+            scoped({
+              messages: [
+                {
+                  ...source,
+                  timestamp:
+                    typeof source.timestamp === "string" &&
+                    /^[1-9]\d{0,9}$/.test(source.timestamp)
+                      ? source.timestamp
+                      : undefined,
+                },
+              ],
+            }),
+            phoneId,
+            wabaId,
+          );
+          if (!message) {
+            invalid = true;
+            continue;
+          }
+          const media = source[message.message_type];
+          const sha =
+            media && typeof media === "object" && "sha256" in media
+              ? media.sha256
+              : null;
+          items.push({
+            kind: "message",
+            wabaId,
+            phoneId,
+            message: {
+              ...message,
+              ...(typeof sha === "string" && sha.length <= 64
+                ? { media_sha256: sha }
+                : {}),
+            },
+          });
+        } catch {
+          invalid = true;
+        }
+      }
+      for (const input of statuses.data ?? []) {
+        if (!input || typeof input !== "object") {
+          invalid = true;
+          continue;
+        }
+        try {
+          const [observed] = parseMetaStatuses(
+            scoped({ statuses: [input] }),
+            phoneId,
+            wabaId,
+          );
+          if (observed)
+            items.push({ kind: "status", wabaId, phoneId, observed });
+          else invalid = true;
+        } catch {
+          invalid = true;
+        }
+      }
+      if (items.length === before)
+        items.push({ kind: "binding", wabaId, phoneId });
+    }
+  }
+  return { items, invalid };
+}
+
+async function persistCallbackBatch(tx: BatchTx, items: Callback[]) {
+  const [clock] = await tx.execute<{ now: Date | string }>(
+    sql`select clock_timestamp() as now`,
+  );
+  const now = new Date(clock.now);
+  const accounts = new Map<string, Account | null>();
+  let rejection = 0;
+  for (const event of items) {
+    const key = event.wabaId + ":" + event.phoneId;
+    let account = accounts.get(key);
+    if (account === undefined) {
+      [account] = await tx
+        .select()
+        .from(whatsappAccounts)
+        .where(
+          and(
+            eq(whatsappAccounts.wabaId, event.wabaId),
+            eq(whatsappAccounts.phoneNumberId, event.phoneId),
+            eq(whatsappAccounts.intakeEnabled, true),
+          ),
+        )
+        .for("share");
+      accounts.set(key, account ?? null);
+    }
+    if (!account) {
+      rejection = 503;
+      continue;
+    }
+    if (event.kind === "binding") continue;
+    try {
+      await tx.transaction((item) =>
+        event.kind === "message"
+          ? persistMessage(item, account, event.message, now)
+          : persistStatus(item, account, event.observed),
+      );
+    } catch (error) {
+      rejection = Math.max(
+        rejection,
+        error instanceof CallbackConflict ? 409 : 503,
+      );
+    }
+  }
+  return rejection;
+}
+
 export function createHostedWhatsAppWebhook(
   transaction: Transaction,
   { appSecret, verifyToken }: { appSecret: string; verifyToken: string },
@@ -291,170 +460,29 @@ export function createHostedWhatsAppWebhook(
       return response("Invalid webhook", 400);
     }
 
-    try {
-      const rejected = await transaction(async (tx) => {
-        const [clock] = await tx.execute<{ now: Date | string }>(
-          sql`select clock_timestamp() as now`,
+    // The signed raw-body limit bounds the request. Split database work so an
+    // oversized provider array does not discard valid items, including STOP.
+    const { items, invalid } = callbackItemsFrom(events);
+    let rejected = invalid ? 400 : 0;
+    for (
+      let offset = 0;
+      offset < items.length;
+      offset += transactionBatchSize
+    ) {
+      try {
+        const batch = items.slice(offset, offset + transactionBatchSize);
+        rejected = Math.max(
+          rejected,
+          await transaction((tx) => persistCallbackBatch(tx, batch)),
         );
-        const now = new Date(clock.now);
-        let rejection = 0;
-
-        const save = async (persist: (item: HostedTx) => Promise<void>) => {
-          try {
-            await tx.transaction(persist);
-          } catch (error) {
-            // One rejected item must not roll back a signed STOP or any
-            // other valid sibling. A partial callback is safe to replay.
-            rejection = Math.max(
-              rejection,
-              error instanceof CallbackConflict ? 409 : 503,
-            );
-          }
-        };
-        for (const entryInput of events.entry) {
-          const entry = entryShape.safeParse(entryInput);
-          if (!entry.success) {
-            rejection = Math.max(rejection, 400);
-            continue;
-          }
-          for (const changeInput of entry.data.changes) {
-            const change = changeShape.safeParse(changeInput);
-            if (!change.success) {
-              rejection = Math.max(rejection, 400);
-              continue;
-            }
-            if (change.data.field !== "messages") continue;
-            const value = callbackValue.safeParse(change.data.value);
-            if (!value.success) {
-              rejection = Math.max(rejection, 400);
-              continue;
-            }
-            const wabaId = entry.data.id;
-            const phoneId = value.data.metadata.phone_number_id;
-            const [account] = await tx
-              .select()
-              .from(whatsappAccounts)
-              .where(
-                and(
-                  eq(whatsappAccounts.wabaId, wabaId),
-                  eq(whatsappAccounts.phoneNumberId, phoneId),
-                  eq(whatsappAccounts.intakeEnabled, true),
-                ),
-              )
-              .for("share");
-            if (!account) {
-              rejection = Math.max(rejection, 503);
-              continue;
-            }
-
-            const scoped = (fields: {
-              messages?: unknown[];
-              statuses?: unknown[];
-            }) => ({
-              object: events.object,
-              entry: [
-                {
-                  id: wabaId,
-                  changes: [
-                    {
-                      field: "messages",
-                      value: {
-                        metadata: { phone_number_id: phoneId },
-                        ...fields,
-                      },
-                    },
-                  ],
-                },
-              ],
-            });
-            const messages = callbackItems.safeParse(value.data.messages);
-            const statuses = callbackItems.safeParse(value.data.statuses);
-            if (!messages.success || !statuses.success)
-              rejection = Math.max(rejection, 400);
-            for (const input of messages.data ?? []) {
-              const raw = rawMessage.safeParse(input);
-              if (!raw.success) {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              const source = raw.data;
-              let message;
-              try {
-                [message] = parseMetaMessages(
-                  scoped({
-                    messages: [
-                      {
-                        ...source,
-                        timestamp:
-                          typeof source.timestamp === "string" &&
-                          /^[1-9]\d{0,9}$/.test(source.timestamp)
-                            ? source.timestamp
-                            : undefined,
-                      },
-                    ],
-                  }),
-                  phoneId,
-                  wabaId,
-                );
-              } catch {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              if (!message) {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              const media = source[message.message_type];
-              const sha =
-                media && typeof media === "object" && "sha256" in media
-                  ? media.sha256
-                  : null;
-              await save((item) =>
-                persistMessage(
-                  item,
-                  account,
-                  {
-                    ...message,
-                    ...(typeof sha === "string" && sha.length <= 64
-                      ? { media_sha256: sha }
-                      : {}),
-                  },
-                  now,
-                ),
-              );
-            }
-            for (const input of statuses.data ?? []) {
-              if (!input || typeof input !== "object") {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              let status;
-              try {
-                [status] = parseMetaStatuses(
-                  scoped({ statuses: [input] }),
-                  phoneId,
-                  wabaId,
-                );
-              } catch {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              if (!status) {
-                rejection = Math.max(rejection, 400);
-                continue;
-              }
-              await save((item) => persistStatus(item, account, status));
-            }
-          }
-        }
-        return rejection;
-      });
-      if (rejected === 503) return response("Webhook unavailable", 503);
-      if (rejected === 409) return response("Callback identity conflict", 409);
-      if (rejected === 400) return response("Invalid webhook event", 400);
-      return Response.json({ received: true }, { headers });
-    } catch {
-      return response("Webhook unavailable", 503);
+      } catch {
+        // Other chunks can still commit. Retries deduplicate committed items.
+        rejected = 503;
+      }
     }
+    if (rejected === 503) return response("Webhook unavailable", 503);
+    if (rejected === 409) return response("Callback identity conflict", 409);
+    if (rejected === 400) return response("Invalid webhook event", 400);
+    return Response.json({ received: true }, { headers });
   };
 }

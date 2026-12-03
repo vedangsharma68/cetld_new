@@ -204,6 +204,13 @@
       "when": 1796286616878,
       "tag": "0028_hosted_whatsapp_handoff",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796292084544,
+      "tag": "0029_hosted_whatsapp_delivery_result",
+      "breakpoints": true
     }
   ]
 }

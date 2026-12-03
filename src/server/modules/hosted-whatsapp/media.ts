@@ -63,6 +63,7 @@ export async function readHostedMedia(
   phoneNumberId: string,
   access: MediaAccess,
   fetcher: typeof fetch,
+  cancellation: { signal: AbortSignal; check: () => Promise<void> },
 ): Promise<Pick<HostedOwnerReview, "draft" | "media">> {
   const {
     media_id: id,
@@ -85,9 +86,14 @@ export async function readHostedMedia(
     throw new HostedMediaFailure(false);
 
   const deadlineAt = Date.now() + 24_000;
-  const signal = AbortSignal.timeout(11_000);
+  const signal = AbortSignal.any([
+    cancellation.signal,
+    AbortSignal.timeout(11_000),
+  ]);
   const headers = { authorization: `Bearer ${access.token}` };
   async function get(target: URL) {
+    await cancellation.check();
+    signal.throwIfAborted();
     const response = await fetcher(target, {
       method: "GET",
       headers,
@@ -141,6 +147,7 @@ export async function readHostedMedia(
   )
     throw new HostedMediaFailure(false);
   const bytes = await boundedBody(response, maxBytes);
+  await cancellation.check();
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (
     bytes.length !== info.file_size ||
@@ -153,6 +160,7 @@ export async function readHostedMedia(
     bytes,
     mimeType,
     deadlineAt,
+    signal: cancellation.signal,
   });
   return {
     draft: offlineReviewDraft(preservePrintedMoney(extracted), event.id, {
