@@ -19,13 +19,13 @@ export type FixtureRecipient = typeof recipients.$inferSelect;
 type Scope = Pick<FixtureRecipient, "workspaceId"> & { recipientId: string };
 export const fixtureClock = sql`clock_timestamp()`;
 
-export async function verifiedFixtureOwner(
+export async function fixtureOwnerBinding(
   tx: WorkerTx,
   recipient: Pick<FixtureRecipient, "workspaceId" | "ownerId" | "verifiedAt">,
 ) {
-  if (!recipient.ownerId || !recipient.verifiedAt) return false;
+  if (!recipient.ownerId || !recipient.verifiedAt) return null;
   const [current] = await tx
-    .select({ id: users.id })
+    .select({ active: userIsNotBanned })
     .from(workspaces)
     .innerJoin(
       workspaceMembers,
@@ -41,12 +41,18 @@ export async function verifiedFixtureOwner(
         eq(workspaces.id, recipient.workspaceId),
         eq(workspaces.ownerId, recipient.ownerId),
         isNull(users.deletedAt),
-        userIsNotBanned,
         sql`${recipient.verifiedAt.toISOString()}::timestamptz <= ${fixtureClock}`,
       ),
     )
     .for("share");
-  return Boolean(current);
+  return current ?? null;
+}
+
+export async function verifiedFixtureOwner(
+  tx: WorkerTx,
+  recipient: Pick<FixtureRecipient, "workspaceId" | "ownerId" | "verifiedAt">,
+) {
+  return (await fixtureOwnerBinding(tx, recipient))?.active === true;
 }
 
 export async function fixtureCustomerMatches(

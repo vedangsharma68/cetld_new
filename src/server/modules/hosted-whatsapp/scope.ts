@@ -25,7 +25,7 @@ export async function lockWhatsAppPhone(
   );
 }
 
-export async function currentWhatsAppRecipient(
+export async function whatsAppRecipientBinding(
   tx: HostedTx,
   accountId: string,
   workspaceId: string,
@@ -47,7 +47,7 @@ export async function currentWhatsAppRecipient(
 
   if (recipient.ownerId) {
     const [owner] = await tx
-      .select({ id: users.id })
+      .select({ active: userIsNotBanned })
       .from(workspaces)
       .innerJoin(users, eq(users.id, workspaces.ownerId))
       .innerJoin(
@@ -64,11 +64,10 @@ export async function currentWhatsAppRecipient(
           eq(users.id, recipient.ownerId),
           isNull(users.deletedAt),
           isNotNull(users.emailVerifiedAt),
-          userIsNotBanned,
         ),
       )
       .for("share");
-    return owner ? recipient : null;
+    return owner ? { recipient, active: owner.active } : null;
   }
 
   const [customer] = await tx
@@ -82,5 +81,20 @@ export async function currentWhatsAppRecipient(
       ),
     )
     .for("share");
-  return customer ? recipient : null;
+  return customer ? { recipient, active: true } : null;
+}
+
+export async function currentWhatsAppRecipient(
+  tx: HostedTx,
+  accountId: string,
+  workspaceId: string,
+  phone: string,
+) {
+  const binding = await whatsAppRecipientBinding(
+    tx,
+    accountId,
+    workspaceId,
+    phone,
+  );
+  return binding?.active ? binding.recipient : null;
 }

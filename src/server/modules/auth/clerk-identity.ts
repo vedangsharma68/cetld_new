@@ -19,6 +19,20 @@ import { planBusinessCreation } from "../workspaces/business-create-plan";
 type IdentityChange = ClerkIdentity | { id: string; deleted: true };
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+async function saveIdentityVersion(
+  tx: Transaction,
+  clerkUserId: string,
+  updatedAtMs: number,
+) {
+  await tx
+    .insert(clerkIdentitySync)
+    .values({ clerkUserId, updatedAtMs })
+    .onConflictDoUpdate({
+      target: clerkIdentitySync.clerkUserId,
+      set: { updatedAtMs },
+    });
+}
+
 async function applyIdentity(
   tx: Transaction,
   identity: IdentityChange,
@@ -53,14 +67,20 @@ async function applyIdentity(
     .select({
       id: users.id,
       banned: users.clerkBanned,
+      email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
       webhookBanPending: users.clerkWebhookBanPending,
     })
     .from(users)
     .where(eq(users.clerkUserId, identity.id));
+  const identityChanged =
+    linked &&
+    (linked.banned !== identity.banned ||
+      (linked.emailVerifiedAt ? linked.email : null) !== identity.email);
   if (
     linked?.webhookBanPending ||
     (state?.updatedAtMs === identity.updatedAt &&
-      (deliveryId || (linked && linked.banned !== identity.banned)))
+      (deliveryId || identityChanged))
   ) {
     // Snapshots fetched before locking can share a version or predate a pending
     // ban. Confirm Clerk's current state under the lock before reconciling.
@@ -74,7 +94,8 @@ async function applyIdentity(
     } catch (error) {
       if (!deliveryId || !identity.banned || !linked) throw error;
 
-      // Commit the local block and leave the delivery open for retry.
+      // Commit the block with the signed version and leave the delivery open for retry.
+      await saveIdentityVersion(tx, identity.id, identity.updatedAt);
       await tx
         .update(users)
         .set({ clerkBanPending: true, clerkWebhookBanPending: true })
@@ -86,13 +107,7 @@ async function applyIdentity(
     }
   }
 
-  await tx
-    .insert(clerkIdentitySync)
-    .values({ clerkUserId: identity.id, updatedAtMs: identity.updatedAt })
-    .onConflictDoUpdate({
-      target: clerkIdentitySync.clerkUserId,
-      set: { updatedAtMs: identity.updatedAt },
-    });
+  await saveIdentityVersion(tx, identity.id, identity.updatedAt);
 
   if (identity.email) {
     await tx.execute(

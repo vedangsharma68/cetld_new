@@ -29,7 +29,7 @@ import {
   type InvoiceCommand,
 } from "./invoice-command";
 import { knownInvoiceReply } from "./invoice-context";
-import { suppressFixturePhone, verifiedFixtureOwner } from "./recipient-scope";
+import { fixtureOwnerBinding, suppressFixturePhone } from "./recipient-scope";
 import { isFixtureCorrection } from "./review-controls";
 import { outbox, recipients, retainedQueue } from "./schema";
 
@@ -129,12 +129,13 @@ async function acceptCallbacks(
     );
     const text =
       message.message_type === "text" ? message.message_text.trim() : "";
-    const owner = Boolean(
-      recipient && (await verifiedFixtureOwner(tx, recipient)),
-    );
-    // Bare cancel belongs to a verified owner review. STOP and other
-    // explicit opt-outs apply phone-wide, even before any binding exists.
-    const stop = isOptOut(text) && !(owner && /^cancel[.!\s]*$/i.test(text));
+    const ownerBinding =
+      recipient && (await fixtureOwnerBinding(tx, recipient));
+    const owner = ownerBinding?.active === true;
+    // A verified owner binding makes bare cancel ambiguous even during a ban.
+    // STOP and other explicit opt-outs apply phone-wide.
+    const stop =
+      isOptOut(text) && !(ownerBinding && /^cancel[.!\s]*$/i.test(text));
     if (stop)
       await suppressFixturePhone(
         tx,

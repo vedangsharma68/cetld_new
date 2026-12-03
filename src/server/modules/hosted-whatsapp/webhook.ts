@@ -19,8 +19,8 @@ import {
 import { hostedConsentCommand } from "./consent";
 import { BodyTooLarge, rawBody } from "../workers/whatsapp-webhook";
 import {
-  currentWhatsAppRecipient,
   lockWhatsAppPhone,
+  whatsAppRecipientBinding,
   type HostedTx,
 } from "./scope";
 
@@ -112,12 +112,13 @@ async function persistMessage(
 ) {
   const phone = message.sender_phone;
   await lockWhatsAppPhone(tx, account.id, phone);
-  const recipient = await currentWhatsAppRecipient(
+  const binding = await whatsAppRecipientBinding(
     tx,
     account.id,
     account.workspaceId,
     phone,
   );
+  const recipient = binding?.active ? binding.recipient : null;
   const timestamp = message.provider_timestamp
     ? new Date(message.provider_timestamp)
     : null;
@@ -126,12 +127,14 @@ async function persistMessage(
     timestamp <= now &&
     timestamp >= account.intakeSince &&
     timestamp.valueOf() > now.valueOf() - 86400000;
+  // A ban blocks owner actions without turning bare cancel into a phone opt-out.
   const stop =
     (!timestamp || (timestamp >= account.intakeSince && timestamp <= now)) &&
     ["text", "button"].includes(message.message_type) &&
     isOptOut(message.message_text) &&
     !(
-      recipient?.ownerId && /^cancel[.!\s]*$/i.test(message.message_text.trim())
+      binding?.recipient.ownerId &&
+      /^cancel[.!\s]*$/i.test(message.message_text.trim())
     );
   const consent =
     fresh &&
