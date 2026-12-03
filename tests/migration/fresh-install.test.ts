@@ -807,6 +807,45 @@ it("holds printed decimals when the source cannot distinguish amounts", async ()
   });
 });
 
+it("keeps the printed SGST and grand total from separate columns on one PDF row", async () => {
+  const extract = (sgst: string, delimiter: string) =>
+    extractInvoiceOffline({
+      bytes: documentWithText(
+        [
+          "Invoice No: GST-1200",
+          "Invoice Date: 2026-01-01",
+          "Bill To: Synthetic",
+          "Currency: INR",
+          "Subtotal: INR 1000.00",
+          "CGST: INR 90.00",
+          `SGST: INR ${sgst}${delimiter}Grand Total: INR 1180.00`,
+          "Total Tax: INR 180.00",
+        ].join("\n"),
+      ),
+      mimeType: "application/pdf",
+    });
+  for (const delimiter of [" | ", "   "]) {
+    const extracted = await extract("90.00", delimiter);
+    const draft = offlineReviewDraft(
+      preservePrintedMoney(extracted),
+      "gst-columns",
+      {
+        exactMoney: true,
+      },
+    );
+    expect(
+      correctOfflineReview(draft, "Issued by me", {
+        messageId: "synthetic-direction",
+        parseCorrection: () => null,
+      }),
+    ).toMatchObject({ stage: "proposal", invoice: { tax: 180, total: 1180 } });
+  }
+  expect(preservePrintedMoney(await extract("90.01", " | "))).toMatchObject({
+    tax: { value: null },
+    unresolvedFields: expect.arrayContaining(["tax"]),
+  });
+});
+
 it("commits scoped hosted intake before acknowledging and holds unsafe deliveries", async () => {
   const network = vi.fn(() => {
     throw new Error("Network disabled");

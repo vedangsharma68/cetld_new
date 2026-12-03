@@ -21,6 +21,13 @@ const fieldLabels = {
   outstandingAmount:
     "(?:outstanding|balance)(?: amount| due)?|amount due|total due",
 };
+const columnLabel = `(?:${Object.values(fieldLabels).join("|")}|currency(?: code)?)`;
+// Separate explicit neighbouring fields while keeping unlabelled columns
+// attached to the amount so they cannot be mistaken for valid evidence.
+const columnBoundary = new RegExp(
+  `[|;][\\t ]*(?=${columnLabel}\\b)|(?<=\\d)[\\t ]+(?=${columnLabel}[\\t ]*:)`,
+  "i",
+);
 type MonetaryField = keyof typeof fieldLabels;
 type Fact = { value: number | string | null; confidence: number };
 type ExtractionWithMoney = Partial<Record<MonetaryField, Fact>> & {
@@ -105,7 +112,9 @@ export function preservePrintedMoney(input: unknown) {
       `^\\s*(?:${label})(?:\\s*@?\\s*\\d{1,3}(?:[.,]\\d+)?\\s*%)?\\s*[:|]?\\s*(?:(?:[A-Z]{3}|Rs\\.?|₹|[$€£])\\s*)?([\\d,.]+)\\s*$`,
       "i",
     );
-    const lines = (extracted.printedEvidence?.[field] ?? "").split("\n");
+    const lines = (extracted.printedEvidence?.[field] ?? "")
+      .split("\n")
+      .flatMap((line) => line.split(columnBoundary));
     const evidence =
       field === "tax"
         ? printedTaxEvidence(lines)
