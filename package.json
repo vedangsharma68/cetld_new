@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:vercel-next": "tsx scripts/migration/build-vercel-next.ts",
     "start": "next start",
     "lint": "eslint src tests/migration scripts/migration --max-warnings=0",
     "format": "prettier --write src tests/migration",

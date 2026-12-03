@@ -8,11 +8,11 @@ import {
   whatsappDeliveries,
   whatsappEvents,
   whatsappRecipients,
-  whatsappSuppressions,
 } from "@/server/db/schema";
 import { expectedAdmissionRevision } from "../../../../automation/whatsapp/admission-revision.mjs";
 import { prepareWhatsAppDispatch } from "../../../../automation/whatsapp/private-dispatch.mjs";
 import { privateFieldKeys } from "../../../../ai/private-value-matcher.mjs";
+import { hostedConsentProof } from "./consent";
 import { fixtureCustomerInvoiceNumber } from "../workers/customer-status";
 import {
   currentWhatsAppRecipient,
@@ -38,7 +38,7 @@ const strength = { sent: 1, failed: 2, delivered: 3, read: 4 } as const;
 export const hostedFrameDigest = (frame: string) =>
   createHash("sha256").update(frame).digest("hex");
 
-function activeServiceWindow(account: Account, event: Event, now: Date) {
+export function activeServiceWindow(account: Account, event: Event, now: Date) {
   return (
     event.providerTimestamp &&
     event.providerTimestamp > new Date(now.valueOf() - serviceWindow) &&
@@ -49,17 +49,12 @@ function activeServiceWindow(account: Account, event: Event, now: Date) {
   );
 }
 
-async function liveCustomerStatus(
+export async function authorizedHostedService(
   tx: HostedTx,
   account: Account,
   event: Event,
 ) {
-  const text = event.payload.message_text;
-  const number =
-    typeof text === "string" && event.payload.message_type === "text"
-      ? fixtureCustomerInvoiceNumber(text.trim())
-      : null;
-  if (!number || !event.recipientId) return null;
+  if (!event.recipientId) return null;
   const [clock] = await tx.execute<{ now: Date | string }>(
     sql`select clock_timestamp() as now`,
   );
@@ -76,25 +71,37 @@ async function liveCustomerStatus(
     event.phone,
   );
   if (
-    !recipient?.customerId ||
+    !recipient ||
     recipient.id !== event.recipientId ||
-    recipient.revokedAt ||
-    !recipient.serviceConsentedAt ||
-    !event.providerTimestamp ||
-    recipient.verifiedAt > event.providerTimestamp ||
-    recipient.serviceConsentedAt > event.providerTimestamp
+    !event.providerTimestamp
   )
     return null;
-  const [stop] = await tx
-    .select({ phone: whatsappSuppressions.phone })
-    .from(whatsappSuppressions)
-    .where(
-      and(
-        eq(whatsappSuppressions.accountId, account.id),
-        eq(whatsappSuppressions.phone, event.phone),
-      ),
-    );
-  if (stop) return null;
+  const consentEventId = await hostedConsentProof(
+    tx,
+    account,
+    recipient,
+    "service",
+    {
+      providerTimestamp: event.providerTimestamp,
+      receivedAt: event.receivedAt,
+    },
+  );
+  return consentEventId ? { ...recipient, consentEventId } : null;
+}
+
+async function liveCustomerStatus(
+  tx: HostedTx,
+  account: Account,
+  event: Event,
+) {
+  const text = event.payload.message_text;
+  const number =
+    typeof text === "string" && event.payload.message_type === "text"
+      ? fixtureCustomerInvoiceNumber(text.trim())
+      : null;
+  if (!number) return null;
+  const recipient = await authorizedHostedService(tx, account, event);
+  if (!recipient?.customerId) return null;
 
   const [invoice] = await tx
     .select({
@@ -128,9 +135,35 @@ async function liveCustomerStatus(
     type: "text",
     text: { body, preview_url: false },
   };
-  // This closed renderer uses only the issued invoice. Give the shared guard
-  // owned certificates from that row and forbidden keys from other invoices.
-  const facts = [invoice.number, total, paid].flatMap(privateFieldKeys);
+  if (
+    !(await admitHostedFrame(
+      tx,
+      account,
+      recipient.phone,
+      payload,
+      "customer",
+      [invoice.number, total, paid],
+      invoice.id,
+    ))
+  )
+    return null;
+  return {
+    invoiceId: invoice.id,
+    recipientId: recipient.id,
+    consentEventId: recipient.consentEventId,
+    frame: JSON.stringify(payload),
+  };
+}
+export async function admitHostedFrame(
+  tx: HostedTx,
+  account: Account,
+  phone: string,
+  payload: Record<string, unknown>,
+  audience: "customer" | "owner",
+  authorizedFields: string[],
+  ownedInvoiceId?: string,
+) {
+  const facts = authorizedFields.flatMap(privateFieldKeys);
   const owned = new Set(facts);
   const scanLimit = 1_000;
   const others = await tx
@@ -143,7 +176,7 @@ async function liveCustomerStatus(
       dueDate: invoices.dueDate,
     })
     .from(invoices)
-    .where(ne(invoices.id, invoice.id))
+    .where(ownedInvoiceId ? ne(invoices.id, ownedInvoiceId) : undefined)
     .limit(scanLimit + 1);
   // An incomplete snapshot cannot certify a frame.
   if (others.length > scanLimit) return null;
@@ -171,13 +204,13 @@ async function liveCustomerStatus(
   }
   const admit = await prepareWhatsAppDispatch({
     workspaceId: account.workspaceId,
-    phone: recipient.phone,
+    phone,
     supabase: {
       async rpc(name, args) {
         if (
           name !== "whatsapp_dispatch_privacy_snapshot" ||
           args.p_workspace_id !== account.workspaceId ||
-          args.p_phone !== recipient.phone
+          args.p_phone !== phone
         )
           return { data: null };
         return {
@@ -193,7 +226,7 @@ async function liveCustomerStatus(
     },
   });
   try {
-    admit(payload, { audience: "customer" });
+    admit(payload, { audience });
   } catch (error) {
     if (
       error instanceof Error &&
@@ -204,11 +237,39 @@ async function liveCustomerStatus(
       return null;
     throw error;
   }
-  return {
-    invoiceId: invoice.id,
-    recipientId: recipient.id,
-    frame: JSON.stringify(payload),
-  };
+  return true;
+}
+
+export function hostedPayload(phone: string, content: Record<string, unknown>) {
+  return { messaging_product: "whatsapp", to: phone.slice(1), ...content };
+}
+
+export async function insertHostedReply(
+  tx: HostedTx,
+  event: Event,
+  frame: string,
+  consentEventId: string,
+  invoiceId?: string,
+) {
+  if (!event.recipientId) return false;
+  await tx
+    .insert(whatsappDeliveries)
+    .values({
+      workspaceId: event.workspaceId,
+      accountId: event.accountId,
+      recipientId: event.recipientId,
+      sourceEventId: event.id,
+      consentEventId,
+      invoiceId,
+      kind: "reply",
+      frame,
+      frameDigest: hostedFrameDigest(frame),
+      admissionRevision: expectedAdmissionRevision,
+    })
+    .onConflictDoNothing({
+      target: [whatsappDeliveries.accountId, whatsappDeliveries.sourceEventId],
+    });
+  return true;
 }
 
 export async function stageHostedStatusReply(
@@ -220,27 +281,19 @@ export async function stageHostedStatusReply(
     event.accountId !== account.id ||
     event.workspaceId !== account.workspaceId ||
     event.kind !== "message" ||
-    event.state !== "pending"
+    event.state !== "processing"
   )
     return false;
   await lockWhatsAppPhone(tx, account.id, event.phone);
   const reply = await liveCustomerStatus(tx, account, event);
   if (!reply) return false;
-  await tx
-    .insert(whatsappDeliveries)
-    .values({
-      ...reply,
-      workspaceId: account.workspaceId,
-      accountId: account.id,
-      sourceEventId: event.id,
-      kind: "reply",
-      frameDigest: hostedFrameDigest(reply.frame),
-      admissionRevision: expectedAdmissionRevision,
-    })
-    .onConflictDoNothing({
-      target: [whatsappDeliveries.accountId, whatsappDeliveries.sourceEventId],
-    });
-  return true;
+  return insertHostedReply(
+    tx,
+    event,
+    reply.frame,
+    reply.consentEventId,
+    reply.invoiceId,
+  );
 }
 
 // Preview the exact frame against the live authorization before any future
@@ -297,6 +350,7 @@ export async function hostedReplyCanDispatch(
     currentJob.sourceEventId === event.id &&
     currentJob.admissionRevision === expectedAdmissionRevision &&
     reply.recipientId === currentJob.recipientId &&
+    reply.consentEventId === currentJob.consentEventId &&
     reply.invoiceId === currentJob.invoiceId &&
     reply.frame === currentJob.frame &&
     reply.frame === job.frame &&
@@ -387,6 +441,7 @@ export async function recordHostedDeliveryOutcome(
       .update(whatsappDeliveries)
       .set({
         state: "accepted",
+        leaseUntil: null,
         providerMessageId: outcome.providerMessageId,
         acceptedAt: sql`clock_timestamp()`,
       })
@@ -394,11 +449,11 @@ export async function recordHostedDeliveryOutcome(
   } else if (outcome.kind === "ambiguous") {
     await tx
       .update(whatsappDeliveries)
-      .set({ state: "ambiguous" })
+      .set({ state: "ambiguous", leaseUntil: null })
       .where(target);
   } else {
     const [allowed] = await tx
-      .select({ id: whatsappRecipients.id })
+      .select({ recipient: whatsappRecipients, account: whatsappAccounts })
       .from(whatsappRecipients)
       .innerJoin(
         whatsappAccounts,
@@ -409,12 +464,25 @@ export async function recordHostedDeliveryOutcome(
         and(
           eq(whatsappRecipients.id, job.recipientId),
           eq(whatsappAccounts.intakeEnabled, true),
-          isNull(whatsappRecipients.revokedAt),
           isNull(invoices.deletedAt),
-          sql`not exists (select 1 from ${whatsappSuppressions} where ${whatsappSuppressions.accountId} = ${job.accountId} and ${whatsappSuppressions.phone} = ${whatsappRecipients.phone})`,
         ),
       );
-    const next = !allowed
+    const [clock] = await tx.execute<{ now: Date | string }>(
+      sql`select clock_timestamp() as now`,
+    );
+    const time = new Date(clock.now);
+    const consent =
+      allowed &&
+      job.consentEventId &&
+      (await hostedConsentProof(
+        tx,
+        allowed.account,
+        allowed.recipient,
+        job.kind === "reminder" ? "reminder" : "service",
+        { providerTimestamp: time, receivedAt: time },
+        job.consentEventId,
+      ));
+    const next = !consent
       ? "blocked"
       : job.attempts < maxAttempts
         ? "queued"
@@ -424,6 +492,7 @@ export async function recordHostedDeliveryOutcome(
       .set({
         state: next,
         attemptToken: null,
+        leaseUntil: null,
         availableAt: sql`clock_timestamp() + ${30 * 2 ** Math.max(0, job.attempts - 1)} * interval '1 second'`,
       })
       .where(target);

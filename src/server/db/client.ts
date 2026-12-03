@@ -10,6 +10,9 @@ export const sql =
   globalForDb.cetldSql ??
   postgres(getEnv().DATABASE_URL, {
     prepare: false,
+    ssl: ["preview", "production"].includes(getEnv().APP_ENV)
+      ? "verify-full"
+      : undefined,
     max: 5,
     connect_timeout: 5,
     idle_timeout: 20,

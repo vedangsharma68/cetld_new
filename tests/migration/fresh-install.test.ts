@@ -1,3 +1,9 @@
+import { expectedAdmissionRevision } from "../../automation/whatsapp/admission-revision.mjs";
+import {
+  buildReminderTemplate,
+  selectInvoiceReminderTemplate,
+} from "../../automation/whatsapp/reminder-templates.mjs";
+import sharp from "sharp";
 import { extractInvoiceOffline } from "../../ai/extraction.mjs";
 import { offlineReviewDraft } from "../../ai/offline-invoice-review.mjs";
 import { execFile, execFileSync } from "node:child_process";
@@ -33,6 +39,10 @@ import {
   workspaces,
   workspaceMembers,
   whatsappAccounts,
+  whatsappConsentGrants,
+  whatsappReminderApprovals,
+  whatsappWorkerControl,
+  workspaceSettings,
   whatsappDeliveries,
   whatsappEvents,
   whatsappRecipients,
@@ -859,15 +869,18 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
 
   for (const [key, value] of Object.entries({
     APP_ENV: "preview",
-    NEWAPP_HOSTED_WHATSAPP_ENABLED: "true",
-    NEWAPP_HOSTED_WHATSAPP_PROJECT: "synthetichosted12345",
-    NEWAPP_HOSTED_WHATSAPP_APP_SECRET: callbackSecret,
-    NEWAPP_HOSTED_WHATSAPP_VERIFY_TOKEN: verifyToken,
-    NEWAPP_HOSTED_WHATSAPP_WORKER_SECRET:
-      "fresh-fixture-hosted-worker-secret-only",
+    WHATSAPP_WEBHOOK_ENABLED: "true",
+    WHATSAPP_WORKER_ENABLED: "true",
+    WHATSAPP_SERVICE_REPLIES_ENABLED: "true",
+    NEXT_SUPABASE_PROJECT_REF: "synthetichosted12345",
+    WHATSAPP_APP_SECRET: callbackSecret,
+    WHATSAPP_VERIFY_TOKEN: verifyToken,
+    CRON_SECRET: "fresh-fixture-hosted-worker-secret-only",
     DATABASE_URL:
       "postgresql://postgres.synthetichosted12345:fixture@aws-0-local.pooler.supabase.com:6543/postgres",
     SUPABASE_URL: "https://synthetichosted12345.supabase.co",
+    DIRECT_URL:
+      "postgresql://postgres:fixture@db.synthetichosted12345.supabase.co:5432/postgres",
     DISPATCH_ENABLED: "false",
   }))
     vi.stubEnv(key, value);
@@ -880,9 +893,7 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
       headers: secret ? { authorization: `Bearer ${secret}` } : {},
     });
   const tick = async () => {
-    const response = await hostedTick(
-      tickRequest(process.env.NEWAPP_HOSTED_WHATSAPP_WORKER_SECRET),
-    );
+    const response = await hostedTick(tickRequest(process.env.CRON_SECRET));
     expect(response.status).toBe(200);
     return response.json();
   };
@@ -918,6 +929,41 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
     "998877",
   );
   expect((await hostedTick(tickRequest("wrong"))).status).toBe(404);
+
+  const beforeConsent = query();
+  expect(
+    (await postWebhook(request({ messages: [beforeConsent] }))).status,
+  ).toBe(200);
+  await tick();
+  expect(await jobFor((await find(beforeConsent.id))[0]!.id)).toBeUndefined();
+  const optIn = {
+    ...textMessage(customerPhone, "START CETLD SERVICE"),
+    timestamp: String(Number(timestamp) - 2),
+  };
+  expect((await postWebhook(request({ messages: [optIn] }))).status).toBe(200);
+  expect((await find(optIn.id))[0]).toMatchObject({
+    state: "applied",
+    resultCode: "EXPLICIT_OPT_IN",
+  });
+  expect(await jobFor((await find(optIn.id))[0]!.id)).toBeUndefined();
+
+  const oldStop = {
+    ...textMessage(customerPhone, "STOP"),
+    timestamp: String(Math.floor(bound!.intakeSince.valueOf() / 1000) - 1),
+  };
+  expect((await postWebhook(request({ messages: [oldStop] }))).status).toBe(
+    200,
+  );
+  expect((await find(oldStop.id))[0]).toMatchObject({
+    state: "held",
+    resultCode: "INTAKE_HELD",
+  });
+  expect(
+    await db
+      .select()
+      .from(whatsappSuppressions)
+      .where(eq(whatsappSuppressions.accountId, bound!.id)),
+  ).toEqual([]);
 
   const incoming = query();
   const forged = request({ messages: [incoming] });
@@ -1172,3 +1218,467 @@ it("commits scoped hosted intake before acknowledging and holds unsafe deliverie
   expect(await jobFor((await find(blocked.id))[0]!.id)).toBeUndefined();
   expect(network).not.toHaveBeenCalled();
 }, 25_000);
+
+it("runs the hosted media, owner review, and reminder lanes with fresh signed grants and pause fences", async () => {
+  for (const [name, value] of Object.entries({
+    APP_ENV: "preview",
+    DISPATCH_ENABLED: "false",
+    NEXT_SUPABASE_PROJECT_REF: "synthetichosted12345",
+    DATABASE_URL:
+      "postgresql://postgres.synthetichosted12345:fixture@aws-0-local.pooler.supabase.com:6543/postgres",
+    DIRECT_URL:
+      "postgresql://postgres:fixture@db.synthetichosted12345.supabase.co:5432/postgres",
+    SUPABASE_URL: "https://synthetichosted12345.supabase.co",
+    WHATSAPP_APP_SECRET: callbackSecret,
+    WHATSAPP_VERIFY_TOKEN: verifyToken,
+    WHATSAPP_WEBHOOK_ENABLED: "true",
+    WHATSAPP_WORKER_ENABLED: "true",
+    WHATSAPP_SERVICE_REPLIES_ENABLED: "false",
+    WHATSAPP_OWNER_REVIEW_ENABLED: "false",
+    WHATSAPP_MEDIA_INTAKE_ENABLED: "false",
+    WHATSAPP_REMINDERS_ENABLED: "false",
+    WHATSAPP_ACCESS_TOKEN: "synthetic-media-token",
+    WHATSAPP_GRAPH_API_VERSION: "v23.0",
+    CRON_SECRET: "fresh-fixture-hosted-worker-secret-only",
+  }))
+    vi.stubEnv(name, value);
+  const prefix = "http://localhost:3000/api/internal/hosted-whatsapp";
+  const { POST: hostedTick } =
+    await import("@/app/api/internal/hosted-whatsapp/route");
+  const { GET: health } =
+    await import("@/app/api/internal/hosted-whatsapp/health/route");
+  const headers = { authorization: `Bearer ${process.env.CRON_SECRET}` };
+  const run = async () => {
+    const reply = await hostedTick(
+      new Request(prefix, { method: "POST", headers }),
+    );
+    expect(reply.status).toBe(200);
+    return reply.json();
+  };
+  const readHealth = () => health(new Request(prefix + "/health", { headers }));
+  const pause = (values: Partial<typeof whatsappWorkerControl.$inferInsert>) =>
+    db
+      .update(whatsappWorkerControl)
+      .set(values)
+      .where(eq(whatsappWorkerControl.id, 1));
+  expect((await health(new Request(prefix + "/health"))).status).toBe(404);
+
+  const past = new Date(Date.now() - 60_000);
+  const [owner] = await db
+    .insert(users)
+    .values({
+      name: "Worker Owner",
+      email: "worker-owner@example.test",
+      emailVerifiedAt: past,
+    })
+    .returning();
+  const [space] = await db
+    .insert(workspaces)
+    .values({ ownerId: owner.id, name: "Worker Space" })
+    .returning();
+  await db
+    .insert(workspaceMembers)
+    .values({ workspaceId: space.id, userId: owner.id, role: "owner" });
+  await db
+    .insert(workspaceSettings)
+    .values({ workspaceId: space.id, businessName: "Worker Space" });
+  const person = "+12025550171",
+    client = "+12025550172";
+  const [customer] = await db
+    .insert(customers)
+    .values({ workspaceId: space.id, name: "Synthetic Buyer", phone: client })
+    .returning();
+  const [binding] = await db
+    .insert(whatsappAccounts)
+    .values({
+      workspaceId: space.id,
+      wabaId: "888001122",
+      phoneNumberId: "888001133",
+      intakeSince: past,
+      intakeEnabled: true,
+    })
+    .returning();
+  const [, customerRecipient] = await db
+    .insert(whatsappRecipients)
+    .values([
+      {
+        accountId: binding.id,
+        workspaceId: space.id,
+        phone: person,
+        ownerId: owner.id,
+        verifiedAt: past,
+        verificationReference: "synthetic verified owner",
+        serviceConsentedAt: past,
+      },
+      {
+        accountId: binding.id,
+        workspaceId: space.id,
+        phone: client,
+        customerId: customer.id,
+        verifiedAt: past,
+        verificationReference: "synthetic verified customer",
+        reminderConsentedAt: past,
+        serviceConsentedAt: past,
+      },
+    ])
+    .returning();
+  const start = Math.floor(Date.now() / 1000) - 20;
+  const time = (offset: number) => String(start + offset);
+  const post = async (...messages: Record<string, unknown>[]) => {
+    expect(
+      (
+        await postWebhook(
+          signed({ messages }, binding.phoneNumberId, binding.wabaId),
+        )
+      ).status,
+    ).toBe(200);
+  };
+  const event = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(whatsappEvents)
+        .where(
+          and(
+            eq(whatsappEvents.accountId, binding.id),
+            eq(whatsappEvents.providerId, id),
+          ),
+        )
+    )[0]!;
+  const job = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(whatsappDeliveries)
+        .where(eq(whatsappDeliveries.sourceEventId, (await event(id)).id))
+    )[0];
+  const text = (
+    phone: string,
+    body: string,
+    offset: number,
+    quote?: string,
+  ) => ({
+    ...textMessage(phone, body),
+    timestamp: time(offset),
+    ...(quote ? { context: { id: quote } } : {}),
+  });
+
+  const lines = [
+    "Invoice No: WORKER-OCR-501",
+    "Bill To: Synthetic Buyer",
+    "Invoice Date: 2025-11-01",
+    "Due Date: 2025-11-15",
+    "Subtotal: INR 3805.00",
+    "IGST: INR 684,90",
+    "Total: INR 4489.90",
+  ];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="800"><rect width="100%" height="100%" fill="white"/><g fill="black" font-family="sans-serif" font-size="42">${lines.map((line, i) => `<text x="70" y="${90 + i * 100}">${line}</text>`).join("")}</g></svg>`;
+  const bytes = await sharp(Buffer.from(svg)).png().toBuffer();
+  const sha = createHash("sha256").update(bytes).digest("base64");
+  const mediaId = "880045501";
+  const photo = (offset: number) => ({
+    id: randomUUID(),
+    from: person.slice(1),
+    timestamp: time(offset),
+    type: "image",
+    image: { id: mediaId, mime_type: "image/png", sha256: sha },
+  });
+  let upstream = "https://lookaside.fbsbx.com/fixture";
+  const graph = vi.fn(
+    async (input: URL | string | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      expect(init).toMatchObject({
+        method: "GET",
+        redirect: "error",
+        headers: { authorization: "Bearer synthetic-media-token" },
+      });
+      if (url.hostname === "graph.facebook.com") {
+        expect(url.pathname).toBe(`/v23.0/${mediaId}`);
+        expect(url.searchParams.get("phone_number_id")).toBe(
+          binding.phoneNumberId,
+        );
+        return Response.json({
+          url: upstream,
+          id: mediaId,
+          sha256: sha,
+          mime_type: "image/png",
+          file_size: bytes.length,
+        });
+      }
+      expect(url.href).toBe("https://lookaside.fbsbx.com/fixture");
+      return new Response(Uint8Array.from(bytes), {
+        headers: { "content-type": "image/png" },
+      });
+    },
+  );
+  vi.stubGlobal("fetch", graph);
+  vi.stubEnv("WHATSAPP_MEDIA_INTAKE_ENABLED", "true");
+  const premature = photo(0);
+  await post(premature);
+  await run();
+  expect((await event(premature.id)).state).toBe("held");
+  expect(graph).not.toHaveBeenCalled();
+
+  const preCutoff = {
+    ...text(person, "START CETLD SERVICE", 0),
+    timestamp: String(start - 300),
+  };
+  const unrelated = text("+12025550179", "START CETLD SERVICE", 1);
+  const optIn = text(person, "START CETLD SERVICE", 1);
+  await post(preCutoff, unrelated, optIn);
+  expect((await event(preCutoff.id)).state).toBe("held");
+  expect((await event(unrelated.id)).state).toBe("held");
+  expect((await event(optIn.id)).resultCode).toBe("EXPLICIT_OPT_IN");
+
+  const reviewPhoto = photo(2);
+  vi.stubEnv("WHATSAPP_MEDIA_INTAKE_ENABLED", "false");
+  await post(reviewPhoto);
+  await run();
+  expect((await event(reviewPhoto.id)).state).toBe("pending");
+  vi.stubEnv("WHATSAPP_MEDIA_INTAKE_ENABLED", "true");
+  await pause({ mediaPaused: true });
+  await run();
+  expect(graph).not.toHaveBeenCalled();
+  await pause({ mediaPaused: false, admissionRevision: "0".repeat(64) });
+  expect((await readHealth()).status).toBe(503);
+  expect(
+    (await hostedTick(new Request(prefix, { method: "POST", headers }))).status,
+  ).toBe(503);
+  expect(graph).not.toHaveBeenCalled();
+  await pause({
+    admissionRevision: expectedAdmissionRevision,
+    workerPaused: true,
+  });
+  expect(await run()).toMatchObject({ paused: true });
+  expect(graph).not.toHaveBeenCalled();
+  await pause({ workerPaused: false });
+  await db
+    .update(whatsappEvents)
+    .set({
+      state: "processing",
+      attempts: 1,
+      leaseToken: randomUUID(),
+      leaseUntil: past,
+    })
+    .where(eq(whatsappEvents.id, (await event(reviewPhoto.id)).id));
+  expect(await run()).toMatchObject({ inboundRecovered: 1 });
+  expect(graph).toHaveBeenCalledTimes(2);
+  expect(await event(reviewPhoto.id)).toMatchObject({
+    state: "pending",
+    resultCode: "OWNER_REPLY_PENDING",
+    ownerReview: {
+      draft: {
+        invoice: {
+          invoiceNumber: "WORKER-OCR-501",
+          total: 4489.9,
+          tax: 684.9,
+          currency: "INR",
+        },
+      },
+    },
+  });
+  expect(await job(reviewPhoto.id)).toBeUndefined();
+
+  vi.stubEnv("WHATSAPP_OWNER_REVIEW_ENABLED", "true");
+  await pause({ ownerPaused: true });
+  await run();
+  expect(await job(reviewPhoto.id)).toBeUndefined();
+  await pause({ ownerPaused: false, mediaPaused: true });
+  await run();
+  expect(await job(reviewPhoto.id)).toMatchObject({
+    state: "queued",
+    consentEventId: (await event(optIn.id)).id,
+  });
+  expect(graph).toHaveBeenCalledTimes(2);
+
+  const accept = async (id: string, wamid: string) => {
+    const delivery = (await job(id))!;
+    const attempt = randomUUID();
+    await db
+      .update(whatsappDeliveries)
+      .set({
+        state: "handoff",
+        attempts: 1,
+        attemptToken: attempt,
+        leaseUntil: new Date(Date.now() + 30000),
+      })
+      .where(eq(whatsappDeliveries.id, delivery.id));
+    expect(
+      await appDb.transaction((tx) =>
+        recordHostedDeliveryOutcome(tx, space.id, delivery.id, attempt, {
+          kind: "accepted",
+          providerMessageId: wamid,
+        }),
+      ),
+    ).toBe(true);
+  };
+  await accept(reviewPhoto.id, "wamid.synthetic-owner-review");
+  const direction = text(
+    person,
+    "Issued by me",
+    3,
+    "wamid.synthetic-owner-review",
+  );
+  await post(direction);
+  await run();
+  expect((await event(direction.id)).ownerReview?.draft.stage).toBe("proposal");
+  await accept(direction.id, "wamid.synthetic-owner-direction");
+  const correction = text(
+    person,
+    "Set invoice date to 2025-11-02",
+    4,
+    "wamid.synthetic-owner-direction",
+  );
+  await post(correction);
+  await run();
+  expect(
+    (await event(correction.id)).ownerReview?.draft.invoice.invoiceDate,
+  ).toBe("2025-11-02");
+  await accept(correction.id, "wamid.synthetic-owner-correction");
+  const confirmed = text(
+    person,
+    "confirm",
+    5,
+    "wamid.synthetic-owner-correction",
+  );
+  await post(confirmed);
+  await run();
+  expect((await event(confirmed.id)).ownerReview).toMatchObject({
+    confirmed: true,
+    draft: { exactMoney: true },
+  });
+  const replacement = photo(6);
+  await post(replacement);
+  await run();
+  expect((await event(replacement.id)).state).toBe("pending");
+  upstream = "https://unexpected.invalid/webhook";
+  await pause({ mediaPaused: false });
+  await run();
+  expect((await event(replacement.id)).state).toBe("held");
+  expect(graph).toHaveBeenCalledTimes(3);
+
+  const approve = async (number: string) => {
+    const [clock] = await db.execute<{ now: Date | string }>(
+      sql`select clock_timestamp() as now`,
+    );
+    const scheduledFor = new Date(clock.now);
+    const approvedAt = scheduledFor;
+    const [invoice] = await db
+      .insert(invoices)
+      .values({
+        workspaceId: space.id,
+        ownerId: owner.id,
+        customerId: customer.id,
+        invoiceNumber: number,
+        amount: "90071992547409.91",
+        currency: "INR",
+        financialStatus: "sent",
+        issuedAt: past,
+        nextFollowUpAt: scheduledFor,
+        followupState: "scheduled",
+        dueDate: "2025-11-15",
+        lifecycleRiskVerified: true,
+        metadata: { invoice_direction: "receivable" },
+      })
+      .returning();
+    const catalog = selectInvoiceReminderTemplate()!;
+    const parameters = [
+      customer.name,
+      "Worker Space",
+      number,
+      "INR 90071992547409.91",
+      "2025-11-15",
+    ];
+    const [approval] = await db
+      .insert(whatsappReminderApprovals)
+      .values({
+        accountId: binding.id,
+        workspaceId: space.id,
+        recipientId: customerRecipient.id,
+        invoiceId: invoice.id,
+        ownerId: owner.id,
+        approvalReference: "synthetic frozen Utility approval",
+        phone: client,
+        invoiceRevision: invoice.revision,
+        automationVersion: String(invoice.automationVersion),
+        scheduledFor,
+        approvedAt,
+        catalogRevision: catalog.revision,
+        parameters,
+        body: buildReminderTemplate(catalog, parameters).body,
+      })
+      .returning();
+    return approval;
+  };
+  const readApproval = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(whatsappReminderApprovals)
+        .where(eq(whatsappReminderApprovals.id, id))
+    )[0];
+  await post(text(client, "START CETLD SERVICE", 7));
+  const denied = await approve("REMINDER-DENIED-501");
+  await run();
+  expect((await readApproval(denied.id)).state).toBe("approved");
+  vi.stubEnv("WHATSAPP_REMINDERS_ENABLED", "true");
+  await pause({ remindersPaused: true });
+  await run();
+  expect((await readApproval(denied.id)).state).toBe("approved");
+  await pause({ remindersPaused: false });
+  await run();
+  expect((await readApproval(denied.id)).state).toBe("blocked");
+
+  const grant = text(client, "START CETLD REMINDERS", 8);
+  await post(grant);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const approval = await approve("REMINDER-EXACT-502");
+  expect(await run()).toMatchObject({ remindersQueued: 1 });
+  expect(await run()).toMatchObject({ remindersQueued: 0 });
+  const [reminder] = await db
+    .select()
+    .from(whatsappDeliveries)
+    .where(eq(whatsappDeliveries.reminderApprovalId, approval.id));
+  expect(reminder).toMatchObject({
+    state: "queued",
+    consentEventId: (await event(grant.id)).id,
+  });
+  expect(reminder.frame).toContain("INR 90071992547409.91");
+  await db
+    .update(whatsappDeliveries)
+    .set({
+      state: "handoff",
+      attemptToken: randomUUID(),
+      attempts: 1,
+      leaseUntil: past,
+    })
+    .where(eq(whatsappDeliveries.id, reminder.id));
+  expect(await run()).toMatchObject({ quarantined: 1 });
+  expect(
+    (
+      await db
+        .select()
+        .from(whatsappDeliveries)
+        .where(eq(whatsappDeliveries.id, reminder.id))
+    )[0].state,
+  ).toBe("ambiguous");
+
+  expect(await (await readHealth()).json()).toMatchObject({
+    dispatch: false,
+    revisionOk: true,
+    worker: true,
+    owner: true,
+    media: true,
+    reminders: true,
+  });
+  const grants = await db
+    .select()
+    .from(whatsappConsentGrants)
+    .where(eq(whatsappConsentGrants.accountId, binding.id));
+  expect(grants.map(({ category }) => category).sort()).toEqual([
+    "reminder",
+    "service",
+    "service",
+  ]);
+  expect(graph).toHaveBeenCalledTimes(3);
+}, 45_000);

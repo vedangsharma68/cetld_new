@@ -10,11 +10,13 @@ import {
 } from "../../../../automation/whatsapp/meta-callback.mjs";
 import {
   whatsappAccounts,
+  whatsappConsentGrants,
   whatsappDeliveries,
   whatsappEvents,
   whatsappRecipients,
   whatsappSuppressions,
 } from "@/server/db/schema";
+import { hostedConsentCommand } from "./consent";
 import { BodyTooLarge, rawBody } from "../workers/whatsapp-webhook";
 import {
   currentWhatsAppRecipient,
@@ -62,7 +64,9 @@ class InvalidCallback extends Error {}
 
 type Account = typeof whatsappAccounts.$inferSelect;
 type ProviderEvent = typeof whatsappEvents.$inferInsert;
-type MetaMessage = ReturnType<typeof parseMetaMessages>[number];
+type MetaMessage = ReturnType<typeof parseMetaMessages>[number] & {
+  media_sha256?: string;
+};
 type MetaStatus = ReturnType<typeof parseMetaStatuses>[number];
 type Transaction = <T>(run: (tx: HostedTx) => Promise<T>) => Promise<T>;
 
@@ -135,11 +139,21 @@ async function persistMessage(
     timestamp >= account.intakeSince &&
     timestamp.valueOf() > now.valueOf() - 86400000;
   const stop =
+    (!timestamp || (timestamp >= account.intakeSince && timestamp <= now)) &&
     ["text", "button"].includes(message.message_type) &&
     isOptOut(message.message_text) &&
     !(
       recipient?.ownerId && /^cancel[.!\s]*$/i.test(message.message_text.trim())
     );
+  const consent =
+    fresh &&
+    recipient &&
+    timestamp &&
+    timestamp >= recipient.verifiedAt &&
+    message.message_type === "text"
+      ? hostedConsentCommand(message.message_text)
+      : null;
+  const boundTurn = fresh && recipient && !recipient.revokedAt;
   const id = await persistEvent(tx, {
     accountId: account.id,
     workspaceId: account.workspaceId,
@@ -150,21 +164,65 @@ async function persistMessage(
     providerTimestamp: timestamp,
     digest: digest(message),
     payload: message,
-    state: stop
-      ? "applied"
-      : fresh && recipient && !recipient.revokedAt
-        ? "pending"
-        : "held",
+    state: stop || consent ? "applied" : boundTurn ? "pending" : "held",
+    resultCode: consent
+      ? "EXPLICIT_OPT_IN"
+      : stop
+        ? "STOP_RECORDED"
+        : boundTurn
+          ? undefined
+          : "INTAKE_HELD",
   });
+  if (id && consent && recipient) {
+    await tx.insert(whatsappConsentGrants).values({
+      eventId: id,
+      accountId: account.id,
+      workspaceId: account.workspaceId,
+      recipientId: recipient.id,
+      category: consent,
+    });
+    // STOP remains in the new ledger. Clearing the convenience timestamp
+    // permits intake; only category-specific grants after STOP permit a reply.
+    if (recipient.revokedAt && timestamp && timestamp > recipient.revokedAt)
+      await tx
+        .update(whatsappRecipients)
+        .set({ revokedAt: null })
+        .where(eq(whatsappRecipients.id, recipient.id));
+  }
+  if (
+    id &&
+    boundTurn &&
+    recipient?.ownerId &&
+    ["image", "document"].includes(message.message_type)
+  ) {
+    // A newer photo invalidates any older, still-queued owner review reply.
+    await tx
+      .update(whatsappDeliveries)
+      .set({ state: "blocked" })
+      .where(
+        and(
+          eq(whatsappDeliveries.accountId, account.id),
+          eq(whatsappDeliveries.recipientId, recipient.id),
+          eq(whatsappDeliveries.kind, "reply"),
+          eq(whatsappDeliveries.state, "queued"),
+          sql`exists (select 1 from ${whatsappEvents}
+        where ${whatsappEvents.id} = ${whatsappDeliveries.sourceEventId}
+          and ${whatsappEvents.ownerReview} is not null)`,
+        ),
+      );
+  }
   if (id && stop) {
     await tx
       .insert(whatsappSuppressions)
       .values({ accountId: account.id, phone, eventId: id })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: [whatsappSuppressions.accountId, whatsappSuppressions.phone],
+        set: { eventId: id, suppressedAt: sql`clock_timestamp()` },
+      });
     await tx
       .update(whatsappRecipients)
       .set({
-        revokedAt: sql`coalesce(${whatsappRecipients.revokedAt}, clock_timestamp())`,
+        revokedAt: sql`clock_timestamp()`,
       })
       .where(
         and(
@@ -295,8 +353,26 @@ export function createHostedWhatsAppWebhook(
               statuses.length !== (change.value.statuses?.length ?? 0)
             )
               throw new InvalidCallback();
-            for (const message of inbound)
-              await persistMessage(tx, account, message, now);
+            for (const [index, message] of inbound.entries()) {
+              const source: Record<string, unknown> | undefined =
+                messages[index];
+              const media = source?.[message.message_type];
+              const sha =
+                media && typeof media === "object" && "sha256" in media
+                  ? media.sha256
+                  : null;
+              await persistMessage(
+                tx,
+                account,
+                {
+                  ...message,
+                  ...(typeof sha === "string" && sha.length <= 64
+                    ? { media_sha256: sha }
+                    : {}),
+                },
+                now,
+              );
+            }
             for (const status of statuses)
               await persistStatus(tx, account, status);
           }

@@ -13,6 +13,7 @@ export function isPublicPath(path: string): boolean {
       "/api/health",
       "/api/whatsapp",
       "/api/internal/hosted-whatsapp",
+      "/api/internal/hosted-whatsapp/health",
       "/api/v1/auth/signup",
       "/api/v1/auth/google-signup",
     ].includes(path) ||

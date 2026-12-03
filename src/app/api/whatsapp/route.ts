@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 async function handle(request: Request) {
-  if (process.env.NEWAPP_HOSTED_WHATSAPP_ENABLED !== "true")
+  if (process.env.WHATSAPP_WEBHOOK_ENABLED !== "true")
     return handleTestWhatsAppWebhook(request, process.env);
   const config = hostedWebhookConfig(process.env);
   if (!config)

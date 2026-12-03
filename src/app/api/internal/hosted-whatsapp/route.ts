@@ -1,28 +1,26 @@
-import { timingSafeEqual } from "node:crypto";
-import { hostedWebhookConfig } from "@/server/modules/hosted-whatsapp/config";
+import {
+  authorizeHostedWorker,
+  hostedWorkerConfig,
+} from "@/server/modules/hosted-whatsapp/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const headers = { "Cache-Control": "no-store" };
-  const secret = process.env.NEWAPP_HOSTED_WHATSAPP_WORKER_SECRET;
-  const expected = Buffer.from(`Bearer ${secret}`);
-  const supplied = Buffer.from(request.headers.get("authorization") ?? "");
-  if (
-    process.env.NEWAPP_HOSTED_WHATSAPP_ENABLED !== "true" ||
-    !hostedWebhookConfig(process.env) ||
-    !secret ||
-    secret.length < 32 ||
-    supplied.length !== expected.length ||
-    !timingSafeEqual(expected, supplied)
-  )
+  const config = hostedWorkerConfig(process.env);
+  if (!config?.worker || !authorizeHostedWorker(request, config))
     return Response.json({ error: "Not found" }, { status: 404, headers });
   try {
     const { db } = await import("@/server/db/client");
     const { runHostedWhatsAppTick } =
       await import("@/server/modules/hosted-whatsapp/worker");
-    return Response.json(await runHostedWhatsAppTick(db), { headers });
+    const result = await runHostedWhatsAppTick(db, config);
+    return Response.json(result, {
+      status: result.revisionOk ? 200 : 503,
+      headers,
+    });
   } catch {
     return Response.json(
       { error: "Worker unavailable" },

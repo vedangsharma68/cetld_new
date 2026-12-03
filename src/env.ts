@@ -1,3 +1,7 @@
+import {
+  hostedSupabaseProject,
+  nextVercelTarget,
+} from "./shared/config/hosted-target";
 import { z } from "zod";
 const schema = z.object({
   DATABASE_URL: z
@@ -43,6 +47,17 @@ export function getEnv(): Env {
     throw new Error(
       "Invalid server environment: " +
         result.error.issues.map((i) => i.path.join(".")).join(", "),
+    );
+  if (
+    ["preview", "production"].includes(result.data.APP_ENV) &&
+    !hostedSupabaseProject(process.env)
+  )
+    throw new Error(
+      "Hosted application requires the pinned Next Supabase project",
+    );
+  if (process.env.VERCEL === "1" && !nextVercelTarget(process.env))
+    throw new Error(
+      "Hosted application requires the pinned Next Vercel project",
     );
   cached = result.data;
   return cached;

@@ -14,6 +14,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { OfflineInvoiceReview } from "../../../../ai/offline-invoice-review.mjs";
 import { customers } from "./customers";
 import { invoices } from "./invoices";
 import { workspaces } from "./workspaces";
@@ -92,6 +93,35 @@ export const whatsappRecipients = hostedWhatsAppSchema
   )
   .enableRLS();
 
+export type HostedOwnerReview = {
+  draft: OfflineInvoiceReview;
+  media: { id: string; mimeType: string; size: number; sha256: string };
+  replyBody: string;
+  buttonIds: string[];
+  confirmed: boolean;
+};
+
+export const whatsappWorkerControl = hostedWhatsAppSchema
+  .table(
+    "worker_control",
+    {
+      id: integer().primaryKey(),
+      admissionRevision: text("admission_revision").notNull(),
+      workerPaused: boolean("worker_paused").notNull().default(false),
+      servicePaused: boolean("service_paused").notNull().default(false),
+      ownerPaused: boolean("owner_paused").notNull().default(false),
+      mediaPaused: boolean("media_paused").notNull().default(false),
+      remindersPaused: boolean("reminders_paused").notNull().default(false),
+    },
+    (t) => [
+      check(
+        "hosted_whatsapp_control_singleton",
+        sql`${t.id} = 1 and ${t.admissionRevision} ~ '^[a-f0-9]{64}$'`,
+      ),
+    ],
+  )
+  .enableRLS();
+
 export const whatsappEvents = hostedWhatsAppSchema
   .table(
     "events",
@@ -110,7 +140,18 @@ export const whatsappEvents = hostedWhatsAppSchema
         .default(sql`clock_timestamp()`),
       digest: text().notNull(),
       payload: jsonb().$type<Record<string, unknown>>().notNull(),
-      state: text({ enum: ["pending", "held", "applied"] }).notNull(),
+      state: text({
+        enum: ["pending", "processing", "held", "applied"],
+      }).notNull(),
+      attempts: integer().notNull().default(0),
+      availableAt: time("available_at")
+        .notNull()
+        .default(sql`clock_timestamp()`),
+      leaseToken: uuid("lease_token"),
+      leaseUntil: time("lease_until"),
+      ownerReview: jsonb("owner_review").$type<HostedOwnerReview>(),
+      reviewExpiresAt: time("review_expires_at"),
+      resultCode: text("result_code"),
     },
     (t) => [
       unique().on(t.accountId, t.kind, t.providerId, t.status),
@@ -136,11 +177,65 @@ export const whatsappEvents = hostedWhatsAppSchema
       ),
       check(
         "hosted_whatsapp_event_state",
-        sql`${t.state} in ('pending','held','applied')`,
+        sql`${t.state} in ('pending','processing','held','applied')`,
+      ),
+      check(
+        "hosted_whatsapp_event_lease",
+        sql`${t.attempts} between 0 and 4 and
+        (${t.state} = 'processing' and ${t.leaseToken} is not null and ${t.leaseUntil} is not null
+          or ${t.state} <> 'processing' and ${t.leaseToken} is null and ${t.leaseUntil} is null)`,
+      ),
+      check(
+        "hosted_whatsapp_review_pair",
+        sql`(${t.ownerReview} is null) = (${t.reviewExpiresAt} is null)`,
+      ),
+      index("hosted_whatsapp_event_recovery")
+        .on(t.leaseUntil)
+        .where(sql`${t.state} = 'processing'`),
+      index("hosted_whatsapp_event_recipient_order").on(
+        t.accountId,
+        t.recipientId,
+        t.receivedAt,
+        t.id,
       ),
       check(
         "hosted_whatsapp_event_digest",
         sql`${t.digest} ~ '^[a-f0-9]{64}$'`,
+      ),
+    ],
+  )
+  .enableRLS();
+
+export const whatsappConsentGrants = hostedWhatsAppSchema
+  .table(
+    "consent_grants",
+    {
+      eventId: uuid("event_id").primaryKey(),
+      accountId: uuid("account_id").notNull(),
+      workspaceId: uuid("workspace_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      category: text({ enum: ["service", "reminder"] }).notNull(),
+    },
+    (t) => [
+      unique().on(t.eventId, t.accountId, t.workspaceId, t.recipientId),
+      foreignKey({
+        name: "hosted_consent_event_fk",
+        columns: [t.eventId, t.accountId, t.workspaceId, t.recipientId],
+        foreignColumns: [
+          whatsappEvents.id,
+          whatsappEvents.accountId,
+          whatsappEvents.workspaceId,
+          whatsappEvents.recipientId,
+        ],
+      }),
+      index("hosted_consent_recipient_category").on(
+        t.accountId,
+        t.recipientId,
+        t.category,
+      ),
+      check(
+        "hosted_consent_category",
+        sql`${t.category} in ('service', 'reminder')`,
       ),
     ],
   )
@@ -165,6 +260,66 @@ export const whatsappSuppressions = hostedWhatsAppSchema
   )
   .enableRLS();
 
+export const whatsappReminderApprovals = hostedWhatsAppSchema
+  .table(
+    "reminder_approvals",
+    {
+      id: uuid().primaryKey().defaultRandom(),
+      workspaceId: uuid("workspace_id").notNull(),
+      accountId: uuid("account_id").notNull(),
+      recipientId: uuid("recipient_id").notNull(),
+      invoiceId: uuid("invoice_id").notNull(),
+      ownerId: uuid("owner_id").notNull(),
+      scheduledFor: time("scheduled_for").notNull(),
+      approvedAt: time("approved_at").notNull(),
+      approvalReference: text("approval_reference").notNull(),
+      phone: text().notNull(),
+      invoiceRevision: integer("invoice_revision").notNull(),
+      automationVersion: text("automation_version").notNull(),
+      catalogRevision: text("catalog_revision").notNull(),
+      body: text().notNull(),
+      parameters: jsonb().$type<string[]>().notNull(),
+      state: text({ enum: ["approved", "queued", "blocked"] })
+        .notNull()
+        .default("approved"),
+    },
+    (t) => [
+      unique().on(t.id, t.accountId, t.workspaceId, t.invoiceId, t.recipientId),
+      unique().on(t.accountId, t.invoiceId, t.scheduledFor),
+      foreignKey({
+        name: "hosted_reminder_recipient_fk",
+        columns: [t.accountId, t.workspaceId, t.recipientId],
+        foreignColumns: [
+          whatsappRecipients.accountId,
+          whatsappRecipients.workspaceId,
+          whatsappRecipients.id,
+        ],
+      }),
+      foreignKey({
+        name: "hosted_reminder_invoice_fk",
+        columns: [t.workspaceId, t.invoiceId],
+        foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
+      foreignKey({
+        name: "hosted_reminder_owner_fk",
+        columns: [t.workspaceId, t.ownerId],
+        foreignColumns: [workspaces.id, workspaces.ownerId],
+      }),
+      index("hosted_reminder_due")
+        .on(t.scheduledFor)
+        .where(sql`${t.state} = 'approved'`),
+      check(
+        "hosted_reminder_approval_state",
+        sql`${t.state} in ('approved','queued','blocked')`,
+      ),
+      check(
+        "hosted_reminder_approval_ref",
+        sql`length(btrim(${t.approvalReference})) between 1 and 256 and ${t.approvedAt} <= ${t.scheduledFor}`,
+      ),
+    ],
+  )
+  .enableRLS();
+
 export const whatsappDeliveries = hostedWhatsAppSchema
   .table(
     "deliveries",
@@ -175,6 +330,8 @@ export const whatsappDeliveries = hostedWhatsAppSchema
       recipientId: uuid("recipient_id").notNull(),
       invoiceId: uuid("invoice_id"),
       sourceEventId: uuid("source_event_id"),
+      consentEventId: uuid("consent_event_id"),
+      reminderApprovalId: uuid("reminder_approval_id"),
       kind: text({ enum: ["reply", "reminder"] }).notNull(),
       state: text({
         enum: [
@@ -198,6 +355,7 @@ export const whatsappDeliveries = hostedWhatsAppSchema
         .default(sql`clock_timestamp()`),
       attempts: integer().notNull().default(0),
       attemptToken: uuid("attempt_token"),
+      leaseUntil: time("lease_until"),
       providerMessageId: text("provider_message_id"),
       acceptedAt: time("accepted_at"),
     },
@@ -224,6 +382,38 @@ export const whatsappDeliveries = hostedWhatsAppSchema
       foreignKey({
         columns: [t.workspaceId, t.invoiceId],
         foreignColumns: [invoices.workspaceId, invoices.id],
+      }),
+      foreignKey({
+        name: "hosted_delivery_consent_fk",
+        columns: [t.consentEventId, t.accountId, t.workspaceId, t.recipientId],
+        foreignColumns: [
+          whatsappConsentGrants.eventId,
+          whatsappConsentGrants.accountId,
+          whatsappConsentGrants.workspaceId,
+          whatsappConsentGrants.recipientId,
+        ],
+      }),
+      check(
+        "hosted_delivery_requires_consent",
+        sql`${t.state} <> 'queued' or ${t.consentEventId} is not null`,
+      ),
+      unique().on(t.reminderApprovalId),
+      foreignKey({
+        name: "hosted_delivery_reminder_fk",
+        columns: [
+          t.reminderApprovalId,
+          t.accountId,
+          t.workspaceId,
+          t.invoiceId,
+          t.recipientId,
+        ],
+        foreignColumns: [
+          whatsappReminderApprovals.id,
+          whatsappReminderApprovals.accountId,
+          whatsappReminderApprovals.workspaceId,
+          whatsappReminderApprovals.invoiceId,
+          whatsappReminderApprovals.recipientId,
+        ],
       }),
       index("hosted_whatsapp_invoice_delivery").on(t.workspaceId, t.invoiceId),
       check(

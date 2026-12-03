@@ -1,1 +1,9 @@
-{"framework":"nextjs","git":{"deploymentEnabled":false},"buildCommand":"npm run build","installCommand":"npm ci --ignore-scripts","crons":[]}
+{
+  "framework": "nextjs",
+  "git": {
+    "deploymentEnabled": false
+  },
+  "buildCommand": "npm run build:vercel-next",
+  "installCommand": "npm ci --ignore-scripts",
+  "crons": []
+}

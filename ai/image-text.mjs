@@ -26,10 +26,16 @@ let ocrQueue = Promise.resolve();
 
 async function assertOcrAssets() {
   const coreDirectory = path.dirname(require.resolve('tesseract.js-core/package.json'));
-  await Promise.all([
-    access(path.join(coreDirectory, 'tesseract-core-relaxedsimd.wasm')),
-    access(path.join(MODEL_PATH, 'eng.traineddata')),
-  ]);
+  await access(path.join(coreDirectory, 'tesseract-core-relaxedsimd.wasm'));
+  try {
+    await access(path.join(MODEL_PATH, 'eng.traineddata'));
+    return MODEL_PATH;
+  } catch {
+    // Next bundles this module, while the traced model lives at the app root.
+    const deployedModelPath = path.resolve('vendor/tessdata');
+    await access(path.join(deployedModelPath, 'eng.traineddata'));
+    return deployedModelPath;
+  }
 }
 
 function ocrTimeout(message) {
@@ -858,12 +864,15 @@ async function getWorker(workerFactory, timeoutMs, signal) {
   let startingWorker;
   return boundedOcr(() => {
     startingWorker = workerFactory ? Promise.resolve().then(workerFactory)
-      : assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
-        langPath: MODEL_PATH,
-        gzip: false,
-        cacheMethod: 'none',
-        errorHandler: () => {}, // recognize() reports failures to the awaiting job.
-      }));
+      : assertOcrAssets().then(async (langPath) => {
+        const {createWorker} = await import('tesseract.js');
+        return createWorker('eng', 1, {
+          langPath,
+          gzip: false,
+          cacheMethod: 'none',
+          errorHandler: () => {}, // recognize() reports failures to the awaiting job.
+        });
+      });
     return startingWorker;
   }, timeoutMs, () => {
     // A worker that finishes starting after the deadline must not remain alive.
