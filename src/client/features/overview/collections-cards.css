@@ -1,0 +1,136 @@
+/* Legacy overview's intro, top cards and Collections Pulse. */
+.cetld-collections-intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 18px;
+  margin: 12px 0 25px;
+}
+.cetld-collections-intro h1 {
+  font-size: clamp(1.75rem, 3vw, 2.5rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+}
+.cetld-collections-intro p {
+  margin-top: 6px;
+  color: #52675d;
+  font-size: 0.84rem;
+}
+.cetld-collections-intro .cetld-collections-date {
+  margin-bottom: 8px;
+  font-size: 0.63rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.cetld-primary-action {
+  align-content: center;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #163e32;
+  color: #f5fbf6;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-align: center;
+}
+.cetld-collections-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.cetld-collections-stat,
+.cetld-collections-pulse {
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid #dce4dc;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 5px 18px #192d2509;
+}
+.cetld-collections-stat-primary {
+  border-color: #163e32;
+  background: #163e32;
+  color: #f5fbf6;
+}
+.cetld-collections-stat > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.78rem;
+}
+.cetld-collections-stat strong,
+.cetld-pulse-metrics strong {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cetld-collections-stat strong {
+  margin: 16px 0 7px;
+  font-size: clamp(1.3rem, 2.25vw, 2.5rem);
+  letter-spacing: -0.045em;
+}
+.cetld-collections-stat small,
+.cetld-pulse-metrics small {
+  display: block;
+  color: #52675d;
+  font-size: 0.72rem;
+}
+.cetld-collections-stat-primary small {
+  color: #bbd9c9;
+}
+.cetld-currency-caption {
+  margin: 10px 0 20px;
+  color: #52675d;
+  font-size: 0.73rem;
+}
+.cetld-collections-pulse {
+  margin-bottom: 18px;
+}
+.cetld-collections-pulse h2 {
+  font-weight: 650;
+}
+.cetld-collections-pulse header > p {
+  color: #52675d;
+  font-size: 0.78rem;
+}
+.cetld-pulse-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+  margin-top: 16px;
+}
+.cetld-pulse-metrics article {
+  padding: 12px 0;
+  border-top: 1px solid #dce4dc;
+}
+.cetld-pulse-metrics h3 {
+  color: #52675d;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.cetld-pulse-metrics strong {
+  margin: 4px 0;
+  font-size: 1.3rem;
+}
+.cetld-collections-pulse .cetld-currency-caption {
+  margin-bottom: 0;
+}
+@media (max-width: 650px) {
+  .cetld-collections-intro {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .cetld-collections-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .cetld-collections-stat-primary {
+    grid-column: 1 / -1;
+  }
+  .cetld-collections-stat,
+  .cetld-collections-pulse {
+    padding: 14px;
+  }
+}

@@ -11,13 +11,21 @@ import {
   invoiceUploadSchema,
   finalizeInvoiceSchema,
 } from "@/shared/schemas/invoices.schema";
-import { invoiceService } from "./invoices.service";
+import { invoiceOverviewInput } from "@/shared/schemas/invoice-overview.schema";
+import { getInvoiceOverview, invoiceService } from "./invoices.service";
 async function idFrom(c: RouteContext) {
   const id = invoiceIdSchema.safeParse((await c.params).id);
   if (!id.success) throw new BadRequestError("Invalid invoice id");
   return id.data;
 }
 export const invoiceController = {
+  async overview(request: Request) {
+    const user = await getSessionUser();
+    const input = invoiceOverviewInput.parse(
+      Object.fromEntries(new URL(request.url).searchParams),
+    );
+    return ok(await getInvoiceOverview(user.id, input.workspaceId));
+  },
   async list(request: Request) {
     const user = await getSessionUser();
     const input = invoiceFiltersSchema.safeParse(

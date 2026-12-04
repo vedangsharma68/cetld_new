@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { CollectionsCards } from "@/client/features/overview/collections-cards";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { useInvoices } from "@/client/queries/invoices.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
@@ -38,20 +38,6 @@ export default function OverviewPage() {
   const [selectedBusiness, selectBusiness] = useState("");
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Overview</h1>
-          <p className="mt-2 text-sm text-[#52675d]">
-            Your collections at a glance.
-          </p>
-        </div>
-        <Link
-          href="/invoices"
-          className="rounded-lg bg-[#163e32] px-4 py-2 text-sm font-medium text-white"
-        >
-          Invoice ledger
-        </Link>
-      </div>
       <QueryBoundary query={businesses}>
         {(rows) => {
           const workspaceId =
@@ -74,6 +60,7 @@ export default function OverviewPage() {
                   </select>
                 </label>
               )}
+              <CollectionsCards workspaceId={workspaceId} />
               <section
                 className="rounded-2xl border border-[#dce4dc] bg-white"
                 aria-labelledby="recent-invoices"

@@ -26,6 +26,8 @@ export const qk = {
   },
   invoices: {
     all: ["invoices"] as const,
+    overview: (workspaceId: string) =>
+      ["invoices", "overview", workspaceId] as const,
     list: (filters: InvoiceFilters) => ["invoices", "list", filters] as const,
     detail: (id: string) => ["invoices", "detail", id] as const,
   },

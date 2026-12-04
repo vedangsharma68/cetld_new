@@ -5,7 +5,12 @@ import type {
   InvoiceFilters,
   CreateInvoiceInput,
 } from "@/shared/schemas/invoices.schema";
+import type { InvoiceOverview } from "@/shared/schemas/invoice-overview.schema";
 export const invoicesApi = {
+  overview: (workspaceId: string) =>
+    http<InvoiceOverview>(
+      `/invoices/overview?${new URLSearchParams({ workspaceId })}`,
+    ),
   list: (f: InvoiceFilters) =>
     httpPaginated<Invoice>(
       `/invoices?${new URLSearchParams(Object.entries(f).map(([k, v]) => [k, String(v)]))}`,

@@ -7,6 +7,7 @@ import {
 } from "@/server/lib/errors";
 import { sweepInvoiceFiles } from "./storage-cleanup.service";
 import * as storage from "@/server/lib/storage";
+import { readInvoiceOverview } from "./invoice-overview.repository";
 import { invoiceRepository } from "./invoices.repository";
 import { invoiceFileExtension } from "@/shared/invoice-file-types";
 import { canReadInvoice } from "./invoices.policy";
@@ -120,3 +121,13 @@ export function createInvoiceService(
   };
 }
 export const invoiceService = createInvoiceService();
+
+export async function getInvoiceOverview(userId: string, workspaceId: string) {
+  canReadInvoice(
+    await invoiceRepository.membership(userId, workspaceId),
+    workspaceId,
+  );
+  const overview = await readInvoiceOverview(userId, workspaceId);
+  if (!overview) throw new NotFoundError("Invoice");
+  return overview;
+}

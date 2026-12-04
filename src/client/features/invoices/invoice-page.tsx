@@ -30,7 +30,7 @@ export function InvoicePage() {
     <>
       <PageHeader
         title="Invoices"
-        description="Private PDF invoice files. Local migration preview, existing Cetld is unchanged."
+        description="Balances, due dates & follow-ups."
       />
       <QueryBoundary query={businesses}>
         {(rows) => <InvoiceBusiness businesses={rows} />}
@@ -105,7 +105,8 @@ function InvoiceBusiness({
         </select>
       </label>
       <form
-        className="grid gap-4 rounded-xl border bg-white p-5 md:grid-cols-3"
+        id="new-invoice"
+        className="cetld-detail-panel grid scroll-mt-24 gap-4 p-5 md:grid-cols-3"
         onSubmit={form.handleSubmit(async (input) => {
           try {
             await create.mutateAsync(input);
@@ -140,7 +141,7 @@ function InvoiceBusiness({
         </label>
         <button
           disabled={create.isPending || !workspaceId}
-          className="rounded bg-slate-900 px-4 py-3 text-white"
+          className="cetld-primary-action"
         >
           Add invoice
         </button>
@@ -153,13 +154,13 @@ function InvoiceBusiness({
       <QueryBoundary query={list} isEmpty={(data) => data.data.length === 0}>
         {(result) => (
           <div
-            className="block w-full min-w-0 max-w-full overflow-x-auto rounded-xl border"
+            className="cetld-detail-panel block w-full min-w-0 max-w-full overflow-x-auto"
             tabIndex={0}
             role="region"
             aria-label="Invoice list"
           >
             <table className="w-full text-left sm:min-w-[650px]">
-              <thead className="hidden bg-slate-100 sm:table-header-group">
+              <thead className="hidden bg-[#f3f5ef] text-[#52675d] sm:table-header-group">
                 <tr>
                   <th className="p-4">Invoice</th>
                   <th>Amount</th>

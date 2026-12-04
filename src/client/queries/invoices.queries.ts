@@ -3,6 +3,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { invoicesApi } from "@/client/api/invoices.api";
 import { qk } from "./query-keys";
 import type { InvoiceFilters } from "@/shared/schemas/invoices.schema";
+export const useInvoiceOverview = (workspaceId: string) =>
+  useQuery({
+    queryKey: qk.invoices.overview(workspaceId),
+    queryFn: () => invoicesApi.overview(workspaceId),
+    enabled: Boolean(workspaceId),
+  });
 export const useInvoices = (filters: InvoiceFilters) =>
   useQuery({
     queryKey: qk.invoices.list(filters),
