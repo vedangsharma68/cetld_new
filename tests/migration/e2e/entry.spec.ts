@@ -1,7 +1,12 @@
-import { fixtureSession, signInFixture } from "./clerk-session";
+import {
+  blockFixtureClerkFrontend,
+  fixtureSession,
+  signInFixture,
+} from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 test("landing and login fit desktop and narrow mobile", async ({ page }) => {
+  await blockFixtureClerkFrontend(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });

@@ -31,7 +31,12 @@ export function fixtureSession(userId = "user_fixture_owner", azp = origin) {
   };
 }
 
+export async function blockFixtureClerkFrontend(page: Page) {
+  await page.route("https://clerk.cetld.invalid/**", (route) => route.abort());
+}
+
 export async function signInFixture(page: Page) {
+  await blockFixtureClerkFrontend(page);
   const { token, iat } = fixtureSession();
   await page.context().addCookies([
     { name: "__session", value: token, url: origin },
