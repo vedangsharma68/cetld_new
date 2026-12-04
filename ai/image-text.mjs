@@ -11,7 +11,8 @@ const MAX_PIXELS = 12_000_000;
 const MAX_TEXT_CHARS = 100_000;
 const FIELD_CONFIDENCE_CAP = 0.69;
 const MODEL_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../vendor/tessdata');
-const require = createRequire(import.meta.url);
+// Keep this as a Node resolver so the bundled worker gets a real file path.
+const resolveOcrPackage = createRequire(path.resolve("package.json")).resolve;
 const DEFAULT_OCR_TIMEOUT_MS = 16_000;
 const OCR_WORKER_IDLE_MS = 30_000;
 const UNCERTAIN_FIELDS = [
@@ -25,11 +26,17 @@ let idleWorkerTimer;
 let ocrQueue = Promise.resolve();
 
 async function assertOcrAssets() {
-  const coreDirectory = path.dirname(require.resolve('tesseract.js-core/package.json'));
-  await Promise.all([
-    access(path.join(coreDirectory, 'tesseract-core-relaxedsimd.wasm')),
-    access(path.join(MODEL_PATH, 'eng.traineddata')),
-  ]);
+  const coreDirectory = path.dirname(resolveOcrPackage('tesseract.js-core/package.json'));
+  await access(path.join(coreDirectory, 'tesseract-core-relaxedsimd.wasm'));
+  try {
+    await access(path.join(MODEL_PATH, 'eng.traineddata'));
+    return MODEL_PATH;
+  } catch {
+    // Next bundles this module, while the traced model lives at the app root.
+    const deployedModelPath = path.resolve('vendor/tessdata');
+    await access(path.join(deployedModelPath, 'eng.traineddata'));
+    return deployedModelPath;
+  }
 }
 
 function ocrTimeout(message) {
@@ -101,14 +108,14 @@ function amountFromLine(spans, labels, warnings, fieldName) {
 const integerDigits = String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)`;
 const amountDigits = String.raw`${integerDigits}(?:\.\d{1,2})?`;
 const moneyPrefix = String.raw`(?:INR|Rs\.?|USD|EUR|GBP|AED|SGD|AUD|CAD|CHF|[₹$€£])`;
-const gstComponents = ['cgst','sgst','igst','utgst'];
+export const gstComponents = Object.freeze(['cgst','sgst','igst','utgst']);
 const taxRate = String.raw`(?:@? *\d{1,3}(?:[.,]\d{1,4})? *%|\( *\d{1,3}(?:[.,]\d{1,4})? *% *\))`;
 const moneyPattern = new RegExp(String.raw`^(?:${moneyPrefix} *)?(-?${integerDigits}(?:\.\d{1,2}|,\d{2})?)(?: *(?:INR|Rs\.?|₹))?$`, 'i');
 const totalLabels = ['grand total', 'invoice total', 'net total', 'net payable', 'total'];
 const dueLabels = ['amount due', 'total due', 'outstanding', 'outstanding amount'];
 const subtotalLabels = ['subtotal','sub total','taxable','taxable subtotal','taxable value','taxable amount','total taxable value','total taxable amount'];
-const aggregateTaxLabels = ['gst','sales tax','tax','vat','tax amount','gst amount','tax total','gst total',
-  'total tax','total tax amount','total gst','total gst amount'];
+export const aggregateTaxLabels = Object.freeze(['gst','sales tax','tax','vat','tax amount','gst amount','tax total','gst total',
+  'total tax','total tax amount','total gst','total gst amount']);
 const taxLabels = [...gstComponents,...aggregateTaxLabels].sort((a,b)=>b.length-a.length).join('|');
 const summaryLabels = [...totalLabels,...subtotalLabels,...gstComponents,...aggregateTaxLabels];
 const labelOnly = new RegExp(`^(${[...summaryLabels].sort((a,b)=>b.length-a.length).join('|')})(?: ${taxRate})?(?= |[:|₹$€£]|$)`,'i');
@@ -858,12 +865,15 @@ async function getWorker(workerFactory, timeoutMs, signal) {
   let startingWorker;
   return boundedOcr(() => {
     startingWorker = workerFactory ? Promise.resolve().then(workerFactory)
-      : assertOcrAssets().then(() => import('tesseract.js')).then(({createWorker}) => createWorker('eng', 1, {
-        langPath: MODEL_PATH,
-        gzip: false,
-        cacheMethod: 'none',
-        errorHandler: () => {}, // recognize() reports failures to the awaiting job.
-      }));
+      : assertOcrAssets().then(async (langPath) => {
+        const {createWorker} = await import('tesseract.js');
+        return createWorker('eng', 1, {
+          langPath,
+          gzip: false,
+          cacheMethod: 'none',
+          errorHandler: () => {}, // recognize() reports failures to the awaiting job.
+        });
+      });
     return startingWorker;
   }, timeoutMs, () => {
     // A worker that finishes starting after the deadline must not remain alive.

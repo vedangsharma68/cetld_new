@@ -1,0 +1,1 @@
+ALTER TABLE "hosted_whatsapp"."deliveries" ADD COLUMN "result_code" text;

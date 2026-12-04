@@ -1,0 +1,567 @@
+{
+  "id": "199dcf73-9f33-464d-8286-4f12f5846dd1",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "worker_fixture.inbox": {
+      "name": "inbox",
+      "schema": "worker_fixture",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outbox_id": {
+          "name": "outbox_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "event_key": {
+          "name": "event_key",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "inbox_created_at_id_index": {
+          "name": "inbox_created_at_id_index",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"worker_fixture\".\"inbox\".\"state\" = 'queued'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "inbox_finished_at_id_index": {
+          "name": "inbox_finished_at_id_index",
+          "columns": [
+            {
+              "expression": "finished_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"worker_fixture\".\"inbox\".\"kind\" = 'ping' and \"worker_fixture\".\"inbox\".\"state\" = 'done' and \"worker_fixture\".\"inbox\".\"archived_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "inbox_workspace_id_recipient_id_recipients_workspace_id_id_fk": {
+          "name": "inbox_workspace_id_recipient_id_recipients_workspace_id_id_fk",
+          "tableFrom": "inbox",
+          "tableTo": "recipients",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["workspace_id", "recipient_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "inbox_workspace_id_outbox_id_outbox_workspace_id_id_fk": {
+          "name": "inbox_workspace_id_outbox_id_outbox_workspace_id_id_fk",
+          "tableFrom": "inbox",
+          "tableTo": "outbox",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["workspace_id", "outbox_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "inbox_workspace_id_event_key_unique": {
+          "name": "inbox_workspace_id_event_key_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "event_key"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "inbox_kind": {
+          "name": "inbox_kind",
+          "value": "(\"worker_fixture\".\"inbox\".\"kind\" = 'delivery_observed' and \"worker_fixture\".\"inbox\".\"outbox_id\" is not null) or (\"worker_fixture\".\"inbox\".\"kind\" in ('opt_out','ping','unsupported') and \"worker_fixture\".\"inbox\".\"outbox_id\" is null)"
+        },
+        "inbox_state": {
+          "name": "inbox_state",
+          "value": "\"worker_fixture\".\"inbox\".\"state\" in ('queued','done','review')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "worker_fixture.outbox": {
+      "name": "outbox",
+      "schema": "worker_fixture",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reminder_id": {
+          "name": "reminder_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "available_at": {
+          "name": "available_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "outbox_available_at_id_index": {
+          "name": "outbox_available_at_id_index",
+          "columns": [
+            {
+              "expression": "available_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"worker_fixture\".\"outbox\".\"state\" = 'queued'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "outbox_workspace_id_recipient_id_recipients_workspace_id_id_fk": {
+          "name": "outbox_workspace_id_recipient_id_recipients_workspace_id_id_fk",
+          "tableFrom": "outbox",
+          "tableTo": "recipients",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["workspace_id", "recipient_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "outbox_workspace_id_reminder_id_reminders_workspace_id_id_fk": {
+          "name": "outbox_workspace_id_reminder_id_reminders_workspace_id_id_fk",
+          "tableFrom": "outbox",
+          "tableTo": "reminders",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["workspace_id", "reminder_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "outbox_workspace_id_id_unique": {
+          "name": "outbox_workspace_id_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "id"]
+        },
+        "outbox_workspace_id_kind_idempotency_key_unique": {
+          "name": "outbox_workspace_id_kind_idempotency_key_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "kind", "idempotency_key"]
+        },
+        "outbox_reminder_id_unique": {
+          "name": "outbox_reminder_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["reminder_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "outbox_kind": {
+          "name": "outbox_kind",
+          "value": "(\"worker_fixture\".\"outbox\".\"kind\" = 'reply' and \"worker_fixture\".\"outbox\".\"reminder_id\" is null) or (\"worker_fixture\".\"outbox\".\"kind\" = 'reminder' and \"worker_fixture\".\"outbox\".\"reminder_id\" = \"worker_fixture\".\"outbox\".\"idempotency_key\" and \"worker_fixture\".\"outbox\".\"reminder_id\" is not null)"
+        },
+        "outbox_state": {
+          "name": "outbox_state",
+          "value": "\"worker_fixture\".\"outbox\".\"state\" in ('queued','sent','blocked','failed')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "worker_fixture.receipts": {
+      "name": "receipts",
+      "schema": "worker_fixture",
+      "columns": {
+        "outbox_id": {
+          "name": "outbox_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "accepted_at": {
+          "name": "accepted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "receipts_outbox_id_outbox_id_fk": {
+          "name": "receipts_outbox_id_outbox_id_fk",
+          "tableFrom": "receipts",
+          "tableTo": "outbox",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["outbox_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "worker_fixture.recipients": {
+      "name": "recipients",
+      "schema": "worker_fixture",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consented_at": {
+          "name": "consented_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "recipients_workspace_id_customer_id_customers_workspace_id_id_fk": {
+          "name": "recipients_workspace_id_customer_id_customers_workspace_id_id_fk",
+          "tableFrom": "recipients",
+          "tableTo": "customers",
+          "columnsFrom": ["workspace_id", "customer_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "recipients_workspace_id_id_unique": {
+          "name": "recipients_workspace_id_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "worker_fixture.reminders": {
+      "name": "reminders",
+      "schema": "worker_fixture",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheduled_for": {
+          "name": "scheduled_for",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "epoch": {
+          "name": "epoch",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "reminders_scheduled_for_id_index": {
+          "name": "reminders_scheduled_for_id_index",
+          "columns": [
+            {
+              "expression": "scheduled_for",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"worker_fixture\".\"reminders\".\"state\" = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "reminders_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "reminders_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "reminders",
+          "tableTo": "invoices",
+          "columnsFrom": ["workspace_id", "invoice_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "reminders_workspace_id_recipient_id_recipients_workspace_id_id_fk": {
+          "name": "reminders_workspace_id_recipient_id_recipients_workspace_id_id_fk",
+          "tableFrom": "reminders",
+          "tableTo": "recipients",
+          "schemaTo": "worker_fixture",
+          "columnsFrom": ["workspace_id", "recipient_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "reminders_workspace_id_id_unique": {
+          "name": "reminders_workspace_id_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "id"]
+        },
+        "reminders_workspace_id_invoice_id_scheduled_for_unique": {
+          "name": "reminders_workspace_id_invoice_id_scheduled_for_unique",
+          "nullsNotDistinct": false,
+          "columns": ["workspace_id", "invoice_id", "scheduled_for"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "reminder_state": {
+          "name": "reminder_state",
+          "value": "\"worker_fixture\".\"reminders\".\"state\" in ('pending','queued','sent','blocked','failed','cancelled')"
+        }
+      },
+      "isRLSEnabled": true
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "worker_fixture": "worker_fixture"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

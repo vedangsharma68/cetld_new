@@ -1,0 +1,4081 @@
+{
+  "id": "ff8a1628-f7d9-4ec8-b409-2950bd833efe",
+  "prevId": "3129087c-c208-4a42-9a30-45ccf87afccc",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.auth_rate_limits": {
+      "name": "auth_rate_limits",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "count": {
+          "name": "count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_start": {
+          "name": "window_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "auth_rate_limits_window_idx": {
+          "name": "auth_rate_limits_window_idx",
+          "columns": [
+            {
+              "expression": "window_start",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.provider_accounts": {
+      "name": "provider_accounts",
+      "schema": "",
+      "columns": {
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_account_id": {
+          "name": "provider_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "provider_accounts_user_id_users_id_fk": {
+          "name": "provider_accounts_user_id_users_id_fk",
+          "tableFrom": "provider_accounts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "provider_accounts_provider_provider_account_id_pk": {
+          "name": "provider_accounts_provider_provider_account_id_pk",
+          "columns": [
+            "provider",
+            "provider_account_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.signup_invites_v2": {
+      "name": "signup_invites_v2",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_hash": {
+          "name": "code_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "signup_invites_v2_code_hash_unique": {
+          "name": "signup_invites_v2_code_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.business_records": {
+      "name": "business_records",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "record_type": {
+          "name": "record_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "custom_fields": {
+          "name": "custom_fields",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deleted_by": {
+          "name": "deleted_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "business_records_workspace_category_idx": {
+          "name": "business_records_workspace_category_idx",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "record_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "business_records_workspace_id_workspaces_id_fk": {
+          "name": "business_records_workspace_id_workspaces_id_fk",
+          "tableFrom": "business_records",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "business_records_deleted_by_users_id_fk": {
+          "name": "business_records_deleted_by_users_id_fk",
+          "tableFrom": "business_records",
+          "tableTo": "users",
+          "columnsFrom": [
+            "deleted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "business_record_deletion_pair": {
+          "name": "business_record_deletion_pair",
+          "value": "(\"business_records\".\"deleted_at\" is null)=(\"business_records\".\"deleted_by\" is null)"
+        },
+        "business_records_record_type_check": {
+          "name": "business_records_record_type_check",
+          "value": "\"business_records\".\"record_type\" ~ '^[a-z][a-z0-9_]{0,63}$'"
+        },
+        "business_records_name_check": {
+          "name": "business_records_name_check",
+          "value": "length(btrim(\"business_records\".\"name\")) between 1 and 200 and \"business_records\".\"name\" !~ '[[:cntrl:]]'"
+        },
+        "business_records_custom_fields_object": {
+          "name": "business_records_custom_fields_object",
+          "value": "jsonb_typeof(\"business_records\".\"custom_fields\")='object' and octet_length(\"business_records\".\"custom_fields\"::text)<=8192"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.customers": {
+      "name": "customers",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "company_name": {
+          "name": "company_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "custom_fields": {
+          "name": "custom_fields",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "external_provider": {
+          "name": "external_provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_customer_id": {
+          "name": "external_customer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_synced_at": {
+          "name": "last_synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sync_status": {
+          "name": "sync_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_sync_error": {
+          "name": "last_sync_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reminder_tone": {
+          "name": "reminder_tone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "customers_workspace_id_unique": {
+          "name": "customers_workspace_id_unique",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "customers_workspace_id_workspaces_id_fk": {
+          "name": "customers_workspace_id_workspaces_id_fk",
+          "tableFrom": "customers",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.email_signup_verifications": {
+      "name": "email_signup_verifications",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "password_hash": {
+          "name": "password_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "business_name": {
+          "name": "business_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "email_signup_expiry_idx": {
+          "name": "email_signup_expiry_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "email_signup_verifications_token_hash_unique": {
+          "name": "email_signup_verifications_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.invoice_number_sequences": {
+      "name": "invoice_number_sequences",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_year": {
+          "name": "invoice_year",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_value": {
+          "name": "last_value",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "invoice_number_sequences_workspace_id_workspaces_id_fk": {
+          "name": "invoice_number_sequences_workspace_id_workspaces_id_fk",
+          "tableFrom": "invoice_number_sequences",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "invoice_number_sequences_workspace_id_invoice_year_pk": {
+          "name": "invoice_number_sequences_workspace_id_invoice_year_pk",
+          "columns": [
+            "workspace_id",
+            "invoice_year"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "invoice_sequence_year_check": {
+          "name": "invoice_sequence_year_check",
+          "value": "\"invoice_number_sequences\".\"invoice_year\" between 2000 and 9999"
+        },
+        "invoice_sequence_value_check": {
+          "name": "invoice_sequence_value_check",
+          "value": "\"invoice_number_sequences\".\"last_value\">0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.invoice_reopening_proposals": {
+      "name": "invoice_reopening_proposals",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_message_id": {
+          "name": "source_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_number": {
+          "name": "invoice_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expected_updated_at": {
+          "name": "expected_updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ledger_fingerprint": {
+          "name": "ledger_fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payment_ids": {
+          "name": "payment_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "decision_message_id": {
+          "name": "decision_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "result": {
+          "name": "result",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "invoice_reopening_proposals_workspace_id_owner_id_workspaces_id_owner_id_fk": {
+          "name": "invoice_reopening_proposals_workspace_id_owner_id_workspaces_id_owner_id_fk",
+          "tableFrom": "invoice_reopening_proposals",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "invoice_reopening_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "invoice_reopening_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "invoice_reopening_proposals",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "invoice_reopening_proposals_source_message_id_unique": {
+          "name": "invoice_reopening_proposals_source_message_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "source_message_id"
+          ]
+        },
+        "invoice_reopening_proposals_decision_message_id_unique": {
+          "name": "invoice_reopening_proposals_decision_message_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "decision_message_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "reopening_amount_check": {
+          "name": "reopening_amount_check",
+          "value": "\"invoice_reopening_proposals\".\"amount\">=0 and scale(\"invoice_reopening_proposals\".\"amount\")<=2"
+        },
+        "reopening_state_check": {
+          "name": "reopening_state_check",
+          "value": "\"invoice_reopening_proposals\".\"state\" in ('pending','confirmed','cancelled','expired','stale')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.payment_reversals": {
+      "name": "payment_reversals",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "proposal_id": {
+          "name": "proposal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "web_proposal_id": {
+          "name": "web_proposal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'owner_invoice_reopening'"
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "payment_reversals_proposal_id_invoice_reopening_proposals_id_fk": {
+          "name": "payment_reversals_proposal_id_invoice_reopening_proposals_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "invoice_reopening_proposals",
+          "columnsFrom": [
+            "proposal_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_reversals_web_proposal_id_web_reopening_proposals_id_fk": {
+          "name": "payment_reversals_web_proposal_id_web_reopening_proposals_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "web_reopening_proposals",
+          "columnsFrom": [
+            "web_proposal_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_reversals_actor_id_users_id_fk": {
+          "name": "payment_reversals_actor_id_users_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "users",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_reversals_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "payment_reversals_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_reversals_workspace_id_payment_id_payments_workspace_id_id_fk": {
+          "name": "payment_reversals_workspace_id_payment_id_payments_workspace_id_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "workspace_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_reversals_workspace_id_actor_id_workspaces_id_owner_id_fk": {
+          "name": "payment_reversals_workspace_id_actor_id_workspaces_id_owner_id_fk",
+          "tableFrom": "payment_reversals",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "reversal_business_payment_unique": {
+          "name": "reversal_business_payment_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "workspace_id",
+            "payment_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "reversal_single_provenance_check": {
+          "name": "reversal_single_provenance_check",
+          "value": "(\"payment_reversals\".\"proposal_id\" is null) <> (\"payment_reversals\".\"web_proposal_id\" is null)"
+        },
+        "reversal_amount_check": {
+          "name": "reversal_amount_check",
+          "value": "\"payment_reversals\".\"amount\">0 and scale(\"payment_reversals\".\"amount\")<=2"
+        },
+        "reversal_reason_check": {
+          "name": "reversal_reason_check",
+          "value": "\"payment_reversals\".\"reason\"='owner_invoice_reopening'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.web_reopening_proposals": {
+      "name": "web_reopening_proposals",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prepare_key": {
+          "name": "prepare_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "decision_key": {
+          "name": "decision_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ledger_fingerprint": {
+          "name": "ledger_fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "web_reopening_proposals_workspace_id_owner_id_workspaces_id_owner_id_fk": {
+          "name": "web_reopening_proposals_workspace_id_owner_id_workspaces_id_owner_id_fk",
+          "tableFrom": "web_reopening_proposals",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "web_reopening_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "web_reopening_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "web_reopening_proposals",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "web_reopening_proposals_prepare_key_unique": {
+          "name": "web_reopening_proposals_prepare_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "prepare_key"
+          ]
+        },
+        "web_reopening_proposals_decision_key_unique": {
+          "name": "web_reopening_proposals_decision_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "decision_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "web_reopening_state_check": {
+          "name": "web_reopening_state_check",
+          "value": "\"web_reopening_proposals\".\"state\" in ('pending','confirmed','cancelled')"
+        },
+        "web_reopening_amount_check": {
+          "name": "web_reopening_amount_check",
+          "value": "\"web_reopening_proposals\".\"amount\">=0 and scale(\"web_reopening_proposals\".\"amount\")<=2"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.accounts": {
+      "name": "accounts",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "waba_id": {
+          "name": "waba_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone_number_id": {
+          "name": "phone_number_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "intake_since": {
+          "name": "intake_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "intake_enabled": {
+          "name": "intake_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "accounts_workspace_id_workspaces_id_fk": {
+          "name": "accounts_workspace_id_workspaces_id_fk",
+          "tableFrom": "accounts",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "accounts_id_workspace_id_unique": {
+          "name": "accounts_id_workspace_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "workspace_id"
+          ]
+        },
+        "accounts_waba_id_phone_number_id_unique": {
+          "name": "accounts_waba_id_phone_number_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "waba_id",
+            "phone_number_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_whatsapp_account_ids": {
+          "name": "hosted_whatsapp_account_ids",
+          "value": "\"hosted_whatsapp\".\"accounts\".\"waba_id\" ~ '^[0-9]{1,32}$' and \"hosted_whatsapp\".\"accounts\".\"phone_number_id\" ~ '^[0-9]{1,32}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.consent_grants": {
+      "name": "consent_grants",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "event_id": {
+          "name": "event_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "hosted_consent_recipient_category": {
+          "name": "hosted_consent_recipient_category",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "recipient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "hosted_consent_event_fk": {
+          "name": "hosted_consent_event_fk",
+          "tableFrom": "consent_grants",
+          "tableTo": "events",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "event_id",
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "id",
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "hosted_consent_grant_category_unique": {
+          "name": "hosted_consent_grant_category_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "event_id",
+            "account_id",
+            "workspace_id",
+            "recipient_id",
+            "category"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_consent_category": {
+          "name": "hosted_consent_category",
+          "value": "\"hosted_whatsapp\".\"consent_grants\".\"category\" in ('service', 'reminder')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.deliveries": {
+      "name": "deliveries",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_event_id": {
+          "name": "source_event_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "consent_event_id": {
+          "name": "consent_event_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reminder_approval_id": {
+          "name": "reminder_approval_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consent_category": {
+          "name": "consent_category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "generated": {
+            "as": "case when \"kind\" = 'reminder' then 'reminder' else 'service' end",
+            "type": "stored"
+          }
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "frame": {
+          "name": "frame",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "frame_digest": {
+          "name": "frame_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "admission_revision": {
+          "name": "admission_revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "result_code": {
+          "name": "result_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "available_at": {
+          "name": "available_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "attempt_token": {
+          "name": "attempt_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_message_id": {
+          "name": "provider_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "accepted_at": {
+          "name": "accepted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "hosted_whatsapp_invoice_delivery": {
+          "name": "hosted_whatsapp_invoice_delivery",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "invoice_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "deliveries_account_id_workspace_id_recipient_id_recipients_account_id_workspace_id_id_fk": {
+          "name": "deliveries_account_id_workspace_id_recipient_id_recipients_account_id_workspace_id_id_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "recipients",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "account_id",
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "deliveries_source_event_id_account_id_workspace_id_recipient_id_events_id_account_id_workspace_id_recipient_id_fk": {
+          "name": "deliveries_source_event_id_account_id_workspace_id_recipient_id_events_id_account_id_workspace_id_recipient_id_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "events",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "source_event_id",
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "id",
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "deliveries_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "deliveries_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "hosted_delivery_consent_fk": {
+          "name": "hosted_delivery_consent_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "consent_grants",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "consent_event_id",
+            "account_id",
+            "workspace_id",
+            "recipient_id",
+            "consent_category"
+          ],
+          "columnsTo": [
+            "event_id",
+            "account_id",
+            "workspace_id",
+            "recipient_id",
+            "category"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "hosted_delivery_reminder_fk": {
+          "name": "hosted_delivery_reminder_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "reminder_approvals",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "reminder_approval_id",
+            "account_id",
+            "workspace_id",
+            "invoice_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "id",
+            "account_id",
+            "workspace_id",
+            "invoice_id",
+            "recipient_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "deliveries_account_id_provider_message_id_unique": {
+          "name": "deliveries_account_id_provider_message_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "provider_message_id"
+          ]
+        },
+        "deliveries_account_id_source_event_id_unique": {
+          "name": "deliveries_account_id_source_event_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "source_event_id"
+          ]
+        },
+        "deliveries_reminder_approval_id_unique": {
+          "name": "deliveries_reminder_approval_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reminder_approval_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_delivery_requires_consent": {
+          "name": "hosted_delivery_requires_consent",
+          "value": "\"hosted_whatsapp\".\"deliveries\".\"state\" not in ('queued','handoff') or \"hosted_whatsapp\".\"deliveries\".\"consent_event_id\" is not null"
+        },
+        "hosted_whatsapp_delivery_kind": {
+          "name": "hosted_whatsapp_delivery_kind",
+          "value": "(\"hosted_whatsapp\".\"deliveries\".\"kind\" = 'reply' and \"hosted_whatsapp\".\"deliveries\".\"source_event_id\" is not null) or (\"hosted_whatsapp\".\"deliveries\".\"kind\" = 'reminder' and \"hosted_whatsapp\".\"deliveries\".\"invoice_id\" is not null)"
+        },
+        "hosted_whatsapp_delivery_state": {
+          "name": "hosted_whatsapp_delivery_state",
+          "value": "\"hosted_whatsapp\".\"deliveries\".\"state\" in ('queued','blocked','handoff','accepted','ambiguous','failed','delivered','read')"
+        },
+        "hosted_whatsapp_delivery_fingerprints": {
+          "name": "hosted_whatsapp_delivery_fingerprints",
+          "value": "\"hosted_whatsapp\".\"deliveries\".\"frame_digest\" ~ '^[a-f0-9]{64}$' and \"hosted_whatsapp\".\"deliveries\".\"admission_revision\" ~ '^[a-f0-9]{64}$'"
+        },
+        "hosted_whatsapp_delivery_attempt": {
+          "name": "hosted_whatsapp_delivery_attempt",
+          "value": "\"hosted_whatsapp\".\"deliveries\".\"attempts\" >= 0 and (\"hosted_whatsapp\".\"deliveries\".\"state\" not in ('handoff','ambiguous') or \"hosted_whatsapp\".\"deliveries\".\"attempt_token\" is not null)"
+        },
+        "hosted_whatsapp_delivery_acceptance": {
+          "name": "hosted_whatsapp_delivery_acceptance",
+          "value": "(\"hosted_whatsapp\".\"deliveries\".\"provider_message_id\" is null) = (\"hosted_whatsapp\".\"deliveries\".\"accepted_at\" is null) and (\"hosted_whatsapp\".\"deliveries\".\"state\" not in ('accepted','delivered','read') or \"hosted_whatsapp\".\"deliveries\".\"accepted_at\" is not null)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.events": {
+      "name": "events",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_id": {
+          "name": "provider_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_timestamp": {
+          "name": "provider_timestamp",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payload": {
+          "name": "payload",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "available_at": {
+          "name": "available_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_review": {
+          "name": "owner_review",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_expires_at": {
+          "name": "review_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "result_code": {
+          "name": "result_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "hosted_whatsapp_pending_events": {
+          "name": "hosted_whatsapp_pending_events",
+          "columns": [
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"hosted_whatsapp\".\"events\".\"state\" = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "hosted_whatsapp_event_recovery": {
+          "name": "hosted_whatsapp_event_recovery",
+          "columns": [
+            {
+              "expression": "lease_until",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"hosted_whatsapp\".\"events\".\"state\" = 'processing'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "hosted_whatsapp_event_recipient_order": {
+          "name": "hosted_whatsapp_event_recipient_order",
+          "columns": [
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "recipient_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "events_account_id_workspace_id_accounts_id_workspace_id_fk": {
+          "name": "events_account_id_workspace_id_accounts_id_workspace_id_fk",
+          "tableFrom": "events",
+          "tableTo": "accounts",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "events_account_id_workspace_id_recipient_id_recipients_account_id_workspace_id_id_fk": {
+          "name": "events_account_id_workspace_id_recipient_id_recipients_account_id_workspace_id_id_fk",
+          "tableFrom": "events",
+          "tableTo": "recipients",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "account_id",
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "events_account_id_kind_provider_id_status_unique": {
+          "name": "events_account_id_kind_provider_id_status_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "kind",
+            "provider_id",
+            "status"
+          ]
+        },
+        "events_id_account_id_workspace_id_recipient_id_unique": {
+          "name": "events_id_account_id_workspace_id_recipient_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_whatsapp_event_kind": {
+          "name": "hosted_whatsapp_event_kind",
+          "value": "(\"hosted_whatsapp\".\"events\".\"kind\" = 'message' and \"hosted_whatsapp\".\"events\".\"status\" = '') or (\"hosted_whatsapp\".\"events\".\"kind\" = 'status' and \"hosted_whatsapp\".\"events\".\"status\" in ('sent','delivered','read','failed'))"
+        },
+        "hosted_whatsapp_event_state": {
+          "name": "hosted_whatsapp_event_state",
+          "value": "\"hosted_whatsapp\".\"events\".\"state\" in ('pending','processing','held','applied')"
+        },
+        "hosted_whatsapp_event_lease": {
+          "name": "hosted_whatsapp_event_lease",
+          "value": "\"hosted_whatsapp\".\"events\".\"attempts\" between 0 and 4 and\n        (\"hosted_whatsapp\".\"events\".\"state\" = 'processing' and \"hosted_whatsapp\".\"events\".\"lease_token\" is not null and \"hosted_whatsapp\".\"events\".\"lease_until\" is not null\n          or \"hosted_whatsapp\".\"events\".\"state\" <> 'processing' and \"hosted_whatsapp\".\"events\".\"lease_token\" is null and \"hosted_whatsapp\".\"events\".\"lease_until\" is null)"
+        },
+        "hosted_whatsapp_review_pair": {
+          "name": "hosted_whatsapp_review_pair",
+          "value": "(\"hosted_whatsapp\".\"events\".\"owner_review\" is null) = (\"hosted_whatsapp\".\"events\".\"review_expires_at\" is null)"
+        },
+        "hosted_whatsapp_event_digest": {
+          "name": "hosted_whatsapp_event_digest",
+          "value": "\"hosted_whatsapp\".\"events\".\"digest\" ~ '^[a-f0-9]{64}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.recipients": {
+      "name": "recipients",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "verified_at": {
+          "name": "verified_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "verification_reference": {
+          "name": "verification_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "service_consented_at": {
+          "name": "service_consented_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reminder_consented_at": {
+          "name": "reminder_consented_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "recipients_account_id_workspace_id_accounts_id_workspace_id_fk": {
+          "name": "recipients_account_id_workspace_id_accounts_id_workspace_id_fk",
+          "tableFrom": "recipients",
+          "tableTo": "accounts",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id",
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id",
+            "workspace_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "recipients_workspace_id_owner_id_workspaces_id_owner_id_fk": {
+          "name": "recipients_workspace_id_owner_id_workspaces_id_owner_id_fk",
+          "tableFrom": "recipients",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "recipients_workspace_id_customer_id_customers_workspace_id_id_fk": {
+          "name": "recipients_workspace_id_customer_id_customers_workspace_id_id_fk",
+          "tableFrom": "recipients",
+          "tableTo": "customers",
+          "columnsFrom": [
+            "workspace_id",
+            "customer_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "recipients_account_id_phone_unique": {
+          "name": "recipients_account_id_phone_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "phone"
+          ]
+        },
+        "recipients_account_id_workspace_id_id_unique": {
+          "name": "recipients_account_id_workspace_id_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "workspace_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_whatsapp_recipient_subject": {
+          "name": "hosted_whatsapp_recipient_subject",
+          "value": "num_nonnulls(\"hosted_whatsapp\".\"recipients\".\"owner_id\", \"hosted_whatsapp\".\"recipients\".\"customer_id\") = 1"
+        },
+        "hosted_whatsapp_recipient_phone": {
+          "name": "hosted_whatsapp_recipient_phone",
+          "value": "\"hosted_whatsapp\".\"recipients\".\"phone\" ~ '^[+][1-9][0-9]{6,14}$'"
+        },
+        "hosted_whatsapp_verification_reference": {
+          "name": "hosted_whatsapp_verification_reference",
+          "value": "length(btrim(\"hosted_whatsapp\".\"recipients\".\"verification_reference\")) between 1 and 256"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.reminder_approvals": {
+      "name": "reminder_approvals",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_id": {
+          "name": "recipient_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scheduled_for": {
+          "name": "scheduled_for",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approval_reference": {
+          "name": "approval_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_revision": {
+          "name": "invoice_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "automation_version": {
+          "name": "automation_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "catalog_revision": {
+          "name": "catalog_revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parameters": {
+          "name": "parameters",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'approved'"
+        }
+      },
+      "indexes": {
+        "hosted_reminder_due": {
+          "name": "hosted_reminder_due",
+          "columns": [
+            {
+              "expression": "scheduled_for",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"hosted_whatsapp\".\"reminder_approvals\".\"state\" = 'approved'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "hosted_reminder_recipient_fk": {
+          "name": "hosted_reminder_recipient_fk",
+          "tableFrom": "reminder_approvals",
+          "tableTo": "recipients",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id",
+            "workspace_id",
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "account_id",
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "hosted_reminder_invoice_fk": {
+          "name": "hosted_reminder_invoice_fk",
+          "tableFrom": "reminder_approvals",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "hosted_reminder_owner_fk": {
+          "name": "hosted_reminder_owner_fk",
+          "tableFrom": "reminder_approvals",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "reminder_approvals_id_account_id_workspace_id_invoice_id_recipient_id_unique": {
+          "name": "reminder_approvals_id_account_id_workspace_id_invoice_id_recipient_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "account_id",
+            "workspace_id",
+            "invoice_id",
+            "recipient_id"
+          ]
+        },
+        "reminder_approvals_account_id_invoice_id_scheduled_for_unique": {
+          "name": "reminder_approvals_account_id_invoice_id_scheduled_for_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "account_id",
+            "invoice_id",
+            "scheduled_for"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "hosted_reminder_approval_state": {
+          "name": "hosted_reminder_approval_state",
+          "value": "\"hosted_whatsapp\".\"reminder_approvals\".\"state\" in ('approved','queued','blocked')"
+        },
+        "hosted_reminder_approval_ref": {
+          "name": "hosted_reminder_approval_ref",
+          "value": "length(btrim(\"hosted_whatsapp\".\"reminder_approvals\".\"approval_reference\")) between 1 and 256 and \"hosted_whatsapp\".\"reminder_approvals\".\"approved_at\" <= \"hosted_whatsapp\".\"reminder_approvals\".\"scheduled_for\""
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.suppressions": {
+      "name": "suppressions",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "account_id": {
+          "name": "account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "suppressed_at": {
+          "name": "suppressed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "suppressions_account_id_accounts_id_fk": {
+          "name": "suppressions_account_id_accounts_id_fk",
+          "tableFrom": "suppressions",
+          "tableTo": "accounts",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "account_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "suppressions_event_id_events_id_fk": {
+          "name": "suppressions_event_id_events_id_fk",
+          "tableFrom": "suppressions",
+          "tableTo": "events",
+          "schemaTo": "hosted_whatsapp",
+          "columnsFrom": [
+            "event_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "suppressions_account_id_phone_pk": {
+          "name": "suppressions_account_id_phone_pk",
+          "columns": [
+            "account_id",
+            "phone"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "hosted_whatsapp.worker_control": {
+      "name": "worker_control",
+      "schema": "hosted_whatsapp",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "admission_revision": {
+          "name": "admission_revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "worker_paused": {
+          "name": "worker_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "service_paused": {
+          "name": "service_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "owner_paused": {
+          "name": "owner_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "media_paused": {
+          "name": "media_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "reminders_paused": {
+          "name": "reminders_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "hosted_whatsapp_control_singleton": {
+          "name": "hosted_whatsapp_control_singleton",
+          "value": "\"hosted_whatsapp\".\"worker_control\".\"id\" = 1 and \"hosted_whatsapp\".\"worker_control\".\"admission_revision\" ~ '^[a-f0-9]{64}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.users": {
+      "name": "users",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'member'"
+        },
+        "email_verified_at": {
+          "name": "email_verified_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "banned_until": {
+          "name": "banned_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "password_hash": {
+          "name": "password_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "session_version": {
+          "name": "session_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "users_email_unique": {
+          "name": "users_email_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "email"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "users_role_check": {
+          "name": "users_role_check",
+          "value": "\"users\".\"role\" in ('admin','member')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.workspace_members": {
+      "name": "workspace_members",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'member'"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "workspace_members_workspace_id_workspaces_id_fk": {
+          "name": "workspace_members_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_members",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "workspace_members_user_id_users_id_fk": {
+          "name": "workspace_members_user_id_users_id_fk",
+          "tableFrom": "workspace_members",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "workspace_members_workspace_id_user_id_pk": {
+          "name": "workspace_members_workspace_id_user_id_pk",
+          "columns": [
+            "workspace_id",
+            "user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "workspace_members_role_check": {
+          "name": "workspace_members_role_check",
+          "value": "\"workspace_members\".\"role\" in ('owner','admin','member')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.workspaces": {
+      "name": "workspaces",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "workspaces_owner_id_users_id_fk": {
+          "name": "workspaces_owner_id_users_id_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "users",
+          "columnsFrom": [
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "workspaces_slug_unique": {
+          "name": "workspaces_slug_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "slug"
+          ]
+        },
+        "workspaces_id_owner_id_key": {
+          "name": "workspaces_id_owner_id_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "owner_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "workspaces_name_check": {
+          "name": "workspaces_name_check",
+          "value": "(((length(btrim(name)) >= 1) AND (length(btrim(name)) <= 160)))"
+        },
+        "workspaces_slug_check": {
+          "name": "workspaces_slug_check",
+          "value": "((slug ~ '^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$'::text))"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.oauth_signup_challenges": {
+      "name": "oauth_signup_challenges",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invite_id": {
+          "name": "invite_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "business_name": {
+          "name": "business_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "oauth_signup_expiry_idx": {
+          "name": "oauth_signup_expiry_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "oauth_signup_challenges_invite_id_signup_invites_v2_id_fk": {
+          "name": "oauth_signup_challenges_invite_id_signup_invites_v2_id_fk",
+          "tableFrom": "oauth_signup_challenges",
+          "tableTo": "signup_invites_v2",
+          "columnsFrom": [
+            "invite_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "oauth_signup_challenges_token_hash_unique": {
+          "name": "oauth_signup_challenges_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.invoices": {
+      "name": "invoices",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "customer_id": {
+          "name": "customer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invoice_number": {
+          "name": "invoice_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_paid": {
+          "name": "amount_paid",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'0'"
+        },
+        "financial_status": {
+          "name": "financial_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'draft'"
+        },
+        "issue_date": {
+          "name": "issue_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "due_date": {
+          "name": "due_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "notes": {
+          "name": "notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "custom_fields": {
+          "name": "custom_fields",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "external_provider": {
+          "name": "external_provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_invoice_id": {
+          "name": "external_invoice_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_synced_at": {
+          "name": "last_synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sync_status": {
+          "name": "sync_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_sync_error": {
+          "name": "last_sync_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_follow_up_at": {
+          "name": "last_follow_up_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reminder_count": {
+          "name": "reminder_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "customer_phone": {
+          "name": "customer_phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "follow_up_settings": {
+          "name": "follow_up_settings",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "automation_version": {
+          "name": "automation_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "followup_state": {
+          "name": "followup_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'paused'"
+        },
+        "next_follow_up_at": {
+          "name": "next_follow_up_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lifecycle_risk_verified": {
+          "name": "lifecycle_risk_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "deleted_by": {
+          "name": "deleted_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending_upload'"
+        },
+        "file_path": {
+          "name": "file_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "original_file_name": {
+          "name": "original_file_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "file_size": {
+          "name": "file_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mime_type": {
+          "name": "mime_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "uploaded_at": {
+          "name": "uploaded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "invoices_business_number_unique": {
+          "name": "invoices_business_number_unique",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "invoice_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "invoices_workspace_id_pair": {
+          "name": "invoices_workspace_id_pair",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "invoices_workspace_id_workspaces_id_fk": {
+          "name": "invoices_workspace_id_workspaces_id_fk",
+          "tableFrom": "invoices",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoices_owner_id_users_id_fk": {
+          "name": "invoices_owner_id_users_id_fk",
+          "tableFrom": "invoices",
+          "tableTo": "users",
+          "columnsFrom": [
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoices_deleted_by_users_id_fk": {
+          "name": "invoices_deleted_by_users_id_fk",
+          "tableFrom": "invoices",
+          "tableTo": "users",
+          "columnsFrom": [
+            "deleted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoices_workspace_id_customer_id_customers_workspace_id_id_fk": {
+          "name": "invoices_workspace_id_customer_id_customers_workspace_id_id_fk",
+          "tableFrom": "invoices",
+          "tableTo": "customers",
+          "columnsFrom": [
+            "workspace_id",
+            "customer_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "invoices_status_check": {
+          "name": "invoices_status_check",
+          "value": "\"invoices\".\"status\" in ('pending_upload','uploaded')"
+        },
+        "invoices_path_check": {
+          "name": "invoices_path_check",
+          "value": "\"invoices\".\"file_path\" is null or \"invoices\".\"file_path\"=\"invoices\".\"owner_id\"::text||'/'||\"invoices\".\"id\"::text||\n        case \"invoices\".\"mime_type\" when 'image/jpeg' then '.jpg' when 'image/png' then '.png' else '.pdf' end"
+        },
+        "invoices_uploaded_check": {
+          "name": "invoices_uploaded_check",
+          "value": "\"invoices\".\"status\"<>'uploaded' or (\"invoices\".\"file_path\" is not null and \"invoices\".\"file_size\" is not null and \"invoices\".\"mime_type\" is not null and \"invoices\".\"uploaded_at\" is not null)"
+        },
+        "invoices_amount_check": {
+          "name": "invoices_amount_check",
+          "value": "\"invoices\".\"amount\">=0 and scale(\"invoices\".\"amount\")<=2 and \"invoices\".\"amount\"<10000000000000000"
+        },
+        "invoices_paid_amount_check": {
+          "name": "invoices_paid_amount_check",
+          "value": "\"invoices\".\"amount_paid\">=0 and \"invoices\".\"amount_paid\"<=\"invoices\".\"amount\" and scale(\"invoices\".\"amount_paid\")<=2"
+        },
+        "invoices_financial_status_check": {
+          "name": "invoices_financial_status_check",
+          "value": "\"invoices\".\"financial_status\" in ('draft','open','partially_paid','sent','overdue','paid','void','cancelled')"
+        },
+        "invoices_file_type_check": {
+          "name": "invoices_file_type_check",
+          "value": "\"invoices\".\"mime_type\" is null or \"invoices\".\"mime_type\"='application/pdf' or\n        (\"invoices\".\"status\"='uploaded' and \"invoices\".\"mime_type\" in ('image/jpeg','image/png'))"
+        },
+        "invoices_size_check": {
+          "name": "invoices_size_check",
+          "value": "\"invoices\".\"file_size\" is null or (\"invoices\".\"file_size\">0 and \"invoices\".\"file_size\"<=10485760)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.storage_cleanup_jobs": {
+      "name": "storage_cleanup_jobs",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "path": {
+          "name": "path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "not_before": {
+          "name": "not_before",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()+interval '3 hours'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "storage_cleanup_age_idx": {
+          "name": "storage_cleanup_age_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.payments": {
+      "name": "payments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_by": {
+          "name": "recorded_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paid_at": {
+          "name": "paid_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "method": {
+          "name": "method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "external_provider": {
+          "name": "external_provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_payment_id": {
+          "name": "external_payment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_synced_at": {
+          "name": "last_synced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sync_status": {
+          "name": "sync_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_sync_error": {
+          "name": "last_sync_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "reference": {
+          "name": "reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "settle_remaining": {
+          "name": "settle_remaining",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "payments_business_idempotency": {
+          "name": "payments_business_idempotency",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "idempotency_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "payments_recorded_by_users_id_fk": {
+          "name": "payments_recorded_by_users_id_fk",
+          "tableFrom": "payments",
+          "tableTo": "users",
+          "columnsFrom": [
+            "recorded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payments_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "payments_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "payments",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "payments_business_id_unique": {
+          "name": "payments_business_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "workspace_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "payments_amount_check": {
+          "name": "payments_amount_check",
+          "value": "\"payments\".\"amount\">0 and scale(\"payments\".\"amount\")<=2 and \"payments\".\"amount\"<10000000000000000"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.invoice_lifecycle_proposals": {
+      "name": "invoice_lifecycle_proposals",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_number": {
+          "name": "invoice_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "had_payment": {
+          "name": "had_payment",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "had_sent_reminder": {
+          "name": "had_sent_reminder",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmation_key": {
+          "name": "confirmation_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancel_key": {
+          "name": "cancel_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "restore_key": {
+          "name": "restore_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "snapshot": {
+          "name": "snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "lifecycle_business_owner_key": {
+          "name": "lifecycle_business_owner_key",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "idempotency_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "lifecycle_business_restore_key": {
+          "name": "lifecycle_business_restore_key",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "restore_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "lifecycle_business_owner_state": {
+          "name": "lifecycle_business_owner_state",
+          "columns": [
+            {
+              "expression": "workspace_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "invoice_lifecycle_proposals_workspace_id_workspaces_id_fk": {
+          "name": "invoice_lifecycle_proposals_workspace_id_workspaces_id_fk",
+          "tableFrom": "invoice_lifecycle_proposals",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoice_lifecycle_proposals_owner_id_users_id_fk": {
+          "name": "invoice_lifecycle_proposals_owner_id_users_id_fk",
+          "tableFrom": "invoice_lifecycle_proposals",
+          "tableTo": "users",
+          "columnsFrom": [
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoice_lifecycle_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "invoice_lifecycle_proposals_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "invoice_lifecycle_proposals",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "lifecycle_state_check": {
+          "name": "lifecycle_state_check",
+          "value": "\"invoice_lifecycle_proposals\".\"state\" in ('pending','cancelled','deleted','restored','expired','stale')"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.workspace_ai_settings": {
+      "name": "workspace_ai_settings",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "primary_model": {
+          "name": "primary_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fallback_model": {
+          "name": "fallback_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "offline_invoice_provenance": {
+          "name": "offline_invoice_provenance",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "workspace_ai_settings_workspace_id_workspaces_id_fk": {
+          "name": "workspace_ai_settings_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_ai_settings",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "workspace_ai_settings_fallback_model_check": {
+          "name": "workspace_ai_settings_fallback_model_check",
+          "value": "(((fallback_model IS NULL) OR (fallback_model = ANY (ARRAY['@cf/meta/llama-3.3-70b-instruct-fp8-fast'::text, '@cf/meta/llama-4-scout-17b-16e-instruct'::text, '@cf/mistralai/mistral-small-3.1-24b-instruct'::text, '@cf/openai/gpt-oss-20b'::text, '@cf/qwen/qwen3-30b-a3b-fp8'::text, '@cf/zai-org/glm-4.7-flash'::text, 'space-bunny-free'::text, 'longcat-2.5-preview-free'::text, 'gemini-3.5-flash'::text, 'gemini-3.5-flash-lite'::text, 'gpt-oss:20b-cloud'::text])) OR ((length(fallback_model) <= 100) AND (fallback_model ~ '^[a-z0-9][a-z0-9.-]*-free$'::text))))"
+        },
+        "workspace_ai_settings_models_different": {
+          "name": "workspace_ai_settings_models_different",
+          "value": "(((fallback_model IS NULL) OR (fallback_model <> primary_model)))"
+        },
+        "workspace_ai_settings_primary_model_check": {
+          "name": "workspace_ai_settings_primary_model_check",
+          "value": "(((primary_model = ANY (ARRAY['@cf/meta/llama-3.3-70b-instruct-fp8-fast'::text, '@cf/meta/llama-4-scout-17b-16e-instruct'::text, '@cf/mistralai/mistral-small-3.1-24b-instruct'::text, '@cf/openai/gpt-oss-20b'::text, '@cf/qwen/qwen3-30b-a3b-fp8'::text, '@cf/zai-org/glm-4.7-flash'::text, 'gemini-3.5-flash'::text, 'gemini-3.5-flash-lite'::text, 'space-bunny-free'::text])) OR ((length(primary_model) <= 100) AND (primary_model ~ '^[a-z0-9][a-z0-9.-]*-free$'::text))))"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.workspace_settings": {
+      "name": "workspace_settings",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "business_name": {
+          "name": "business_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "default_currency": {
+          "name": "default_currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'INR'"
+        },
+        "default_timezone": {
+          "name": "default_timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'Asia/Kolkata'"
+        },
+        "follow_up_preferences": {
+          "name": "follow_up_preferences",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "whatsapp_owner_attested_at": {
+          "name": "whatsapp_owner_attested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "whatsapp_owner_attested_by": {
+          "name": "whatsapp_owner_attested_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "whatsapp_owner_phone": {
+          "name": "whatsapp_owner_phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_bot_preferences": {
+          "name": "owner_bot_preferences",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "offline_invoice_provenance": {
+          "name": "offline_invoice_provenance",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "workspace_settings_workspace_id_workspaces_id_fk": {
+          "name": "workspace_settings_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_settings",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "workspace_settings_whatsapp_owner_attested_by_users_id_fk": {
+          "name": "workspace_settings_whatsapp_owner_attested_by_users_id_fk",
+          "tableFrom": "workspace_settings",
+          "tableTo": "users",
+          "columnsFrom": [
+            "whatsapp_owner_attested_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "workspace_settings_business_name_check": {
+          "name": "workspace_settings_business_name_check",
+          "value": "(((business_name IS NULL) OR ((length(btrim(business_name)) >= 1) AND (length(btrim(business_name)) <= 200))))"
+        },
+        "workspace_settings_default_currency_check": {
+          "name": "workspace_settings_default_currency_check",
+          "value": "((default_currency ~ '^[A-Z]{3}$'::text))"
+        },
+        "workspace_settings_follow_up_preferences_check": {
+          "name": "workspace_settings_follow_up_preferences_check",
+          "value": "((jsonb_typeof(follow_up_preferences) = 'object'::text))"
+        },
+        "workspace_settings_owner_bot_preferences_object": {
+          "name": "workspace_settings_owner_bot_preferences_object",
+          "value": "(((jsonb_typeof(owner_bot_preferences) = 'object'::text) AND (octet_length((owner_bot_preferences)::text) <= 8192)))"
+        },
+        "workspace_settings_whatsapp_owner_phone_check": {
+          "name": "workspace_settings_whatsapp_owner_phone_check",
+          "value": "(((whatsapp_owner_phone IS NULL) OR (whatsapp_owner_phone ~ '^\\+[1-9][0-9]{7,14}$'::text)))"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.profiles": {
+      "name": "profiles",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "avatar_url": {
+          "name": "avatar_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "profiles_user_id_users_id_fk": {
+          "name": "profiles_user_id_users_id_fk",
+          "tableFrom": "profiles",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "profiles_full_name_check": {
+          "name": "profiles_full_name_check",
+          "value": "\"profiles\".\"full_name\" is null or length(btrim(\"profiles\".\"full_name\")) between 1 and 160"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.invoice_correction_audits": {
+      "name": "invoice_correction_audits",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_kind": {
+          "name": "source_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_event_id": {
+          "name": "source_event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "values": {
+          "name": "values",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "before_snapshot": {
+          "name": "before_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "after_snapshot": {
+          "name": "after_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "clock_timestamp()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "invoice_correction_audits_workspace_id_invoice_id_invoices_workspace_id_id_fk": {
+          "name": "invoice_correction_audits_workspace_id_invoice_id_invoices_workspace_id_id_fk",
+          "tableFrom": "invoice_correction_audits",
+          "tableTo": "invoices",
+          "columnsFrom": [
+            "workspace_id",
+            "invoice_id"
+          ],
+          "columnsTo": [
+            "workspace_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "invoice_correction_audits_workspace_id_owner_id_workspaces_id_owner_id_fk": {
+          "name": "invoice_correction_audits_workspace_id_owner_id_workspaces_id_owner_id_fk",
+          "tableFrom": "invoice_correction_audits",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id",
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id",
+            "owner_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "invoice_correction_source_event_unique": {
+          "name": "invoice_correction_source_event_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "workspace_id",
+            "owner_id",
+            "source_kind",
+            "source_event_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "invoice_correction_source_kind_check": {
+          "name": "invoice_correction_source_kind_check",
+          "value": "\"invoice_correction_audits\".\"source_kind\" in ('whatsapp','dashboard')"
+        }
+      },
+      "isRLSEnabled": true
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "hosted_whatsapp": "hosted_whatsapp"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}
