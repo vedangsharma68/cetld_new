@@ -1,7 +1,8 @@
-import { fixtureSession } from "./clerk-session";
+import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 test("landing and login fit desktop and narrow mobile", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
@@ -13,8 +14,12 @@ test("landing and login fit desktop and narrow mobile", async ({ page }) => {
       fullPage: true,
     });
     await page.getByRole("link", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/login$/);
     await expect(
-      page.getByRole("heading", { name: "Welcome back" }),
+      page.getByRole("heading", { name: "Welcome back", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Consider it booked/ }),
     ).toBeVisible();
     expect(
       await page.evaluate(
@@ -66,4 +71,37 @@ test("wrong-origin authenticated writes are rejected", async ({ request }) => {
 test("future dashboard routes are gated by default", async ({ page }) => {
   await page.goto("/settings/future-module");
   await expect(page).toHaveURL(/\/login$/);
+});
+
+test("the protected app opens the overview and preserves mobile navigation", async ({
+  page,
+}) => {
+  await signInFixture(page);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/app");
+    await expect(
+      page.getByRole("heading", { name: "Recent invoices" }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBeTruthy();
+    await page.screenshot({
+      path: evidencePath(`cetld-next-overview-${width}.png`),
+      fullPage: true,
+    });
+    if (width < 800) {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+    }
+    await page
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("link", { name: "Invoices", exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/invoices$/);
+    await expect(
+      page.getByRole("heading", { name: "Invoices", exact: true }),
+    ).toBeVisible();
+  }
 });

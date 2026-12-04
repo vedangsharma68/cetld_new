@@ -9,7 +9,11 @@ import { userIsNotBanned } from "@/server/lib/user-ban";
 
 export const inviteCode = z.string().regex(/^[a-f0-9]{64}$/);
 
-export async function acceptWorkspaceInvite(userId: string, code: string) {
+export async function acceptWorkspaceInvite(
+  userId: string,
+  code: string,
+  verifiedEmail: string,
+) {
   const codeHash = createHash("sha256").update(code).digest("hex");
   return db.transaction(async (tx) => {
     const [user] = await tx
@@ -31,6 +35,7 @@ export async function acceptWorkspaceInvite(userId: string, code: string) {
       .for("update");
     if (
       !user ||
+      user.email !== verifiedEmail ||
       // Legacy signup codes carry no workspace authority. Leave them unspent.
       !invite?.workspaceId ||
       invite.email.trim().toLowerCase() !== user.email ||

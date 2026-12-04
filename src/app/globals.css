@@ -23,3 +23,14 @@ button:disabled {
 input {
   min-width: 0;
 }
+
+.cetld-brand {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.06em;
+}

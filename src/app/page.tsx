@@ -14,7 +14,7 @@ export default function Home() {
       </p>
       <Link
         className="inline-block rounded-lg bg-slate-900 px-5 py-3 text-white"
-        href="/login"
+        href="/app"
       >
         Sign in
       </Link>

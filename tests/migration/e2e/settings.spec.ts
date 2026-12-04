@@ -7,7 +7,11 @@ test("general settings page shows honest empty state without private settings", 
   await page.setViewportSize({ width: 390, height: 908 });
   await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Settings", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeVisible();

@@ -17,8 +17,8 @@ export default function RootLayout({
         <ClerkProvider
           signInUrl="/login"
           signUpUrl="/signup"
-          signInFallbackRedirectUrl="/customers"
-          signUpFallbackRedirectUrl="/customers"
+          signInFallbackRedirectUrl="/app"
+          signUpFallbackRedirectUrl="/app"
           afterSignOutUrl="/"
         >
           <Providers>{children}</Providers>

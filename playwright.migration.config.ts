@@ -23,24 +23,33 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: "npm run start -- --hostname localhost --port 3107",
-    url: "http://localhost:3107",
-    reuseExistingServer: false,
-    env: {
-      DATABASE_URL:
-        process.env.DATABASE_URL ??
-        "postgresql://fixture@127.0.0.1:6543/postgres",
-      DIRECT_URL: "postgresql://fixture@127.0.0.1:5432/postgres",
-      SUPABASE_URL: "http://127.0.0.1:54321",
-      SUPABASE_SERVICE_ROLE_KEY: "synthetic-test-only",
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsuY2V0bGQuaW52YWxpZCQ",
-      CLERK_SECRET_KEY: "sk_live_synthetic_clerk_bundle_only",
-      CLERK_JWT_KEY: publicKey,
-      APP_URL: "http://localhost:3107",
-      APP_ENV: "test",
-      LOG_LEVEL: "silent",
-      NEXT_TELEMETRY_DISABLED: "1",
+  webServer: [
+    {
+      command: "node tests/migration/e2e/clerk-backend-fixture.mjs",
+      url: "http://127.0.0.1:3108/health",
+      reuseExistingServer: false,
     },
-  },
+    {
+      command: "npm run start -- --hostname localhost --port 3107",
+      url: "http://localhost:3107",
+      reuseExistingServer: false,
+      env: {
+        DATABASE_URL:
+          process.env.DATABASE_URL ??
+          "postgresql://fixture@127.0.0.1:6543/postgres",
+        DIRECT_URL: "postgresql://fixture@127.0.0.1:5432/postgres",
+        SUPABASE_URL: "http://127.0.0.1:54321",
+        SUPABASE_SERVICE_ROLE_KEY: "synthetic-test-only",
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:
+          "pk_live_Y2xlcmsuY2V0bGQuaW52YWxpZCQ",
+        CLERK_SECRET_KEY: "sk_live_synthetic_clerk_bundle_only",
+        CLERK_JWT_KEY: publicKey,
+        CLERK_API_URL: "http://127.0.0.1:3108",
+        APP_URL: "http://localhost:3107",
+        APP_ENV: "test",
+        LOG_LEVEL: "silent",
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+    },
+  ],
 });

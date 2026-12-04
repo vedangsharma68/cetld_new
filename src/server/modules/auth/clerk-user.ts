@@ -40,8 +40,24 @@ export function fromClerkUser(user: User): ClerkIdentity {
   };
 }
 
-export async function getClerkIdentity(userId: string): Promise<ClerkIdentity> {
+async function fetchClerkUser(userId: string) {
   const { clerkClient } = await import("@clerk/nextjs/server");
   const clerk = await clerkClient();
-  return fromClerkUser(await clerk.users.getUser(userId));
+  return clerk.users.getUser(userId);
+}
+
+export async function getClerkIdentity(userId: string): Promise<ClerkIdentity> {
+  return fromClerkUser(await fetchClerkUser(userId));
+}
+
+export async function getClerkSessionIdentity(userId: string) {
+  const user = await fetchClerkUser(userId);
+  if (
+    user.id !== userId ||
+    user.banned !== false ||
+    user.locked !== false ||
+    user.deprovisioned !== false
+  )
+    return null;
+  return fromClerkUser(user);
 }

@@ -13,5 +13,5 @@ export const POST = withHandler(async (request) => {
   const { code } = z
     .object({ code: inviteCode })
     .parse(await readJson(request));
-  return ok(await acceptWorkspaceInvite(user.id, code));
+  return ok(await acceptWorkspaceInvite(user.id, code, user.email));
 });

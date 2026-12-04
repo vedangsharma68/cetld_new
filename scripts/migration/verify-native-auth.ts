@@ -83,15 +83,22 @@ try {
   const digest = createHash("sha256").update(invite).digest("hex");
   await sql`update signup_invites_v2 set workspace_id=${targetWorkspace} where code_hash=${digest}`;
   await assert.rejects(
-    acceptWorkspaceInvite("11111111-1111-4111-8111-111111111111", invite),
+    acceptWorkspaceInvite(
+      "11111111-1111-4111-8111-111111111111",
+      invite,
+      "owner@example.test",
+    ),
     { statusCode: 404 },
   );
-  await assert.rejects(acceptWorkspaceInvite(created!.id, "b".repeat(64)), {
-    statusCode: 404,
-  });
+  await assert.rejects(
+    acceptWorkspaceInvite(created!.id, "b".repeat(64), identity.email!),
+    {
+      statusCode: 404,
+    },
+  );
   const claims = await Promise.all([
-    acceptWorkspaceInvite(created!.id, invite),
-    acceptWorkspaceInvite(created!.id, invite),
+    acceptWorkspaceInvite(created!.id, invite, identity.email!),
+    acceptWorkspaceInvite(created!.id, invite, identity.email!),
   ]);
   assert.deepEqual(claims, [
     { workspaceId: targetWorkspace },

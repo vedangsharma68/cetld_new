@@ -1,0 +1,140 @@
+/* Adapted from the legacy shell, sidebar, topbar, and responsive navigation. */
+.cetld-shell {
+  min-height: 100svh;
+  background: #f3f5ef;
+  color: #192d25;
+  font-family:
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  --cetld-sidebar-width: 225px;
+}
+.cetld-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--cetld-sidebar-width);
+  height: 100svh;
+  max-height: none;
+  padding: 30px 18px;
+  background: #122d25;
+  color: #afc6bb;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.cetld-sidebar-desktop {
+  display: flex;
+}
+.cetld-sidebar .cetld-brand {
+  color: #eff9f3;
+  margin: 0 8px 32px;
+}
+.cetld-nav-label {
+  margin: 0 13px 10px;
+  color: #8cac9c;
+  font-size: 0.62rem;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.cetld-navigation {
+  display: grid;
+  gap: 4px;
+}
+.cetld-navigation a,
+.cetld-sidebar-actions button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  font-size: 0.875rem;
+  text-decoration: none;
+}
+.cetld-navigation a:hover,
+.cetld-sidebar-actions button:hover {
+  background: #ffffff09;
+}
+.cetld-navigation [aria-current="page"] {
+  background: #274b3e;
+  color: #eff9f3;
+}
+.cetld-navigation [aria-current="page"] svg {
+  color: #a4e5bf;
+}
+.cetld-sidebar-actions {
+  margin-top: auto;
+  padding-top: 28px;
+}
+.cetld-sidebar-actions button {
+  width: 100%;
+}
+.cetld-main {
+  min-width: 0;
+  margin-left: var(--cetld-sidebar-width);
+}
+.cetld-topbar,
+.cetld-topbar-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cetld-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  justify-content: space-between;
+  min-height: 62px;
+  padding: 9px clamp(16px, 3.2vw, 42px);
+  background: #fff;
+  border-bottom: 1px solid #dce4dc;
+  color: #52675d;
+  font-size: 0.84rem;
+}
+.cetld-topbar strong {
+  color: #192d25;
+  font-weight: 600;
+}
+.cetld-topbar button:not([class^="cl-"]) {
+  padding: 8px;
+  border-radius: 8px;
+}
+.cetld-topbar button:not([class^="cl-"]):hover {
+  background: #f3f5ef;
+}
+.cetld-content {
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 28px clamp(16px, 3.2vw, 42px) 70px;
+}
+.cetld-mobile-menu,
+.cetld-sidebar-mobile {
+  display: none;
+}
+@media (max-width: 800px) {
+  .cetld-sidebar-desktop {
+    display: none;
+  }
+  .cetld-main {
+    margin-left: 0;
+  }
+  .cetld-mobile-menu {
+    display: inline-flex;
+  }
+  .cetld-sidebar-mobile[open] {
+    display: flex;
+    width: min(280px, 85vw);
+  }
+  .cetld-sidebar-mobile::backdrop {
+    background: #10221b88;
+  }
+  .cetld-drawer-close {
+    padding: 10px 13px;
+    text-align: left;
+    font-size: 0.875rem;
+  }
+}

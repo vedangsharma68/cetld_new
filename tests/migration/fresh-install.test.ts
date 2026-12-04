@@ -691,6 +691,8 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
       ],
       updatedAt,
       banned,
+      locked: false,
+      deprovisioned: false,
     });
     const deliver = (
       id: string,
@@ -746,6 +748,7 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
     expect(
       (await deliver("msg_matching_email", email, version + 2)).status,
     ).toBe(204);
+    clerkGetUser.mockResolvedValue(providerUser(email, version + 2, false));
     expect(await getSessionUser()).toEqual({
       id: userId,
       email,
@@ -788,7 +791,9 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
       },
     ]);
     for (const code of [legacy, expired, revoked])
-      await expect(acceptWorkspaceInvite(userId, code)).rejects.toMatchObject({
+      await expect(
+        acceptWorkspaceInvite(userId, code, email),
+      ).rejects.toMatchObject({
         statusCode: 404,
       });
     expect(await appDb.select().from(signupInvites)).toHaveLength(4);
@@ -798,10 +803,25 @@ it("upgrades populated 0029 identities and invitations, and retries a rolled-bac
       ),
     ).toBe(true);
     expect(await appDb.select().from(workspaceMembers)).toHaveLength(1);
-    expect(await acceptWorkspaceInvite(inviteeId, active)).toEqual({
+    await expect(
+      acceptWorkspaceInvite(inviteeId, active, "new-address@example.test"),
+    ).rejects.toMatchObject({ statusCode: 404 });
+    expect(
+      await acceptWorkspaceInvite(
+        inviteeId,
+        active,
+        "invitee-0029@example.test",
+      ),
+    ).toEqual({
       workspaceId,
     });
-    expect(await acceptWorkspaceInvite(inviteeId, active)).toEqual({
+    expect(
+      await acceptWorkspaceInvite(
+        inviteeId,
+        active,
+        "invitee-0029@example.test",
+      ),
+    ).toEqual({
       workspaceId,
     });
     expect(
@@ -919,8 +939,24 @@ it.each([
     const expectBlocked = () =>
       expect(getSessionUser()).rejects.toMatchObject({ statusCode: 403 });
 
+    const providerUser = (banned: boolean) => ({
+      id: clerkUserId,
+      updatedAt: version,
+      banned,
+      locked: false,
+      deprovisioned: false,
+      primaryEmailAddressId: "primary",
+      emailAddresses: [
+        {
+          id: "primary",
+          emailAddress: email,
+          verification: { status: "verified" },
+        },
+      ],
+    });
     vi.stubEnv("CLERK_WEBHOOK_SIGNING_SECRET", clerkWebhookSecret);
     clerkAuth.mockResolvedValue({ userId: clerkUserId, sessionId: "sess_ban" });
+    clerkGetUser.mockResolvedValue(providerUser(false));
     try {
       if (!adminPending)
         expect(await getSessionUser()).toMatchObject({ id: user.id });
@@ -933,19 +969,7 @@ it.each([
       expect(await readReceipt()).toEqual([]);
       await expectBlocked();
 
-      clerkGetUser.mockResolvedValueOnce({
-        id: clerkUserId,
-        updatedAt: version,
-        banned,
-        primaryEmailAddressId: "primary",
-        emailAddresses: [
-          {
-            id: "primary",
-            emailAddress: email,
-            verification: { status: "verified" },
-          },
-        ],
-      });
+      clerkGetUser.mockResolvedValue(providerUser(banned));
       expect((await deliver()).status).toBe(204);
       expect(await readReceipt()).toHaveLength(1);
       expect(await readUser()).toMatchObject([
@@ -999,6 +1023,8 @@ it("keeps a failed Clerk webhook ban pending during an in-flight session refresh
         id: clerkUserId,
         updatedAt: version,
         banned: false,
+        locked: false,
+        deprovisioned: false,
         primaryEmailAddressId: "primary",
         emailAddresses: [
           {
@@ -2572,6 +2598,20 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   clerkAuth.mockResolvedValue({
     userId: admin[0].clerkUserId,
     sessionId: "sess_hosted_whatsapp_admin",
+  });
+  clerkGetUser.mockResolvedValue({
+    id: admin[0].clerkUserId,
+    banned: false,
+    locked: false,
+    deprovisioned: false,
+    primaryEmailAddressId: "primary",
+    emailAddresses: [
+      {
+        id: "primary",
+        emailAddress: admin[0].email,
+        verification: { status: "verified" },
+      },
+    ],
   });
   const { POST: ban } = await import("@/app/api/v1/admin/users/[id]/ban/route");
   const banOwner = () =>

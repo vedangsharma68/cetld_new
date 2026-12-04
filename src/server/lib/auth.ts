@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { users } from "@/server/db/schema";
 import { syncClerkIdentity } from "@/server/modules/auth/clerk-identity";
-import { getClerkIdentity } from "@/server/modules/auth/clerk-user";
+import { getClerkSessionIdentity } from "@/server/modules/auth/clerk-user";
 import { ForbiddenError, UnauthorizedError } from "./errors";
 import { userIsNotBanned } from "./user-ban";
 
@@ -35,12 +35,13 @@ export async function getSessionUser({
   const { userId, sessionId } = await auth();
   if (!userId || !sessionId) throw new UnauthorizedError();
 
-  let [user] = await findUser(userId);
-  if (!user || (user.active && refreshIdentity)) {
-    // First sign-in may beat the webhook. Invite claims also need the current email.
-    try {
-      await syncClerkIdentity(await getClerkIdentity(userId));
-    } catch (error) {
+  const [existing] = await findUser(userId);
+  if (existing && !existing.active) throw new ForbiddenError();
+
+  // A signed token can outlive an account lock. Check Clerk on every protected
+  // request and leave ban reconciliation to the verified webhook or admin flow.
+  const identity = await getClerkSessionIdentity(userId).catch(
+    (error: unknown) => {
       if (
         error &&
         typeof error === "object" &&
@@ -49,10 +50,15 @@ export async function getSessionUser({
       )
         throw new ForbiddenError();
       throw error;
-    }
-    [user] = await findUser(userId);
-  }
-  if (!user?.active) throw new ForbiddenError();
+    },
+  );
+  if (!identity?.email) throw new ForbiddenError();
+
+  if (!existing || refreshIdentity) await syncClerkIdentity(identity);
+  // A local ban or a verified email change can commit while Clerk is responding.
+  const [user] = await findUser(userId);
+  if (!user?.active || user.email !== identity.email)
+    throw new ForbiddenError();
   return { id: user.id, email: user.email, role: user.role };
 }
 

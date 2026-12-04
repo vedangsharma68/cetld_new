@@ -147,6 +147,8 @@ function clerkUser(snapshot: ReturnType<typeof identity>) {
   return {
     id: snapshot.id,
     banned: snapshot.banned,
+    locked: false,
+    deprovisioned: false,
     updatedAt: snapshot.updatedAt,
     primaryEmailAddressId: "primary",
     emailAddresses: [
@@ -262,8 +264,8 @@ it("checks the verified email under the identity lock before accepting an invite
       }),
       { params: Promise.resolve({}) },
     );
-  expect((await accept(previousCode)).status).toBe(404);
-  expect(clerkGetUser).toHaveBeenCalledTimes(3);
+  expect((await accept(previousCode)).status).toBe(403);
+  expect(clerkGetUser).toHaveBeenCalledWith(previous.id);
   expect(
     await db.select().from(schema.users).where(eq(schema.users.id, invitee.id)),
   ).toMatchObject([
