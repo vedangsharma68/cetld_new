@@ -1,6 +1,7 @@
 "use client";
 import { CorrectionHistory } from "./correction-history";
 import { useLifecycleState } from "@/client/queries/lifecycle.queries";
+import Link from "next/link";
 import { useState } from "react";
 import { LifecycleForm, RestoreInvoice } from "./lifecycle-form";
 import { ReopeningForm } from "./reopening-form";
@@ -24,7 +25,11 @@ import { PageHeader } from "@/client/components/common/page-header";
 import { FormField } from "@/client/components/common/form-field";
 import { toUserMessage } from "@/client/lib/errors";
 import { applyServerErrors } from "@/client/lib/form-errors";
-export function InvoicePage() {
+export function InvoicePage({
+  initialWorkspaceId,
+}: {
+  initialWorkspaceId?: string | string[];
+}) {
   const businesses = useWorkspaces();
   return (
     <>
@@ -33,14 +38,41 @@ export function InvoicePage() {
         description="Balances, due dates & follow-ups."
       />
       <QueryBoundary query={businesses}>
-        {(rows) => <InvoiceBusiness businesses={rows} />}
+        {(rows) => {
+          if (
+            initialWorkspaceId !== undefined &&
+            !rows.some(({ id }) => id === initialWorkspaceId)
+          ) {
+            return (
+              <>
+                <p>This business is unavailable.</p>
+                <Link href="/invoices" className="underline">
+                  Open invoice ledger
+                </Link>
+              </>
+            );
+          }
+          const workspaceId =
+            typeof initialWorkspaceId === "string"
+              ? initialWorkspaceId
+              : (rows[0]?.id ?? "");
+          return (
+            <InvoiceBusiness
+              key={workspaceId}
+              initialWorkspaceId={workspaceId}
+              businesses={rows}
+            />
+          );
+        }}
       </QueryBoundary>
     </>
   );
 }
 function InvoiceBusiness({
+  initialWorkspaceId,
   businesses,
 }: {
+  initialWorkspaceId: string;
   businesses: {
     id: string;
     name: string;
@@ -48,8 +80,7 @@ function InvoiceBusiness({
     canReadBusinessRecords: boolean;
   }[];
 }) {
-  const [selected, setSelected] = useState("");
-  const workspaceId = selected || businesses[0]?.id || "";
+  const [workspaceId, setWorkspaceId] = useState(initialWorkspaceId);
   const canManageLifecycle =
     businesses.find((w) => w.id === workspaceId)?.canManageLifecycle === true;
   const filters = { workspaceId, page: 1, pageSize: 20 };
@@ -93,7 +124,7 @@ function InvoiceBusiness({
           className="ml-3 rounded border p-2"
           value={workspaceId}
           onChange={(e) => {
-            setSelected(e.target.value);
+            setWorkspaceId(e.target.value);
             form.setValue("workspaceId", e.target.value);
           }}
         >

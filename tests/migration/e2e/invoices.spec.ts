@@ -3,12 +3,18 @@ import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 import { invoiceOverviewSchema } from "../../../src/shared/schemas/invoice-overview.schema";
 
-test("invoice metadata UI and cross-business API privacy", async ({ page }) => {
+const primaryWorkspace = "22222222-2222-4222-8222-222222222222";
+const selectedWorkspace = "77777777-7777-4777-8777-777777777777";
+const foreignWorkspace = "44444444-4444-4444-8444-444444444444";
+
+test("overview creates an exact draft in the selected business and protects other businesses", async ({
+  page,
+}) => {
   await signInFixture(page);
   const overview = (id: string) =>
     page.request.get("/api/v1/invoices/overview?workspaceId=" + id);
-  const readRupees = async () => {
-    const response = await overview("22222222-2222-4222-8222-222222222222");
+  const readRupees = async (workspaceId: string) => {
+    const response = await overview(workspaceId);
     expect(response.status()).toBe(200);
     return invoiceOverviewSchema
       .parse((await response.json()).data)
@@ -18,17 +24,41 @@ test("invoice metadata UI and cross-business API privacy", async ({ page }) => {
     const [whole, fraction = ""] = value.split(".");
     return BigInt(whole + fraction.padEnd(2, "0"));
   };
-  const before = await readRupees();
+  const [before, primaryBefore] = await Promise.all([
+    readRupees(selectedWorkspace),
+    readRupees(primaryWorkspace),
+  ]);
   await page.goto("/app");
+  const business = page.getByRole("combobox", {
+    name: "Business",
+    exact: true,
+  });
+  await expect(business).not.toHaveValue(selectedWorkspace);
+  await business.selectOption(selectedWorkspace);
   await expect(
     page.getByRole("heading", { name: "Collections Pulse" }),
   ).toBeVisible();
   await page.getByRole("link", { name: "New invoice", exact: true }).click();
+  await expect(business).toHaveValue(selectedWorkspace);
   await page.getByLabel("Invoice number", { exact: true }).fill("DEMO-0001");
   await page.getByLabel("Amount", { exact: true }).fill("9007199254740993.01");
+  const created = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/v1/invoices" &&
+      response.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "Add invoice", exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  expect((await response.json()).data).toMatchObject({
+    workspaceId: selectedWorkspace,
+    amount: "9007199254740993.01",
+    currency: "INR",
+    financialStatus: "draft",
+  });
   await expect(page.getByText("DEMO-0001", { exact: true })).toBeVisible();
   await page.reload();
+  await expect(business).toHaveValue(selectedWorkspace);
   const invoice = page.getByRole("row").filter({ hasText: "DEMO-0001" });
   await expect(
     invoice.getByText("INR 9007199254740993.01", { exact: false }),
@@ -37,16 +67,19 @@ test("invoice metadata UI and cross-business API privacy", async ({ page }) => {
     path: evidencePath("prototype-invoice-desktop.png"),
     fullPage: true,
   });
-  const after = await readRupees();
+  const after = await readRupees(selectedWorkspace);
   expect(cents(after.drafts) - cents(before.drafts)).toBe(900719925474099301n);
   expect(after.outstanding).toBe(before.outstanding);
-  expect(
-    (await overview("44444444-4444-4444-8444-444444444444")).status(),
-  ).toBe(404);
-  const response = await page.request.get(
-    "/api/v1/invoices?workspaceId=44444444-4444-4444-8444-444444444444",
+  const primaryAfter = await readRupees(primaryWorkspace);
+  expect(cents(primaryAfter.drafts)).toBe(cents(primaryBefore.drafts));
+  expect(cents(primaryAfter.outstanding)).toBe(
+    cents(primaryBefore.outstanding),
   );
-  expect(response.status()).toBe(404);
+  expect((await overview(foreignWorkspace)).status()).toBe(404);
+  const foreign = await page.request.get(
+    "/api/v1/invoices?workspaceId=" + foreignWorkspace,
+  );
+  expect(foreign.status()).toBe(404);
   await page.setViewportSize({ width: 390, height: 900 });
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -55,4 +88,9 @@ test("invoice metadata UI and cross-business API privacy", async ({ page }) => {
     path: evidencePath("prototype-invoice-mobile.png"),
     fullPage: true,
   });
+  await page.goto("/invoices?workspaceId=" + foreignWorkspace);
+  await expect(page.getByText("This business is unavailable.")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Add invoice", exact: true }),
+  ).toHaveCount(0);
 });

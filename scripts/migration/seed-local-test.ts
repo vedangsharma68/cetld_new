@@ -12,6 +12,8 @@ try {
   await sql`update users set clerk_banned=true where clerk_user_id='user_fixture_banned'`;
   await sql`insert into workspaces(id,name,owner_id) values('22222222-2222-4222-8222-222222222222','Synthetic Business','11111111-1111-4111-8111-111111111111'),('44444444-4444-4444-8444-444444444444','Foreign Business','33333333-3333-4333-8333-333333333333') on conflict do nothing`;
   await sql`insert into workspace_members(workspace_id,user_id,role) values('22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','owner'),('44444444-4444-4444-8444-444444444444','33333333-3333-4333-8333-333333333333','owner') on conflict do nothing`;
+  await sql`insert into workspaces(id,name,owner_id) values('77777777-7777-4777-8777-777777777777','Synthetic Secondary Business','11111111-1111-4111-8111-111111111111') on conflict do nothing`;
+  await sql`insert into workspace_members(workspace_id,user_id,role) values('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','owner') on conflict do nothing`;
   await sql`insert into customers(id,workspace_id,name) values('55555555-5555-4555-8555-555555555555','44444444-4444-4444-8444-444444444444','Foreign private customer') on conflict do nothing`;
   await sql`insert into invoices(id,workspace_id,owner_id,invoice_number,amount,currency) values('cccccccc-cccc-4ccc-8ccc-cccccccccccc','22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','SYNTHETIC-HISTORY','12.34','INR')`;
   for (let i = 0; i < 26; i++)

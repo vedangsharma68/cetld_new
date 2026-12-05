@@ -76,7 +76,11 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
                 <p>Your collections at a glance.</p>
               </div>
               <Link
-                href="/invoices#new-invoice"
+                href={{
+                  pathname: "/invoices",
+                  query: { workspaceId },
+                  hash: "new-invoice",
+                }}
                 className="cetld-primary-action"
               >
                 New invoice
