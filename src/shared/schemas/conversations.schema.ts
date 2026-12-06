@@ -8,6 +8,7 @@ export const conversationFilters = z.object({
 export type ConversationEntry = {
   id: string;
   recipientId: string;
+  invoiceId: string | null;
   name: string;
   phone: string;
   occurredAt: string;

@@ -396,13 +396,22 @@ export async function recordHostedDeliveryOutcome(
         whatsappAccounts,
         eq(whatsappRecipients.accountId, whatsappAccounts.id),
       )
-      .leftJoin(invoices, sql`${invoices.id} = ${job.invoiceId}`)
+      .leftJoin(
+        invoices,
+        and(
+          eq(invoices.workspaceId, workspaceId),
+          sql`${invoices.id} = ${job.invoiceId}`,
+        ),
+      )
       .where(
         and(
           eq(whatsappRecipients.id, job.recipientId),
           eq(whatsappAccounts.intakeEnabled, true),
           isNull(whatsappRecipients.revokedAt),
           isNull(invoices.deletedAt),
+          job.kind === "reminder"
+            ? eq(invoices.followupState, "scheduled")
+            : undefined,
         ),
       );
     const [clock] = await tx.execute<{ now: Date | string }>(

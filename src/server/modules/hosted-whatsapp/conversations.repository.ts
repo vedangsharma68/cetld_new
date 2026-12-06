@@ -35,7 +35,7 @@ export async function readOwnedConversations(
       join owned o on o.id = r.workspace_id
       left join ${customers} c on c.id = r.customer_id and c.workspace_id = r.workspace_id
     ), activity as (
-      select e.id, r.id as "recipientId", r.name, r.phone, e.received_at as "occurredAt",
+      select e.id, r.id as "recipientId", null::uuid as "invoiceId", r.name, r.phone, e.received_at as "occurredAt",
         'inbound' as direction, 'message' as kind, e.state as status,
         case when e.payload->>'message_type' = 'text' then left(e.payload->>'message_text', 4096)
              when e.payload->>'message_type' = 'image' then 'Image received'
@@ -46,7 +46,9 @@ export async function readOwnedConversations(
       join recipients r on r.id = e.recipient_id and r.account_id = e.account_id and r.workspace_id = e.workspace_id
       where e.kind = 'message'
       union all
-      select d.id, r.id as "recipientId", r.name, r.phone,
+      select d.id, r.id as "recipientId",
+        case when d.kind = 'reminder' and i.deleted_at is null then i.id end as "invoiceId",
+        r.name, r.phone,
         coalesce(d.accepted_at, d.available_at) as "occurredAt",
         'outbound', d.kind, d.state,
         case when i.deleted_at is null then left(a.body, 4096) end as body,
@@ -57,6 +59,18 @@ export async function readOwnedConversations(
         and a.account_id = d.account_id and a.workspace_id = d.workspace_id
         and a.recipient_id = d.recipient_id and a.invoice_id = d.invoice_id
       left join ${invoices} i on i.workspace_id = d.workspace_id and i.id = d.invoice_id
+      union all
+      select a.id, r.id, i.id, r.name, r.phone, a.approved_at,
+        'outbound', 'reminder',
+        case when i.followup_state = 'scheduled' then a.state else 'blocked' end,
+        left(a.body, 4096), null::text
+      from ${whatsappReminderApprovals} a
+      join recipients r on r.id = a.recipient_id and r.account_id = a.account_id and r.workspace_id = a.workspace_id
+      join ${invoices} i on i.workspace_id = a.workspace_id and i.id = a.invoice_id
+      where i.deleted_at is null and not exists (
+        select 1 from ${whatsappDeliveries} d
+        where d.workspace_id = a.workspace_id and d.reminder_approval_id = a.id
+      )
     ), page as (
       select * from activity order by "occurredAt" desc, id desc, direction desc
       limit ${limit} offset ${offset}

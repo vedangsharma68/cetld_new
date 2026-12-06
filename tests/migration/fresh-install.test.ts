@@ -2546,6 +2546,51 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
   ]);
   expect(graph).toHaveBeenCalledTimes(3);
 
+  const webPause = await approve("REMINDER-WEB-PAUSE");
+  expect(await run()).toMatchObject({ remindersQueued: 1 });
+  const [webPauseJob] = await db
+    .select()
+    .from(whatsappDeliveries)
+    .where(eq(whatsappDeliveries.reminderApprovalId, webPause.id));
+  const activeReminder = await reserveHostedDelivery(
+    appDb,
+    hostedWorkerConfig(process.env)!,
+    space.id,
+    webPauseJob.id,
+  );
+  expect(activeReminder).toMatchObject({ state: "handoff" });
+  const { pauseInvoiceReminders } =
+    await import("@/server/modules/invoices/reminder-pause.service");
+  expect(await pauseInvoiceReminders(owner.id, webPause.invoiceId)).toEqual({
+    mayStillArrive: true,
+  });
+  const readWebPauseJob = async () =>
+    (
+      await db
+        .select()
+        .from(whatsappDeliveries)
+        .where(eq(whatsappDeliveries.id, webPauseJob.id))
+    )[0];
+  expect(await readWebPauseJob()).toMatchObject({
+    state: "handoff",
+    attemptToken: activeReminder!.attemptToken,
+  });
+  expect(
+    await appDb.transaction((tx) =>
+      recordHostedDeliveryOutcome(
+        tx,
+        space.id,
+        webPauseJob.id,
+        activeReminder!.attemptToken!,
+        { kind: "proven_unsent" },
+      ),
+    ),
+  ).toBe(true);
+  expect(await readWebPauseJob()).toMatchObject({
+    state: "blocked",
+    attemptToken: null,
+  });
+
   // Stage distinct deliveries while the owner is authorized so both forms of
   // the ban are checked against actual queued work.
   const pendingBanApproval = await approve("REMINDER-PENDING-BAN");

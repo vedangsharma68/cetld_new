@@ -29,6 +29,54 @@ try {
       '{"type":"text","text":{"body":"Synthetic reply awaiting delivery evidence"},"provider_only":"private fixture value"}',
       repeat('b',64),repeat('c',64),'b4011111-1111-4111-8111-111111111111')`;
   await sql`insert into invoices(id,workspace_id,owner_id,invoice_number,amount,currency) values('cccccccc-cccc-4ccc-8ccc-cccccccccccc','22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','SYNTHETIC-HISTORY','12.34','INR')`;
+  // A queued reminder and an uncertain receipt exercise the web pause without a provider.
+  await sql`insert into customers(id,workspace_id,name,phone)
+    values ('b5100000-0000-4000-8000-000000000001','77777777-7777-4777-8777-777777777777','Synthetic Reminder Customer','+12025550112')`;
+  await sql`insert into invoices(id,workspace_id,owner_id,customer_id,invoice_number,amount,currency,financial_status,followup_state,next_follow_up_at)
+    values ('b5100000-0000-4000-8000-000000000002','77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','b5100000-0000-4000-8000-000000000001','SYNTHETIC-REMINDER','8.35','INR','open','scheduled',now() + interval '2 hours')`;
+  await sql`insert into hosted_whatsapp.accounts (id,workspace_id,waba_id,phone_number_id,intake_since)
+    values ('b5100000-0000-4000-8000-000000000003','77777777-7777-4777-8777-777777777777','905','906',now())`;
+  await sql`insert into hosted_whatsapp.recipients (id,account_id,workspace_id,phone,customer_id,verified_at,verification_reference)
+    values ('b5100000-0000-4000-8000-000000000004','b5100000-0000-4000-8000-000000000003','77777777-7777-4777-8777-777777777777','+12025550112','b5100000-0000-4000-8000-000000000001',now(),'Synthetic reminder fixture')`;
+  await sql`insert into hosted_whatsapp.events (id,account_id,workspace_id,recipient_id,provider_id,kind,phone,digest,payload,state)
+    values ('b5100000-0000-4000-8000-000000000005','b5100000-0000-4000-8000-000000000003','77777777-7777-4777-8777-777777777777','b5100000-0000-4000-8000-000000000004','wamid.synthetic-reminder-opt-in','message','+12025550112',repeat('d',64),'{"message_type":"text","message_text":"Synthetic reminder consent"}','applied')`;
+  await sql`insert into hosted_whatsapp.consent_grants (event_id,account_id,workspace_id,recipient_id,category)
+    values ('b5100000-0000-4000-8000-000000000005','b5100000-0000-4000-8000-000000000003','77777777-7777-4777-8777-777777777777','b5100000-0000-4000-8000-000000000004','reminder')`;
+  const schedule = [
+    {
+      id: "b5100000-0000-4000-8000-000000000006",
+      hours: 1,
+      body: "Synthetic reminder with an uncertain receipt",
+      state: "ambiguous",
+    },
+    {
+      id: "b5100000-0000-4000-8000-000000000007",
+      hours: 2,
+      body: "Synthetic queued reminder",
+      state: "queued",
+    },
+    {
+      id: "b5100000-0000-4000-8000-000000000008",
+      hours: 3,
+      body: "Synthetic approved reminder",
+      state: "approved",
+    },
+  ];
+  for (const { id, hours, body, state } of schedule) {
+    await sql`insert into hosted_whatsapp.reminder_approvals
+      (id,workspace_id,account_id,recipient_id,invoice_id,owner_id,scheduled_for,approved_at,approval_reference,
+      phone,invoice_revision,automation_version,catalog_revision,body,parameters,state)
+      values (${id},'77777777-7777-4777-8777-777777777777','b5100000-0000-4000-8000-000000000003',
+      'b5100000-0000-4000-8000-000000000004','b5100000-0000-4000-8000-000000000002',
+      '11111111-1111-4111-8111-111111111111',now() + ${hours} * interval '1 hour',now(),'Synthetic reviewed draft',
+      '+12025550112',0,'0','synthetic',${body},'[]',${state === "approved" ? "approved" : "queued"})`;
+    if (state === "approved") continue;
+    await sql`insert into hosted_whatsapp.deliveries
+      (workspace_id,account_id,recipient_id,invoice_id,reminder_approval_id,consent_event_id,kind,state,frame,frame_digest,admission_revision,attempt_token)
+      values ('77777777-7777-4777-8777-777777777777','b5100000-0000-4000-8000-000000000003','b5100000-0000-4000-8000-000000000004',
+      'b5100000-0000-4000-8000-000000000002',${id},'b5100000-0000-4000-8000-000000000005','reminder',${state},'{}',
+      repeat('e',64),repeat('f',64),${state === "ambiguous" ? "b5100000-0000-4000-8000-000000000009" : null})`;
+  }
   for (let i = 0; i < 26; i++)
     await sql`insert into invoice_correction_audits(id,workspace_id,owner_id,invoice_id,source_kind,source_event_id,values,before_snapshot,after_snapshot) values(${`dddddddd-dddd-4ddd-8ddd-${String(i).padStart(12, "0")}`},'22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','cccccccc-cccc-4ccc-8ccc-cccccccccccc','dashboard',${"synthetic-source-" + i},'{"notes":"Changed safely"}','{"notes":"Original private value","opaque":"0011"}','{"notes":"Changed safely","opaque":"0011"}')`;
   for (let i = 0; i < 26; i++)

@@ -3,13 +3,17 @@
 import { useState } from "react";
 import { PageHeader } from "@/client/components/common/page-header";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
-import { useConversations } from "@/client/queries/conversations.queries";
+import {
+  useConversations,
+  usePauseReminders,
+} from "@/client/queries/conversations.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import type { ConversationEntry } from "@/shared/schemas/conversations.schema";
 import "./conversations.css";
 
 const labels: Record<string, string> = {
   queued: "Queued",
+  approved: "Approved · awaiting queue",
   blocked: "Blocked",
   handoff: "May still arrive",
   ambiguous: "Delivery uncertain · may still arrive",
@@ -21,6 +25,7 @@ const labels: Record<string, string> = {
 
 function ThreadHistory({ workspaceId }: { workspaceId: string }) {
   const query = useConversations(workspaceId);
+  const pause = usePauseReminders(workspaceId);
   const [recipient, setRecipient] = useState("");
 
   return (
@@ -31,6 +36,13 @@ function ThreadHistory({ workspaceId }: { workspaceId: string }) {
           Received messages, bot replies, and delivery status for this business.
         </p>
       </header>
+      {pause.data && (
+        <p role="status" className="cetld-inbox-note">
+          Future reminders are paused.
+          {pause.data.mayStillArrive &&
+            " A reminder already in progress may still arrive."}
+        </p>
+      )}
       <QueryBoundary query={query}>
         {({ pages }) => {
           const entries = new Map<string, ConversationEntry>();
@@ -80,6 +92,11 @@ function ThreadHistory({ workspaceId }: { workspaceId: string }) {
                           data-direction={entry.direction}
                         >
                           <p>
+                            {entry.kind === "reminder" && (
+                              <strong className="block">
+                                Invoice reminder
+                              </strong>
+                            )}
                             {entry.body ??
                               (entry.kind === "reminder"
                                 ? "Invoice reminder"
@@ -96,6 +113,24 @@ function ThreadHistory({ workspaceId }: { workspaceId: string }) {
                               )}
                             </time>
                           </small>
+                          {entry.kind === "reminder" &&
+                            entry.invoiceId &&
+                            [
+                              "approved",
+                              "queued",
+                              "handoff",
+                              "accepted",
+                              "ambiguous",
+                            ].includes(entry.status) && (
+                              <button
+                                type="button"
+                                className="mt-2 block underline"
+                                disabled={pause.isPending}
+                                onClick={() => pause.mutate(entry.invoiceId!)}
+                              >
+                                Pause reminders
+                              </button>
+                            )}
                         </li>
                       ))}
                     </ol>
