@@ -7,13 +7,14 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
+  MessageSquare,
   RefreshCw,
   Settings,
   Users,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { LegacyBrand } from "@/client/components/legacy-brand";
 import "./dashboard-shell.css";
 
@@ -21,6 +22,7 @@ const navigation = [
   { label: "Overview", href: "/app", Icon: LayoutGrid },
   { label: "Customers", href: "/customers", Icon: Users },
   { label: "Invoices", href: "/invoices", Icon: FileText },
+  { label: "Conversations", href: "/conversations", Icon: MessageSquare },
   { label: "Settings", href: "/settings", Icon: Settings },
 ];
 
@@ -32,6 +34,15 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const drawer = useRef<HTMLDialogElement>(null);
   const queryClient = useQueryClient();
   const router = useRouter();
+  useEffect(() => {
+    const mobileLayout = window.matchMedia("(max-width: 800px)");
+    const dismissOnDesktop = () => {
+      if (!mobileLayout.matches) drawer.current?.close();
+    };
+    mobileLayout.addEventListener("change", dismissOnDesktop);
+    return () => mobileLayout.removeEventListener("change", dismissOnDesktop);
+  }, []);
+
   const menu = (
     <>
       <LegacyBrand />

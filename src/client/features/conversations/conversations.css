@@ -1,0 +1,78 @@
+/* The legacy inbox keeps threads alongside their message history. */
+.cetld-inbox-heading,
+.cetld-inbox-note {
+  padding: 16px 20px;
+}
+.cetld-inbox-heading h2,
+.cetld-inbox-thread h3 {
+  font-weight: 650;
+}
+.cetld-inbox-heading p,
+.cetld-inbox-note {
+  color: #52675d;
+  font-size: 0.84rem;
+}
+.cetld-inbox {
+  display: grid;
+  grid-template-columns: minmax(0, 245px) minmax(0, 1fr);
+  border-block: 1px solid #dce4dc;
+}
+.cetld-inbox-list {
+  padding: 12px;
+  border-right: 1px solid #dce4dc;
+  background: #f3f5ef;
+}
+.cetld-inbox-list button {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.cetld-inbox-list button[aria-pressed="true"] {
+  background: #dceade;
+}
+.cetld-inbox-list small,
+.cetld-inbox-thread small {
+  font-size: 0.74rem;
+  color: #52675d;
+}
+.cetld-inbox-thread h3 {
+  padding: 14px 16px;
+  border-bottom: 1px solid #dce4dc;
+}
+.cetld-inbox-thread ol {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+.cetld-inbox-thread li {
+  width: fit-content;
+  max-width: min(38rem, 90%);
+  padding: 12px;
+  border-radius: 12px;
+  background: #f3f5ef;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.cetld-inbox-thread li[data-direction="outbound"] {
+  justify-self: end;
+  background: #dceade;
+}
+@media (max-width: 640px) {
+  .cetld-inbox {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cetld-inbox-list {
+    display: flex;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid #dce4dc;
+  }
+  .cetld-inbox-list button {
+    width: max-content;
+    flex: 0 0 auto;
+  }
+}

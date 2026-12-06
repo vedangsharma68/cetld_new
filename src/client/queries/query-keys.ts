@@ -1,6 +1,8 @@
 import type { InvoiceFilters } from "@/shared/schemas/invoices.schema";
 import type { CustomerFilters } from "@/shared/schemas/customers.schema";
 export const qk = {
+  conversations: (workspaceId: string) =>
+    ["conversations", workspaceId] as const,
   correctionHistory: {
     list: (workspaceId: string, invoiceId: string) =>
       ["correction-history", workspaceId, invoiceId] as const,
