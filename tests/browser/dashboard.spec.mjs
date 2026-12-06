@@ -104,7 +104,7 @@ for(const [width,height] of [[390,844],[768,1024]])for(const theme of ['light','
     await scrollPage(page,-1,true);await expect(fab).toBeVisible();
     const clearance=await page.evaluate(()=>{
       const fab=document.querySelector('.assistant-fab'),content=document.querySelector('.content'),footer=document.querySelector('.app-footer');
-      return {padding:parseFloat(getComputedStyle(document.querySelector('.main')).paddingBottom),footprint:fab.getBoundingClientRect().height+parseFloat(getComputedStyle(fab).bottom),footerBottom:footer.getBoundingClientRect().bottom,lastCardBottom:document.querySelector('.page').getBoundingClientRect().bottom,fabTop:fab.getBoundingClientRect().top};
+      return {padding:parseFloat(getComputedStyle(content).paddingBottom),footprint:fab.getBoundingClientRect().height+parseFloat(getComputedStyle(fab).bottom),footerBottom:footer.getBoundingClientRect().bottom,lastCardBottom:document.querySelector('.page').getBoundingClientRect().bottom,fabTop:fab.getBoundingClientRect().top};
     });
     expect(clearance.padding).toBeGreaterThanOrEqual(clearance.footprint);
     expect(clearance.footerBottom).toBeLessThan(clearance.fabTop);expect(clearance.lastCardBottom).toBeLessThan(clearance.fabTop);
@@ -367,19 +367,30 @@ test('auth loading ends on the sign-in screen and when an account renders',async
   await expect(page.locator('body')).not.toHaveClass(/auth-loading/);
 });
 
-for(const theme of ['light','dark'])test(`idle mobile content clears the Assistant launcher at 390px in ${theme}`,async({page},info)=>{
-  await page.setViewportSize({width:390,height:844});await boot(page);
+for(const theme of ['light','dark'])test(`the mobile dashboard fills the viewport with Assistant visible in ${theme}`,async({page},info)=>{
+  await page.setViewportSize({width:390,height:664});await boot(page);
   await page.evaluate(theme=>{document.documentElement.classList.toggle('dark',theme==='dark');__ui.state.demo=false;__ui.render()},theme);
   const fab=page.locator('.assistant-fab'),action=page.getByRole('button',{name:'What needs my attention today?',exact:true});
   await expect(fab).toBeVisible();
   expect(await page.locator('.content').evaluate(e=>e.scrollTop)).toBe(0);
-  const clear=()=>page.evaluate(()=>document.querySelector('.content').getBoundingClientRect().bottom<document.querySelector('.assistant-fab').getBoundingClientRect().top);
-  expect(await clear()).toBe(true);
-  expect(await page.locator('.content').evaluate(e=>e.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+  const bottomGap=()=>page.locator('.content').evaluate(e=>Math.abs(innerHeight-e.getBoundingClientRect().bottom));
+  expect(await bottomGap()).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('overview-idle.png'),animations:'disabled'});
-  await action.scrollIntoViewIfNeeded();
-  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  await page.evaluate(()=>document.body.classList.remove('assistant-fab-hidden'));
-  await expect(fab).toBeVisible();await action.click({trial:true});expect(await clear()).toBe(true);
+  await action.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));
+  await expect(fab).toBeHidden();
+  await scrollPage(page,-1,true);
+  await expect(fab).toBeVisible();await action.click({trial:true});
+  expect(await bottomGap()).toBeLessThanOrEqual(1);
   expect(await action.evaluate(e=>{const r=e.getBoundingClientRect(),c=e.closest('.content').getBoundingClientRect();return r.top>=c.top&&r.bottom<=c.bottom})).toBe(true);
+});
+
+test('the mobile launcher clears a simulated safe area without shortening the dashboard',async({page})=>{
+  await page.setViewportSize({width:390,height:664});await boot(page);
+  const session=await page.context().newCDPSession(page);
+  await session.send('Emulation.setSafeAreaInsetsOverride',{insets:{bottom:82,bottomMax:82}});
+  await expect(page.locator('.assistant-fab')).toHaveCSS('bottom','96px');
+  const content=page.locator('.content');
+  await expect(content).toHaveCSS('scroll-padding-bottom','160px');
+  await expect(content).toHaveCSS('padding-bottom','160px');
+  expect(await content.evaluate(e=>e.getBoundingClientRect().bottom)).toBeCloseTo(664,0);
 });
