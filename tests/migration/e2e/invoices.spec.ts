@@ -1,4 +1,4 @@
-import { signInFixture } from "./clerk-session";
+import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 import { invoiceOverviewSchema } from "../../../src/shared/schemas/invoice-overview.schema";
@@ -9,6 +9,7 @@ const foreignWorkspace = "44444444-4444-4444-8444-444444444444";
 
 test("overview creates an exact draft in the selected business and protects other businesses", async ({
   page,
+  request,
 }) => {
   await signInFixture(page);
   const overview = (id: string) =>
@@ -50,7 +51,8 @@ test("overview creates an exact draft in the selected business and protects othe
   await page.getByRole("button", { name: "Add invoice", exact: true }).click();
   const response = await created;
   expect(response.status()).toBe(201);
-  expect((await response.json()).data).toMatchObject({
+  const saved = (await response.json()).data;
+  expect(saved).toMatchObject({
     workspaceId: selectedWorkspace,
     amount: "9007199254740993.01",
     currency: "INR",
@@ -88,6 +90,31 @@ test("overview creates an exact draft in the selected business and protects othe
     path: evidencePath("prototype-invoice-mobile.png"),
     fullPage: true,
   });
+  await page.getByRole("link", { name: "DEMO-0001", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "DEMO-0001", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("article")
+      .getByText("INR 9007199254740993.01", { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    page.getByRole("region", { name: "Original attachment" }),
+  ).toContainText("No original attachment has been uploaded.");
+  await page.screenshot({
+    path: evidencePath("invoice-detail-mobile.png"),
+    fullPage: true,
+  });
+  const foreignDetail = await request.get(`/api/v1/invoices/${saved.id}`, {
+    headers: {
+      authorization: "Bearer " + fixtureSession("user_fixture_foreign").token,
+    },
+  });
+  expect(foreignDetail.status()).toBe(404);
+  await page.getByRole("link", { name: "Invoice ledger", exact: true }).click();
+  await expect(business).toHaveValue(selectedWorkspace);
+
   await page.goto("/invoices?workspaceId=" + foreignWorkspace);
   await expect(page.getByText("This business is unavailable.")).toBeVisible();
   await expect(

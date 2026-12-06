@@ -5,6 +5,7 @@ import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { useInvoices } from "@/client/queries/invoices.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import { useState } from "react";
+import Link from "next/link";
 
 function RecentInvoices({ workspaceId }: { workspaceId: string }) {
   const invoices = useInvoices({ workspaceId, page: 1, pageSize: 5 });
@@ -18,7 +19,12 @@ function RecentInvoices({ workspaceId }: { workspaceId: string }) {
                 className="flex flex-wrap items-center justify-between gap-2 px-5 py-4"
                 key={invoice.id}
               >
-                <span className="font-medium">{invoice.invoiceNumber}</span>
+                <Link
+                  className="font-medium underline underline-offset-4"
+                  href={`/invoices/${invoice.id}`}
+                >
+                  {invoice.invoiceNumber}
+                </Link>
                 <span className="tabular-nums">
                   {invoice.currency} {invoice.amount}
                 </span>

@@ -207,7 +207,12 @@ function InvoiceBusiness({
                     role="row"
                   >
                     <td className="block break-words p-2 font-medium sm:table-cell sm:p-4">
-                      {row.invoiceNumber}
+                      <Link
+                        className="underline underline-offset-4"
+                        href={`/invoices/${row.id}`}
+                      >
+                        {row.invoiceNumber}
+                      </Link>
                     </td>
                     <td className="block p-2 sm:table-cell">
                       {row.currency} {row.amount}

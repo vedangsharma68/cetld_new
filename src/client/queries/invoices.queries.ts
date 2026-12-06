@@ -9,6 +9,11 @@ export const useInvoiceOverview = (workspaceId: string) =>
     queryFn: () => invoicesApi.overview(workspaceId),
     enabled: Boolean(workspaceId),
   });
+export const useInvoice = (id: string) =>
+  useQuery({
+    queryKey: qk.invoices.detail(id),
+    queryFn: () => invoicesApi.detail(id),
+  });
 export const useInvoices = (filters: InvoiceFilters) =>
   useQuery({
     queryKey: qk.invoices.list(filters),

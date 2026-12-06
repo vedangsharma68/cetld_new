@@ -7,6 +7,7 @@ import type {
 } from "@/shared/schemas/invoices.schema";
 import type { InvoiceOverview } from "@/shared/schemas/invoice-overview.schema";
 export const invoicesApi = {
+  detail: (id: string) => http<Invoice>(`/invoices/${encodeURIComponent(id)}`),
   overview: (workspaceId: string) =>
     http<InvoiceOverview>(
       `/invoices/overview?${new URLSearchParams({ workspaceId })}`,
