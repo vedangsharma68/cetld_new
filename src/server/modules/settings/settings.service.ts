@@ -2,7 +2,10 @@ import "server-only";
 import { NotFoundError } from "@/server/lib/errors";
 import { settingsRepository } from "./settings.repository";
 import { canReadSettings, canEditSettings } from "./settings.policy";
-import type { BusinessSettingsView } from "@/shared/schemas/settings.schema";
+import type {
+  BusinessSettingsView,
+  UpdateBusinessSettingsInput,
+} from "@/shared/schemas/settings.schema";
 export function createSettingsService(repository = settingsRepository) {
   return {
     async read(
@@ -28,6 +31,21 @@ export function createSettingsService(repository = settingsRepository) {
               fallbackModel: row.aiSettings.fallbackModel,
             }
           : null,
+      };
+    },
+    async update(
+      userId: string,
+      input: UpdateBusinessSettingsInput,
+    ): Promise<BusinessSettingsView> {
+      const { settings, aiSettings } = await repository.updateForEditor(
+        userId,
+        input,
+      );
+      return {
+        workspaceId: input.workspaceId,
+        canEdit: true,
+        settings,
+        aiSettings,
       };
     },
   };

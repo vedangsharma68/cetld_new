@@ -2,7 +2,7 @@
 import { CorrectionHistory } from "./correction-history";
 import { useLifecycleState } from "@/client/queries/lifecycle.queries";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { LifecycleForm, RestoreInvoice } from "./lifecycle-form";
 import { ReopeningForm } from "./reopening-form";
 import { PaymentForm } from "./payment-form";
@@ -20,6 +20,7 @@ import {
   useIssueInvoice,
 } from "@/client/queries/invoices.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
+import { useBusinessSettings } from "@/client/queries/settings.queries";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { PageHeader } from "@/client/components/common/page-header";
 import { FormField } from "@/client/components/common/form-field";
@@ -90,6 +91,7 @@ function InvoiceBusiness({
     download = useDownloadInvoice(),
     issue = useIssueInvoice();
   const lifecycle = useLifecycleState(workspaceId);
+  const settings = useBusinessSettings(workspaceId);
   const form = useForm<CreateInvoiceInput>({
     resolver: zodResolver(createInvoiceSchema),
     defaultValues: {
@@ -99,6 +101,16 @@ function InvoiceBusiness({
       currency: "INR",
     },
   });
+  const currency =
+    createInvoiceSchema.shape.currency.safeParse(
+      settings.data?.settings?.defaultCurrency,
+    ).data ?? "INR";
+  const { getFieldState, resetField } = form;
+  useEffect(() => {
+    if (!getFieldState("currency").isDirty) {
+      resetField("currency", { defaultValue: currency });
+    }
+  }, [workspaceId, currency, getFieldState, resetField]);
   const error = create.error ?? upload.error ?? download.error ?? issue.error;
   return (
     <div className="min-w-0 max-w-full space-y-6">
@@ -165,7 +177,7 @@ function InvoiceBusiness({
             className="mt-2 w-full rounded border p-3"
             {...form.register("currency")}
           >
-            {["INR", "USD", "EUR", "GBP", "AED"].map((c) => (
+            {createInvoiceSchema.shape.currency.options.map((c) => (
               <option key={c}>{c}</option>
             ))}
           </select>

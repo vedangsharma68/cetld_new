@@ -1,8 +1,9 @@
-import { signInFixture } from "./clerk-session";
+import { fixtureSession, signInFixture } from "./clerk-session";
 import { test, expect } from "@playwright/test";
 import { evidencePath } from "./evidence";
-test("general settings page shows honest empty state without private settings", async ({
+test("edits business settings and keeps settings scoped to the selected workspace", async ({
   page,
+  request,
 }) => {
   await page.setViewportSize({ width: 390, height: 908 });
   await signInFixture(page);
@@ -15,12 +16,9 @@ test("general settings page shows honest empty state without private settings", 
   await expect(
     page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByText("No saved general settings.", { exact: false }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Business settings are read-only.", { exact: false }),
-  ).toBeVisible();
+  await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(
+    "Synthetic Business",
+  );
   await page.getByLabel("Your full name").fill("   ");
   await page.getByRole("button", { name: "Save profile", exact: true }).click();
   await expect(page.locator('[aria-invalid="true"]')).toHaveCount(1);
@@ -34,9 +32,57 @@ test("general settings page shows honest empty state without private settings", 
   await expect(page.getByLabel("Your full name")).toHaveValue(
     "Profile browser exact",
   );
+  const primary = "22222222-2222-4222-8222-222222222222";
+  const secondary = "77777777-7777-4777-8777-777777777777";
+  const business = page.getByLabel("Business", { exact: true });
+  await business.selectOption(secondary);
   await page
-    .getByRole("combobox")
-    .selectOption("22222222-2222-4222-8222-222222222222");
+    .getByLabel("Business name", { exact: true })
+    .fill("Synthetic Secondary Updated");
+  await page
+    .getByLabel("Default currency", { exact: true })
+    .selectOption("CHF");
+  const timezone = page.getByLabel("Default timezone", { exact: true });
+  await timezone.fill("Fake/Timezone");
+  const save = page.getByRole("button", { name: "Save business settings" });
+  await save.click();
+  await expect(timezone).toHaveAttribute("aria-invalid", "true");
+  await timezone.fill("Europe/Zurich");
+  await save.click();
+  await expect(
+    page.getByText("Business settings saved.", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await business.selectOption(secondary);
+  await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(
+    "Synthetic Secondary Updated",
+  );
+  await expect(
+    page.getByLabel("Default currency", { exact: true }),
+  ).toHaveValue("CHF");
+  await expect(timezone).toHaveValue("Europe/Zurich");
+  const foreignUpdate = await request.patch("/api/v1/settings", {
+    headers: {
+      origin: "http://localhost:3107",
+      authorization: "Bearer " + fixtureSession("user_fixture_foreign").token,
+    },
+    data: {
+      workspaceId: primary,
+      businessName: "Foreign test edit",
+      defaultCurrency: "USD",
+      defaultTimezone: "UTC",
+    },
+  });
+  expect(foreignUpdate.status()).toBe(404);
+  expect(foreignUpdate.headers()["x-request-id"]).toBeTruthy();
+  await page.screenshot({
+    path: evidencePath("business-settings-edit-mobile.png"),
+    fullPage: true,
+  });
+  await business.selectOption(primary);
+  await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(
+    "Synthetic Business",
+  );
   const records = page.getByRole("region", {
     name: "Business records",
     exact: true,

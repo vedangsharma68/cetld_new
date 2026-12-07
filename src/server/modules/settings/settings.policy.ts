@@ -1,5 +1,5 @@
 import "server-only";
-import { NotFoundError } from "@/server/lib/errors";
+import { ForbiddenError, NotFoundError } from "@/server/lib/errors";
 import type { Membership } from "../customers/customers.policy";
 export function canReadSettings(
   member: Membership | null,
@@ -10,4 +10,12 @@ export function canReadSettings(
 }
 export function canEditSettings(member: Membership) {
   return member.role === "owner" || member.role === "admin";
+}
+export function requireSettingsEditor(
+  member: Membership | null,
+  workspaceId: string,
+) {
+  if (!member || member.workspaceId !== workspaceId)
+    throw new NotFoundError("Business settings");
+  if (!canEditSettings(member)) throw new ForbiddenError();
 }

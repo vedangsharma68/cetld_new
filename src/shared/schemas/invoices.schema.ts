@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { exactMoneySchema } from "./exact-money";
+import { SUPPORTED_TWO_DECIMAL_CURRENCIES } from "../../../currency-contract.mjs";
 export const invoiceIdSchema = z.uuid();
 export const createInvoiceSchema = z
   .object({
@@ -7,7 +8,7 @@ export const createInvoiceSchema = z
     customerId: z.uuid().nullable().optional(),
     invoiceNumber: z.string().trim().max(100),
     amount: exactMoneySchema,
-    currency: z.enum(["INR", "USD", "EUR", "GBP", "AED"]),
+    currency: z.enum(SUPPORTED_TWO_DECIMAL_CURRENCIES),
   })
   .strict();
 export const invoiceFiltersSchema = z.object({

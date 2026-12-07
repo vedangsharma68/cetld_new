@@ -1,5 +1,6 @@
 "use client";
 import { BusinessRecords } from "./business-records";
+import { BusinessSettingsForm } from "./business-settings-form";
 import { ProfileForm } from "./profile-form";
 import { useState } from "react";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
@@ -13,7 +14,7 @@ export function SettingsPage() {
     <>
       <PageHeader
         title="Settings"
-        description="General business settings. Local migration preview, existing Cetld is unchanged."
+        description="Your business, your preferences."
       />
       <ProfileForm />
       <QueryBoundary query={businesses}>
@@ -31,6 +32,7 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
       <label className="flex flex-wrap items-center gap-3">
         Business
         <select
+          aria-label="Business"
           className="min-w-0 max-w-full rounded border p-2"
           value={workspaceId}
           onChange={(e) => setSelected(e.target.value)}
@@ -50,7 +52,16 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
               aria-label="General business settings"
             >
               <h2 className="text-lg font-semibold">Business</h2>
-              {view.settings ? (
+              {view.canEdit ? (
+                <BusinessSettingsForm
+                  key={workspaceId}
+                  view={view}
+                  workspaceName={
+                    businesses.find((business) => business.id === workspaceId)
+                      ?.name ?? ""
+                  }
+                />
+              ) : view.settings ? (
                 <dl className="space-y-3">
                   <div>
                     <dt className="text-sm text-slate-600">Business name</dt>
@@ -100,11 +111,11 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
                 <p>No saved AI model settings.</p>
               )}
             </section>
-            <p className="text-sm text-slate-600">
-              Business settings are read-only. Owner verification, reminder
-              preferences and integrations are not exposed here. Business
-              settings editing is not available in this migration preview.
-            </p>
+            {!view.canEdit && (
+              <p className="text-sm text-slate-600">
+                Business settings are read-only for your role.
+              </p>
+            )}
           </>
         )}
       </QueryBoundary>
