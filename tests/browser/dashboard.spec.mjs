@@ -394,3 +394,44 @@ test('the mobile launcher clears a simulated safe area without shortening the da
   await expect(content).toHaveCSS('padding-bottom','160px');
   expect(await content.evaluate(e=>e.getBoundingClientRect().bottom)).toBeCloseTo(664,0);
 });
+
+test.describe('touch invoice filter',()=>{
+  test.use({viewport:{width:390,height:664},isMobile:true,hasTouch:true});
+  test('upward scrolling leaves the invoice filter chevron tappable',async({page},info)=>{
+    await boot(page);
+    await page.evaluate(()=>{
+      document.documentElement.classList.add('dark');
+      __ui.state.demo=false;__ui.render();
+    });
+    const fab=page.getByRole('button',{name:'Open Cetld Assistant',includeHidden:true});
+    const filter=page.getByLabel('Filter invoice status');
+    await expect(page.getByRole('heading',{name:'Upcoming invoices'})).toBeAttached();
+    const scrollTop=await filter.evaluate(select=>{
+      const content=select.closest('.content'),r=select.getBoundingClientRect();
+      const launcher=document.querySelector('.assistant-fab');
+      const anchor=innerHeight-parseFloat(getComputedStyle(launcher).bottom)-launcher.offsetHeight/2;
+      return content.scrollTop+r.top+r.height/2-anchor;
+    });
+    await scrollPage(page,scrollTop+16);
+    await expect(page.locator('body')).toHaveClass(/assistant-fab-hidden/);
+    await scrollPage(page,-16,true);
+    await expect(page.locator('body')).not.toHaveClass(/assistant-fab-hidden/);
+    const point=await filter.evaluate(select=>{
+      const rect=select.getBoundingClientRect();
+      const launcher=document.querySelector('.assistant-fab'),{left,right}=launcher.getBoundingClientRect();
+      const bottom=innerHeight-parseFloat(getComputedStyle(launcher).bottom),top=bottom-launcher.offsetHeight;
+      const x=Math.round(rect.right-12),y=Math.round(rect.top+rect.height/2);
+      return {x,y,overlap:x>=left&&x<right&&y>=top&&y<bottom};
+    });
+    expect(point.overlap).toBe(true);
+    expect(await page.locator('.content').evaluate(e=>e.getBoundingClientRect().bottom)).toBeCloseTo(664,0);
+    await page.screenshot({path:info.outputPath('invoice-filter-after-scroll.png')});
+    await expect.poll(()=>page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.id,point)).toBe('filter');
+    await filter.evaluate(select=>select.addEventListener('pointerdown',e=>{select.dataset.pointer=e.pointerType},{once:true}));
+    await page.touchscreen.tap(point.x,point.y);
+    await expect(filter).toHaveAttribute('data-pointer','touch');
+    await page.keyboard.press('Escape');
+    await scrollPage(page,0);
+    await expect(fab).toBeVisible();
+  });
+});
