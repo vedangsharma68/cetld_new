@@ -62,6 +62,12 @@ import { createHostedWhatsAppWebhook } from "@/server/modules/hosted-whatsapp/we
 import { recordHostedDeliveryOutcome } from "@/server/modules/hosted-whatsapp/delivery";
 import { hostedWorkerConfig } from "@/server/modules/hosted-whatsapp/config";
 import { reserveHostedDelivery } from "@/server/modules/hosted-whatsapp/handoff";
+import {
+  sandboxPhoneNumberId,
+  sandboxPing,
+  sandboxReply,
+  sandboxWabaId,
+} from "@/server/modules/hosted-whatsapp/sandbox-config";
 import { parseFixtureCorrection } from "@/server/modules/workers/review-controls";
 import { preservePrintedMoney } from "@/server/modules/workers/printed-money";
 import { openWorkerDatabase, type WorkerDb } from "@/server/modules/workers/db";
@@ -2763,3 +2769,204 @@ it("runs the hosted media, owner review, and reminder lanes with fresh signed gr
       .where(eq(whatsappSuppressions.accountId, binding.id)),
   ).toMatchObject([{ phone: person }]);
 }, 45_000);
+
+it("only sends a fixed sandbox reply after signed scoped opt-in and never retries an uncertain request", async () => {
+  const { POST: canary } =
+    await import("@/app/api/internal/hosted-whatsapp/sandbox-canary/route");
+  const person = "+12025550183";
+  const other = "+12025550184";
+  const start = Math.floor(Date.now() / 1000) - 30;
+  const verifiedAt = new Date((start - 30) * 1000);
+  const [owner] = await db
+    .insert(users)
+    .values({
+      email: "sandbox-owner@example.test",
+      name: "Sandbox Fixture Owner",
+      emailVerifiedAt: verifiedAt,
+    })
+    .returning();
+  const [workspace] = await db
+    .insert(workspaces)
+    .values({ ownerId: owner.id, name: "Sandbox Fixture" })
+    .returning();
+  await db
+    .insert(workspaceMembers)
+    .values({ workspaceId: workspace.id, userId: owner.id, role: "owner" });
+  const [binding] = await db
+    .insert(whatsappAccounts)
+    .values({
+      workspaceId: workspace.id,
+      wabaId: sandboxWabaId,
+      phoneNumberId: sandboxPhoneNumberId,
+      intakeEnabled: true,
+      intakeSince: verifiedAt,
+    })
+    .returning();
+  await db.insert(whatsappRecipients).values({
+    workspaceId: workspace.id,
+    accountId: binding.id,
+    phone: person,
+    ownerId: owner.id,
+    verifiedAt,
+    verificationReference: "synthetic sandbox recipient",
+  });
+  const project = "tgkpysathmrsngoavsqh";
+  const settings = {
+    VERCEL: "1",
+    VERCEL_PROJECT_NAME: "cetld-next",
+    VERCEL_PROJECT_ID: "prj_syntheticnext",
+    NEXT_VERCEL_PROJECT_ID: "prj_syntheticnext",
+    APP_ENV: "preview",
+    APP_URL: "https://cetld-next.vercel.app",
+    DISPATCH_ENABLED: "false",
+    NEXT_SUPABASE_PROJECT_REF: project,
+    DATABASE_URL: `postgresql://postgres.${project}:fixture@aws-0-local.pooler.supabase.com:6543/postgres`,
+    DIRECT_URL: `postgresql://postgres:fixture@db.${project}.supabase.co:5432/postgres`,
+    SUPABASE_URL: `https://${project}.supabase.co`,
+    WHATSAPP_WEBHOOK_ENABLED: "true",
+    WHATSAPP_WORKER_ENABLED: "true",
+    WHATSAPP_SERVICE_REPLIES_ENABLED: "false",
+    WHATSAPP_OWNER_REVIEW_ENABLED: "false",
+    WHATSAPP_MEDIA_INTAKE_ENABLED: "false",
+    WHATSAPP_REMINDERS_ENABLED: "false",
+    WHATSAPP_APP_SECRET: callbackSecret,
+    WHATSAPP_VERIFY_TOKEN: verifyToken,
+    WHATSAPP_ACCESS_TOKEN: "synthetic-canary-token",
+    WHATSAPP_GRAPH_API_VERSION: "v23.0",
+    CRON_SECRET: "synthetic-canary-worker-secret-only",
+    WHATSAPP_SANDBOX_CANARY_ENABLED: "true",
+    WHATSAPP_SANDBOX_WORKSPACE_ID: workspace.id,
+    WHATSAPP_SANDBOX_RECIPIENT: person,
+  };
+  for (const [key, value] of Object.entries(settings)) vi.stubEnv(key, value);
+  const graph = vi.fn(async (target: unknown, init?: RequestInit) => {
+    expect(target).toBe(
+      `https://graph.facebook.com/v23.0/${sandboxPhoneNumberId}/messages`,
+    );
+    expect(init).toMatchObject({
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: "Bearer synthetic-canary-token" },
+    });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      messaging_product: "whatsapp",
+      to: person.slice(1),
+      type: "text",
+      text: { body: sandboxReply, preview_url: false },
+    });
+    return Response.json({
+      messaging_product: "whatsapp",
+      contacts: [{ wa_id: person.slice(1) }],
+      messages: [{ id: "wamid.synthetic-canary" }],
+    });
+  });
+  vi.stubGlobal("fetch", graph);
+  const post = async (phone: string, body: string, offset: number) => {
+    const message = {
+      ...textMessage(phone, body),
+      timestamp: String(start + offset),
+    };
+    const submit = () =>
+      postWebhook(
+        signed({ messages: [message] }, sandboxPhoneNumberId, sandboxWabaId),
+      );
+    expect((await submit()).status).toBe(200);
+    return submit;
+  };
+  const invoke = (secret = settings.CRON_SECRET) =>
+    canary(
+      new Request(
+        "https://cetld-next.vercel.app/api/internal/hosted-whatsapp/sandbox-canary",
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${secret}` },
+        },
+      ),
+    );
+  const status = async () => (await (await invoke()).json()).status;
+  const jobs = () =>
+    db
+      .select()
+      .from(whatsappDeliveries)
+      .where(eq(whatsappDeliveries.accountId, binding.id));
+  try {
+    expect((await invoke("invalid")).status).toBe(404);
+    for (const [key, wrong] of Object.entries({
+      DISPATCH_ENABLED: "true",
+      APP_URL: "https://cetldnew.vercel.app",
+      VERCEL_PROJECT_NAME: "cetld_new",
+      NEXT_SUPABASE_PROJECT_REF: "synthetichosted12345",
+      WHATSAPP_REMINDERS_ENABLED: "true",
+      WHATSAPP_SANDBOX_CANARY_ENABLED: "false",
+      WHATSAPP_GRAPH_API_VERSION: "v23.0/unsafe",
+      WHATSAPP_SANDBOX_RECIPIENT: "unset",
+    })) {
+      vi.stubEnv(key, wrong);
+      expect((await invoke()).status).toBe(404);
+      vi.stubEnv(key, settings[key as keyof typeof settings]);
+    }
+    await post(person, sandboxPing, 0);
+    expect(await status()).toBe("no_eligible_ping");
+    await post(person, "START CETLD SERVICE", 1);
+    await post(other, sandboxPing, 2);
+    await post(person, "invoice status", 3);
+    expect(await status()).toBe("no_eligible_ping");
+    expect(graph).not.toHaveBeenCalled();
+
+    const replay = await post(person, sandboxPing, 4);
+    vi.stubEnv("WHATSAPP_SANDBOX_WORKSPACE_ID", randomUUID());
+    expect(await status()).toBe("no_eligible_ping");
+    vi.stubEnv("WHATSAPP_SANDBOX_WORKSPACE_ID", workspace.id);
+    await db
+      .update(whatsappAccounts)
+      .set({ wabaId: "999888777" })
+      .where(eq(whatsappAccounts.id, binding.id));
+    expect(await status()).toBe("no_eligible_ping");
+    await db
+      .update(whatsappAccounts)
+      .set({ wabaId: sandboxWabaId })
+      .where(eq(whatsappAccounts.id, binding.id));
+    await db
+      .update(whatsappWorkerControl)
+      .set({ workerPaused: true })
+      .where(eq(whatsappWorkerControl.id, 1));
+    expect(await status()).toBe("no_eligible_ping");
+    await db
+      .update(whatsappWorkerControl)
+      .set({ workerPaused: false, servicePaused: true })
+      .where(eq(whatsappWorkerControl.id, 1));
+    expect(await status()).toBe("no_eligible_ping");
+    await db
+      .update(whatsappWorkerControl)
+      .set({ servicePaused: false })
+      .where(eq(whatsappWorkerControl.id, 1));
+    expect((await Promise.all([status(), status()])).sort()).toEqual([
+      "accepted",
+      "no_eligible_ping",
+    ]);
+    expect(graph).toHaveBeenCalledOnce();
+    expect((await replay()).status).toBe(200);
+    expect(await status()).toBe("no_eligible_ping");
+    expect(await jobs()).toMatchObject([
+      { state: "accepted", providerMessageId: "wamid.synthetic-canary" },
+    ]);
+
+    await post(person, sandboxPing, 5);
+    graph.mockRejectedValueOnce(new Error("synthetic transport interruption"));
+    expect(await status()).toBe("uncertain");
+    expect(await status()).toBe("no_eligible_ping");
+    expect(await jobs()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: "ambiguous", attempts: 1 }),
+      ]),
+    );
+    expect(graph).toHaveBeenCalledTimes(2);
+    await post(person, sandboxPing, 6);
+    await post(person, "STOP", 7);
+    expect(await status()).toBe("no_eligible_ping");
+    expect(graph).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
+}, 25_000);
