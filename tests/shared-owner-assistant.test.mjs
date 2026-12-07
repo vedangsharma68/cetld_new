@@ -24,6 +24,9 @@ const logger={info(){},warn(){},error(){}};
 const response=()=>({setHeader(){},status(code){this.code=code;return this;},json(data){this.data=data;return this;}});
 
 engineTest('shared owner context and dashboard commands use real authenticated stores and PostgreSQL safety gates',async t=>{
+ const futureDueDate=new Date();
+ futureDueDate.setUTCDate(futureDueDate.getUTCDate()+30);
+ const bluebirdRequest=`create an invoice for Bluebird for USD 40 due ${futureDueDate.toISOString().slice(0,10)}`;
  const graph=[];
  const f=await createOfflineSqlNetwork({excludeMigrations:[migration],externalFetch:async(url,options)=>{assert.equal(url.origin,'https://graph.facebook.com');graph.push(JSON.parse(options.body));return Response.json({messages:[{id:'wamid.shared.delivery'}]});}});const {db}=f;
  try{
@@ -146,7 +149,7 @@ engineTest('shared owner context and dashboard commands use real authenticated s
   await t.test('schedule reads and updates require confirmation and cancel survives reload',async()=>{
    assert.match((await ask('show follow-up schedule')).data.answer,/Days between reminders: 3/);
    const r=await ask('set follow-up cadence to every 7 days');assert.equal(r.data.pendingAction.type,'owner_schedule');
-   const other=await ask('create an invoice for Bluebird for USD 40 due 2026-12-01');assert.equal(other.data.pendingAction,null);assert.match(other.data.answer,/Finish or cancel/);assert.equal((await api('assistant-history',{},'GET')).data.pending.proposalId,r.data.pendingAction.proposalId);
+   const other=await ask(bluebirdRequest);assert.equal(other.data.pendingAction,null);assert.match(other.data.answer,/Finish or cancel/);assert.equal((await api('assistant-history',{},'GET')).data.pending.proposalId,r.data.pendingAction.proposalId);
    assert.equal((await confirm(r.data.pendingAction,false)).code,200);
    assert.equal((await api('assistant-history',{},'GET')).data.pending,null);
    const again=await ask('set follow-up cadence to every 7 days');assert.equal((await confirm(again.data.pendingAction)).code,200);
@@ -234,12 +237,10 @@ engineTest('shared owner context and dashboard commands use real authenticated s
    assert.equal(Number((await invoice()).amount_paid),25);actor=ownerId;
   });
   await t.test('existing create proposals survive reload, reject a canceled token and accept a later chat yes',async()=>{
-   const dueDate=new Date(Date.now()+7*86_400_000).toISOString().slice(0,10);
-   const request=`create an invoice for Bluebird for USD 40 due ${dueDate}`;
-   const proposal=await ask(request);assert.equal(proposal.code,200,JSON.stringify(proposal.data));assert.equal(proposal.data.pendingAction.type,'create_invoice');
+   const proposal=await ask(bluebirdRequest);assert.equal(proposal.code,200,JSON.stringify(proposal.data));assert.equal(proposal.data.pendingAction.type,'create_invoice');
    const loaded=await api('assistant-history',{},'GET');assert.ok(loaded.data.turns.some(t=>t.pending_action?.confirmationToken===proposal.data.pendingAction.confirmationToken));
    assert.equal((await confirm(proposal.data.pendingAction,false)).code,200);assert.equal((await confirm(proposal.data.pendingAction)).code,409);
-   const fresh=await ask(request);assert.equal(fresh.data.pendingAction.type,'create_invoice');
+   const fresh=await ask(bluebirdRequest);assert.equal(fresh.data.pendingAction.type,'create_invoice');
    const done=await ask('yes');assert.equal(done.code,200,JSON.stringify(done.data));assert.match(done.data.answer,/Saved invoice/);
    await service();assert.equal((await db.query("select count(*)::int n from invoices where workspace_id=$1 and metadata->>'assistant_idempotency_key'=$2",[workspaceId,fresh.data.pendingAction.payload.idempotencyKey])).rows[0].n,1);
    assert.equal((await confirm(fresh.data.pendingAction)).data.replayed,true);
