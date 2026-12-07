@@ -61,20 +61,20 @@ export function parseMetaMessages(payload, expectedPhoneNumberId, expectedWabaId
       const phone = sender.startsWith('+') ? sender : `+${sender}`;
       const type = String(message?.type || '');
       const media = type === 'image' || type === 'document' ? message?.[type] : null;
-      const buttonReply = type === 'interactive' ? message?.interactive?.button_reply : null;
-      const listReply = type === 'interactive' ? message?.interactive?.list_reply : null;
-      const interactionId = buttonReply ? buttonReply.id : listReply?.id
-        || (type==='button'&&typeof message.context?.id==='string'&&message.context.id.length<=252?'rt1.'+message.context.id:undefined);
-      // Never reinterpret a provider's visible reply title when its opaque
-      // selection reference is absent or malformed.
-      if ((buttonReply || listReply) && (typeof interactionId !== 'string'
+      const interactive = type==='interactive'?message?.interactive:null;
+      const selection = interactive?.type==='button_reply'?interactive.button_reply
+        :interactive?.type==='list_reply'?interactive.list_reply:null;
+      const interactionId = selection?.id
+        ?? (type==='button'&&typeof message.context?.id==='string'&&message.context.id.length<=252?'rt1.'+message.context.id:undefined);
+      // The display title never supplies or substitutes for the signed choice.
+      if (type==='interactive' && (!selection || typeof interactionId !== 'string'
           || !interactionId.trim() || Buffer.byteLength(interactionId, 'utf8') > MAX_INTERACTION_ID_LENGTH)) continue;
       // Persist the small contact payload in the existing text column so retries
       // retain its type and data without a schema change. Never select among cards.
       const card = type === 'contacts' && message.contacts?.length === 1 ? message.contacts[0] : null;
       const contactBody = JSON.stringify({name: String(card?.name?.formatted_name || '').slice(0, 255),
         phone: card?.phones?.length === 1 ? String(card.phones[0].phone || '').slice(0, 100) : ''});
-      const body = type === 'contacts' ? contactBody : type === 'text' ? message?.text?.body : type === 'button' ? (/^(stop|pause)$/i.test(message?.button?.payload||'')?message.button.payload:message?.button?.text) : type === 'interactive' ? (buttonReply?.title || listReply?.title) : media?.caption || '';
+      const body = type === 'contacts' ? contactBody : type === 'text' ? message?.text?.body : type === 'button' ? (/^(stop|pause)$/i.test(message?.button?.payload||'')?message.button.payload:message?.button?.text) : type === 'interactive' ? (selection.title ?? '') : media?.caption || '';
       if (!id || id.length > 256 || !E164.test(phone) || !type || type.length > 64 || typeof body !== 'string' || body.length > 4000) continue;
       const seconds = Number(message?.timestamp);
       const timestamp = Number.isSafeInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
@@ -113,7 +113,7 @@ export class SupabaseInboundInbox {
       .upsert(rows, { onConflict: 'provider_message_id', ignoreDuplicates: true })
       .select('*'), 'enqueue') || [];
     const stopIds=[];
-    for(const message of messages.filter(item=>isOptOut(item.message_text))){
+    for(const message of messages.filter(item=>item.message_type!=='interactive'&&isOptOut(item.message_text))){
       // Only bare cancel can mean an owner's pending action. Clear opt-outs
       // install the barrier without depending on owner lookup availability.
       const owner=message.message_type==='button'||!ambiguousOwnerCancel(message.message_text)?null
@@ -340,7 +340,7 @@ export function createInboundRuntime({ env = process.env, fetchImpl = globalThis
     return workspace?.name?.trim() || 'CETLD';
   }
   async function revokeOptOut(event) {
-    if (event.stop_processed_at) return;
+    if (event.stop_processed_at || event.message_type==='interactive') return;
     // The signed webhook calls this before its worker runs. Resolve the same
     // current owner binding for ambiguous cancel, before suppression invalidates
     // it. Historical verification cannot exempt an unbound recipient.
@@ -421,14 +421,15 @@ export function createInboundRuntime({ env = process.env, fetchImpl = globalThis
     }
     // Clear opt-outs always exit before owner/model routing. Only bare cancel
     // needs a current binding to distinguish an action from recipient refusal.
-    const explicitOptOut=isOptOut(event.message_text)&&!ambiguousOwnerCancel(event.message_text);
+    const optOut=event.message_type!=='interactive'&&isOptOut(event.message_text);
+    const explicitOptOut=optOut&&!ambiguousOwnerCancel(event.message_text);
     const owner=explicitOptOut?null:await resolveReplyOwner({supabase,phone:event.sender_phone});
     // A resumed owner job cannot be reinterpreted as a debtor message after
     // unbinding. Validate its persisted scope before STOP/link routing.
     if(!explicitOptOut&&(event.owner_job_checkpoint||event.owner_ack_claimed_at||event.owner_job_workspace_id)
       &&(!owner||event.owner_job_workspace_id!==owner.workspaceId||event.owner_job_owner_id!==owner.ownerId))
       throw Object.assign(new Error('Owner job binding changed'),{code:'OWNER_JOB_BINDING_CHANGED'});
-    if (!owner&&isOptOut(event.message_text)) {
+    if (!owner&&optOut) {
       if (!event.stop_processed_at) {
         await revokeOptOut(event);
         // The just-claimed copy predates the stop update; use the fresh binding
@@ -445,7 +446,7 @@ export function createInboundRuntime({ env = process.env, fetchImpl = globalThis
       }
       return 'opt_out';
     }
-      const linkMatch = /^\s*link[\s:-]*(\d{6})\s*$/i.exec(event.message_text || '');
+      const linkMatch = event.message_type!=='interactive' && /^\s*link[\s:-]*(\d{6})\s*$/i.exec(event.message_text || '');
       // A committed linking side effect changes the current binding. A known
       // unsent confirmation still belongs to the original protocol turn, not
       // a new owner/model turn; the verification RPC itself replays safely.
@@ -566,7 +567,9 @@ export function createInboundRuntime({ env = process.env, fetchImpl = globalThis
           lastInboundAt: event.provider_timestamp || event.received_at, kind: 'normal', audience:owner?'owner':'customer', messageId: event.provider_message_id,
           businessName: await businessName(binding.workspaceId) });
         if(sent?.status!=='accepted')throw Object.assign(new Error('Reply was not accepted for delivery.'),{code:owner?'OWNER_REPLY_NOT_ACCEPTED':'CUSTOMER_REPLY_NOT_ACCEPTED'});
-        if (sent?.status === 'accepted') {
+        // The owner handler already persisted this structured review to
+        // shared owner history. Do not relearn its prose in a second store.
+        if (sent?.status === 'accepted' && !(owner && response?.renderedOfflineInvoiceReview)) {
           try {
             await writeConversationTurn({supabase, workspaceId: binding.workspaceId,
               customerId: owner?null:binding.customerId, phone: event.sender_phone, role: 'assistant', content: answer,audience:owner?'owner':'customer'});

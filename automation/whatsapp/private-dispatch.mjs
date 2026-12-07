@@ -1,6 +1,8 @@
 import {createCanonicalPrivateValueIndex} from '../../ai/private-payload-boundary.mjs';
 import {privateFieldKeys,privateNumberKeys} from '../../ai/private-value-matcher.mjs';
 import {createHash} from 'node:crypto';
+import {isOfflineReviewChoiceList} from './owner-action-buttons.mjs';
+import {OFFLINE_REVIEW_LIST_LABEL,isOfflineReviewListBody,publicReplySpans} from './public-reply-copy.mjs';
 export const privacyFailure=(category,retryable=false)=>Object.assign(Error(retryable?'Recipient privacy snapshot unavailable':'Private payload withheld'),{code:'PRIVATE_PAYLOAD_BLOCKED',privacyCategory:category,retryable});
 export function privacyDiagnostic(error){
  const categories=new Set(['snapshot_unavailable','uncertified_value','uncertified_identifier','recipient_mismatch','file_provenance','invalid_frame']);
@@ -9,13 +11,13 @@ export function privacyDiagnostic(error){
 // Every WhatsApp content transport, including injected transports and retries,
 // admits the final serialized body against recipient-owned canonical keys.
 export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,publicIdentities=[],media,snapshotDeadlineMs}){
- let r,data,index;
+ let r,data,index,deadlineTimer,ownedRunNumbers;
  try{
   const snapshot=supabase.rpc('whatsapp_dispatch_privacy_snapshot',{p_workspace_id:workspaceId??null,p_phone:phone});
   // A snapshot read that outlives the worker's remaining processing budget
   // admits nothing: expire it as unavailable (retryable) with the same safe
   // diagnostic instead of holding the queue past its deadline.
-  r=await (Number.isFinite(snapshotDeadlineMs)?Promise.race([snapshot,new Promise((_,reject)=>setTimeout(()=>reject(Error('Snapshot read deadline')),Math.max(0,snapshotDeadlineMs)))]):snapshot);
+  r=await (Number.isFinite(snapshotDeadlineMs)?Promise.race([snapshot,new Promise((_,reject)=>{deadlineTimer=setTimeout(()=>reject(Error('Snapshot read deadline')),Math.max(0,snapshotDeadlineMs));})]):snapshot);
   data=r?.data;
   // The snapshot contract is complete or absent: every admission set must be
   // present and well-typed. A partial snapshot (for example terms without the
@@ -25,8 +27,11 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
    ||!Array.isArray(data.identifiers)||!data.identifiers.every(v=>typeof v==='string')
    ||!Array.isArray(data.values)||!data.values.every(v=>typeof v==='string')
    ||!Array.isArray(data.files)||!data.files.every(f=>f&&typeof f==='object'&&['id','invoice_id','workspace_id','storage_path'].every(k=>typeof f[k]==='string')))throw Error('Invalid snapshot');
-  index=createCanonicalPrivateValueIndex(data.terms,{languageContext:true});
+  if(data.localTerms!==undefined&&(!Array.isArray(data.localTerms)||!data.localTerms.every(t=>typeof t==='string')))throw Error('Invalid scope in snapshot');
+  ownedRunNumbers=new Set(data.values.filter(key=>/^number:[0-9]+(?:\.[0-9]+)?$/u.test(key)).map(key=>key.slice(7)));
+  index=createCanonicalPrivateValueIndex(data.terms,{languageContext:true,ownedRunNumbers});
  }catch{throw privacyFailure('snapshot_unavailable',true);}
+ finally{if(deadlineTimer!==undefined)clearTimeout(deadlineTimer);}
  let fileOwned=false,ownedFileName;
  if(media){
   const source=data.files.find(f=>f.id===media.id&&f.invoice_id===media.invoice_id&&f.workspace_id===workspaceId&&f.storage_path===media.storage_path);
@@ -35,34 +40,45 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
  }
  // Public identities are compiler constants, never message/user fields. They
  // certify only whole identifiers; numeric fragments remain private elsewhere.
- const identities=new Set([...data.identifiers,...publicIdentities.flatMap(value=>privateFieldKeys(value).filter(k=>k.startsWith('identifier:')))]),owned=createCanonicalPrivateValueIndex([...identities]);
- const values=new Set(data.values),ownedValues=createCanonicalPrivateValueIndex([...values].filter(k=>/^(number|date|date-range):/.test(k)));
- const scoped=value=>{
-  if(typeof value==='string'){
-   const chars=value.split('');
-   const certified=owned.spans(value).filter(([a,b])=>privateFieldKeys(value.slice(a,b)).some(k=>identities.has(k)));
-   for(const [a,b] of ownedValues.spans(value)){
-    const part=value.slice(a,b),keys=[...privateFieldKeys(part).filter(k=>/^[a-z-]+:/.test(k)),...privateNumberKeys(part,true)];
-    if(keys.length&&keys.every(k=>values.has(k)))certified.push([a,b]);
-   }
-   const foreign=index.spans(value,{ordinary:true,origins:false});
-   // A complete foreign date/range or reference that encloses an owned
-   // identifier remains private. Only matches wholly inside the ID are owned.
-   for(const [a,b] of foreign)if(!certified.some(([x,y])=>x<=a&&y>=b)){throw privacyFailure(privateFieldKeys(value.slice(a,b)).some(k=>k.startsWith('identifier:'))?'uncertified_identifier':'uncertified_value');}
-   for(const [a,b] of certified){
-    // An owned identifier consumes its whole span; its numeric components
-    // cannot be reinterpreted as somebody else's amount. Origin/clause spans
-    // are never certificates: their complete field identity must agree.
-    if(privateFieldKeys(value.slice(a,b)).some(k=>identities.has(k)))for(let i=a;i<b;i++)chars[i]=' ';
-   }
-   return chars.join('');
+ const requiredScan=operation=>{try{return operation();}catch(error){if(error?.code==='PRIVATE_PAYLOAD_BLOCKED')throw error;throw privacyFailure('snapshot_unavailable',true);}};
+ const identities=new Set([...data.identifiers,...publicIdentities.flatMap(value=>privateFieldKeys(value).filter(k=>k.startsWith('identifier:')))]),owned=requiredScan(()=>createCanonicalPrivateValueIndex([...identities]));
+ const values=new Set(data.values),ownedValues=requiredScan(()=>createCanonicalPrivateValueIndex([...values].filter(k=>/^(number|date|date-range):/.test(k))));
+ const scoped=(value,scanIndex,publicSpans=[])=>{
+  if(typeof value!=='string')return value;
+  const chars=value.split('');
+  const certified=owned.spans(value).filter(([a,b])=>privateFieldKeys(value.slice(a,b)).some(k=>identities.has(k)));
+  for(const [a,b] of ownedValues.spans(value)){
+   const part=value.slice(a,b),keys=[...privateFieldKeys(part).filter(k=>/^[a-z-]+:/.test(k)),...privateNumberKeys(part,true)];
+   if(keys.length&&keys.every(k=>values.has(k)))certified.push([a,b]);
   }
-  if(Array.isArray(value))return value.map(scoped);
-  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,scoped(v)]));
-  return value;
+  const admittedSpans=[...certified,...publicSpans];
+  for(const [a,b] of scanIndex.spans(value,{ordinary:true,origins:false})){
+   if(admittedSpans.some(([x,y])=>x<=a&&y>=b))continue;
+   throw privacyFailure(privateFieldKeys(value.slice(a,b)).some(k=>k.startsWith('identifier:'))?'uncertified_identifier':'uncertified_value');
+  }
+  // A larger foreign reference enclosing an owned identifier or fixed copy
+  // fails above. The recursive scan still checks every other character.
+  for(const [a,b] of certified){
+   if(privateFieldKeys(value.slice(a,b)).some(k=>identities.has(k)))for(let i=a;i<b;i++)chars[i]=' ';
+  }
+  for(const [a,b] of publicSpans)for(let i=a;i<b;i++)if(chars[i]!=='\n')chars[i]=' ';
+  return chars.join('');
+ };
+ let localIndex;
+ const screen=fields=>{
+  index.assertValues(fields.map(({value,publicSpans})=>scoped(value,index,publicSpans)));
+  if(fields.some(({publicSpans})=>publicSpans?.length)){
+   localIndex??=createCanonicalPrivateValueIndex(data.localTerms,{languageContext:true,ownedRunNumbers});
+   localIndex.assertValues(fields.map(({value})=>scoped(value,localIndex)));
+  }
  };
  let uploadedId;
- const leaves=value=>Array.isArray(value)?value.flatMap(leaves):value&&typeof value==='object'?Object.values(value).flatMap(leaves):[value];
+ const leaves=(value,publicFields)=>Array.isArray(value)?value.flatMap(item=>leaves(item,publicFields))
+  :value&&typeof value==='object'?Object.entries(value).flatMap(([key,item])=>{
+   const fields=publicFields.get(value);
+   const publicSpans=fields&&Object.hasOwn(fields,key)?fields[key]:null;
+   return publicSpans?{value:item,publicSpans}:leaves(item,publicFields);
+  }):[{value}];
  const admit=(payload,{audience='customer'}={})=>{
   if('+'+String(payload.to||'').replace(/^\+/,'')!==phone)throw Object.assign(Error('Recipient changed'),{code:'PRIVATE_PAYLOAD_BLOCKED',privacyCategory:'recipient_mismatch'});
   if(['image','document'].includes(payload.type)&&audience!=='owner'&&!fileOwned)throw Object.assign(Error('File recipient provenance unavailable'),{code:'PRIVATE_PAYLOAD_BLOCKED',privacyCategory:'file_provenance'});
@@ -74,9 +90,25 @@ export async function prepareWhatsAppDispatch({supabase,workspaceId,phone,public
   const visible=payload.type==='template'
     ?payload.template?.components?.flatMap(component=>(component.parameters||[]).map(({type,...data})=>data))
     :content;
-  index.assertValues(scoped(leaves(visible)));
+  const publicFields=new Map();
+  if(data.localTerms){
+   const body=payload.type==='text'?content.text:payload.type==='interactive'?content.interactive?.body:null;
+   const key=payload.type==='text'?'body':'text';
+   if(typeof body?.[key]==='string')publicFields.set(body,{[key]:publicReplySpans(body[key])});
+   const interactive=content.interactive;
+   if(audience==='owner'&&type==='interactive'&&interactive?.type==='list'
+      &&typeof body?.text==='string'&&isOfflineReviewListBody(body.text)){
+    const action=interactive.action;
+    const rows=action?.sections?.length===1?action.sections[0]?.rows:null;
+    if(action?.button===OFFLINE_REVIEW_LIST_LABEL&&isOfflineReviewChoiceList(rows)){
+     publicFields.set(action,{button:[[0,action.button.length]]});
+     for(const row of rows)publicFields.set(row,{title:[[0,row.title.length]]});
+    }
+   }
+  }
+  requiredScan(()=>screen(leaves(visible,publicFields)));
  };
- admit.upload=form=>{const name=form.get('file')?.name||'';if(!fileOwned||name!==ownedFileName)index.assertValues(scoped(name));};
+ admit.upload=form=>{const name=form.get('file')?.name||'';if(!fileOwned||name!==ownedFileName)requiredScan(()=>screen([{value:name}]));};
  admit.bindMediaId=id=>{if(typeof id!=='string'||!id)throw Object.assign(Error('Invalid uploaded file identity'),{code:'PRIVATE_PAYLOAD_BLOCKED'});uploadedId=id;};
  return admit;
 }

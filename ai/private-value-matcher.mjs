@@ -482,8 +482,26 @@ export function privateFieldKeys(value){
   if(keys.size===1){const key=identifier(term);if(key)keys.add('identifier:'+key);}
   return [...keys];
 }
-export function createPrivateValueMatcher(terms=[],{canonical=false,languageContext=false}={}){
+export function createPrivateValueMatcher(terms=[],{canonical=false,languageContext=false,ownedRunNumbers}={}){
   const retainedRuns=[],retainedNumbers=new Set(),retainedDates=[],retainedDateRanges=[],literals=[],parties=new Set(),nativeParties=new Set(),latinParties=new Set(),referenceParties=new Set(),inferredParties=new Set();
+  const literalNecessary=new WeakMap();
+  const compactLiteral=value=>value.replace(/[\p{P} ]/gu,'');
+  const retainLiteral=(makePattern,key,isIdentifier=false)=>{
+    // A run between AND aliases must occur unchanged after deleting only
+    // characters the original identifier regex accepts as separators.
+    // Ampersands can be either aliases or separators, so never expand them
+    // in the candidate. An empty necessary run deliberately skips no checks.
+    const needle=isIdentifier?key.replaceAll('&','and').split('and').map(compactLiteral).sort((a,b)=>b.length-a.length)[0]:key;
+    const entry={makePattern,pattern:null};
+    literalNecessary.set(entry,{needle,isIdentifier});literals.push(entry);
+  };
+  const patternFor=entry=>entry.pattern??=entry.makePattern();
+  const possibleLiteral=content=>{
+    let compact;
+    return pattern=>{const rule=literalNecessary.get(pattern);if(!rule||!rule.needle)return true;
+      if(!rule.isIdentifier)return content.includes(rule.needle);
+      compact??=compactLiteral(content);return compact.includes(rule.needle);};
+  };
   const expanded=terms.flatMap(raw=>String(raw??'').startsWith('evidence:')?privateEvidenceValues(String(raw).slice(9)):String(raw??'').startsWith('origin:')?privateOriginKeys(String(raw).slice(7)).filter(key=>!key.startsWith('origin:')):[raw]);
   const attested=new Set(expanded.filter(t=>/^party(?:-native|-latin|-inferred|-ref)?:/.test(t)).map(t=>t.slice(t.indexOf(':')+1)));
   // Dispatch preserves lexical role for homographs. This is occurrence-scoped,
@@ -496,9 +514,10 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
     // Only the exact contiguous spelling can have an ordinary lexical role.
     // Spaced/punctuated identifier renderings retain the original ID matcher.
     const whole=escape(key)+'(?![\\p{L}\\p{N}_])';
-    literals.push(new RegExp('(?!'+whole+')'+identifierPattern(key).source,'u'));
+    retainLiteral(()=>new RegExp('(?!'+whole+')'+identifierPattern(key).source,'u'),key,true);
   };
-  const fieldAssignment=new RegExp('(?:'+privateDocumentKeyPattern+')(?: +(number|no|id|name))? +(is|was|equals) *$','u');
+  const fieldAssignment=new RegExp('(?:'+privateDocumentKeyPattern+')(?: +(number|no|id|name))?(?: +(is|was|equals)| *[:=]) *$','u');
+  const fieldDeclaration=new RegExp(fieldAssignment.source.slice(0,-1),'gu');
   const chunks=new Map();
   const invalidGraph=()=>{throw Object.assign(new Error('Incomplete private numeric graph'),{code:'CHAT_MEMORY_UNAVAILABLE'});};
   const compile=term=>{
@@ -519,13 +538,13 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
     if(term.startsWith('party-inferred:')){inferredParties.add(term.slice(15));return true;}
     if(term.startsWith('party-ref:')){referenceParties.add(term.slice(10));return true;}
     if(term.startsWith('party:')){parties.add(term.slice(6));return true;}
-    if(term.startsWith('identifier:')){if(lexical(term.slice(11))){retainLexical(term.slice(11));return true;}if(attested.has(term.slice(11))&&privateLanguageTags(term.slice(11)).length)return true;literals.push(identifierPattern(term.slice(11)));return true;}return false;
+    if(term.startsWith('identifier:')){if(lexical(term.slice(11))){retainLexical(term.slice(11));return true;}if(attested.has(term.slice(11))&&privateLanguageTags(term.slice(11)).length)return true;retainLiteral(()=>identifierPattern(term.slice(11)),term.slice(11),true);return true;}return false;
   };
   for(const raw of expanded){
     const term=clean(raw);if(!term||compile(term)||attested.has(term))continue;
     if(lexical(term)){retainLexical(term);continue;}
     const keys=privateFieldKeys(term);if(keys.length>1){keys.slice(1).forEach(compile);continue;}
-    literals.push(new RegExp(`(?<![\\p{L}\\p{N}_])${escape(term)}(?![\\p{L}\\p{N}_])`,'u'));
+    retainLiteral(()=>new RegExp(`(?<![\\p{L}\\p{N}_])${escape(term)}(?![\\p{L}\\p{N}_])`,'u'),term);
   }
   for(const [id,group] of chunks){
    if(group.pieces.size!==group.count)invalidGraph();const run=Array.from({length:group.count},(_,i)=>group.pieces.get(i)??invalidGraph()).join('');
@@ -558,7 +577,7 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
   const upper=value=>/\p{Lu}/u.test(Array.from(value||'')[0]||'');
   const partyMatches=(content,ordinary=false,original=content)=>{
     const normalized=normalizePrivateText(original),occurrences=[...content.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
-    const syntax=parties.size||referenceParties.size||inferredParties.size?privateLanguageSyntax(content):[];
+    const syntax=parties.size||referenceParties.size||inferredParties.size?(languageContext?privateOccurrenceSyntax(content):privateLanguageSyntax(content)):[];
     // Registered spellings are matched independently of script. Multi-grapheme
     // uncased names can carry attached morphology; a single grapheme needs a
     // lexical word boundary so it cannot become a substring blacklist.
@@ -580,19 +599,61 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
       }
     }
     }
+    const fieldDeclarations=languageContext?[...content.matchAll(fieldDeclaration)]:[];
+    const fieldEnds=new Map(),clauseProofs=new Map();
+    const fieldLimits=new Map(fieldDeclarations.map((declaration,i)=>[declaration.index,
+      normalized.origins[fieldDeclarations[i+1]?.index]?.start??String(original).length]));
+    const declarationEnd=declaration=>{
+      if(fieldEnds.has(declaration.index))return fieldEnds.get(declaration.index);
+      const valueStart=declaration.index+declaration[0].length;
+      const rawValueStart=normalized.origins[valueStart]?.start??String(original).length;
+      let independent=0;
+      const rawLimit=fieldLimits.get(declaration.index);
+      for(const boundary of String(original).slice(rawValueStart,rawLimit).matchAll(/[;.!?\r\n]/gu)){
+        const rawBoundary=rawValueStart+boundary.index;
+        const prior=clean(String(original).slice(rawValueStart,rawBoundary));
+        const priorTokens=privateOccurrenceSyntax(prior),last=priorTokens.filter(t=>/[\p{L}\p{M}\p{N}]/u.test(t.word)).at(-1);
+        if(!last||last.pos==='CC'||priorTokens.at(-1)?.word===','||!privateFieldValueComplete(prior)||privateFieldLiteralOpen(clean(String(original).slice(0,rawBoundary))))continue;
+        const rawNext=rawBoundary+boundary[0].length;
+        if(!clauseProofs.has(rawNext)){
+          const candidate=clean(String(original).slice(rawNext,rawLimit)).split(/[;.!?]/u)[0];
+          clauseProofs.set(rawNext,privateCompletedActionClause(candidate,{subjectPronouns,singularSubjects,auxiliaries}));
+        }
+        if(!clauseProofs.get(rawNext))continue;
+        independent=syntax.find(t=>(normalized.origins[t.start]?.start??0)>=rawNext)?.start??0;
+        if(independent>0)break;
+      }
+      fieldEnds.set(declaration.index,independent);return independent;
+    };
     return occurrences.filter(m=>{
       const term=m[0];
-      const fieldPosition=languageContext&&fieldAssignment.test(content.slice(0,m.index))||/[:=] *[\p{Quotation_Mark}]* *$/u.test(content.slice(0,m.index))||/^[\p{Quotation_Mark}]/u.test(content.slice(m.index-1,m.index))||content===term;
-      if(languageContext&&fieldPosition&&(lexicalFields.has(term)||parties.has(term)||referenceParties.has(term)))return true;
+      const fieldCandidate=lexicalFields.has(term)||parties.has(term)||referenceParties.has(term)||inferredParties.has(term);
       const matched=/[\u0900-\u097f]/u.test(term)?nativeParties.has(term)||parties.has(partyKey(term)):parties.has(partyKey(term))||latinParties.has(partyKey(term));
-      const referenceKey=referenceParties.has(partyKey(term)),inferredKey=inferredParties.has(partyKey(term)),weakOnly=inferredKey&&!referenceKey&&!matched;if(!matched&&!referenceKey&&!inferredKey)return false;
-      const before=content.slice(0,m.index).split(/[;.!?\n]/u).at(-1),after=content.slice(m.index+term.length).split(/[;.!?\n]/u)[0];
+      const referenceKey=referenceParties.has(partyKey(term)),inferredKey=inferredParties.has(partyKey(term)),weakOnly=inferredKey&&!referenceKey&&!matched;
+      if(!fieldCandidate&&!matched&&!referenceKey&&!inferredKey)return false;
+      let fieldPosition=languageContext&&fieldAssignment.test(content.slice(0,m.index))||/[:=] *[\p{Quotation_Mark}]* *$/u.test(content.slice(0,m.index))||/^[\p{Quotation_Mark}]/u.test(content.slice(m.index-1,m.index))||content===term;
+      let independentClauseStart=0;
+      if(languageContext){
+        const declaration=fieldDeclarations.findLast(d=>d.index+d[0].length<=m.index);
+        if(declaration){
+          // Formatting is not a clause boundary. A declaration keeps its
+          // witness until a later, positively completed action clause starts.
+          // A later clause cannot retroactively clear an earlier value, and
+          // it never overrides an existing quote/direct-field witness.
+          const end=declarationEnd(declaration);
+          if(end>0&&end<=m.index)independentClauseStart=end;
+          else fieldPosition=true;
+        }
+      }
+      if(languageContext&&fieldPosition&&fieldCandidate)return true;
+      if(!matched&&!referenceKey&&!inferredKey)return false;
+      const before=content.slice(independentClauseStart,m.index).split(/[;.!?\n]/u).at(-1),after=content.slice(m.index+term.length).split(/[;.!?\n]/u)[0];
       const beforeWords=before.match(/[\p{L}\p{M}]+/gu)||[],afterWords=after.match(/[\p{L}\p{M}]+/gu)||[],next=afterWords[0],last=beforeWords.at(-1);
       const offset=normalized.origins[m.index]?.start??m.index,end=normalized.origins[m.index+term.length-1]?.end??m.index+term.length;
       const raw=String(original).slice(offset,end),nextRaw=String(original).slice(end).match(/[\p{L}\p{M}]+/u)?.[0];
       const det=beforeWords.findLastIndex(word=>determiners.has(word));
       const proper=upper(raw),apposition=proper&&det>=0&&beforeWords.length>det+1;
-      const nominalScope=det>=0&&beforeWords.slice(det+1).every(word=>(!canonical||privateLanguageTags(word).length>0&&!privateLanguageTags(word).some(tag=>/^(VB|VBD|VBP|VBZ|MD|IN|TO)$/.test(tag)&&!privateLanguageTags(word).includes('JJ')))&&!relations.has(word)&&!auxiliaries.has(word)&&!verbs.has(word)&&(!/^VB/.test(privateLanguageTags(word)[0]||'')||privateLanguageTags(word).includes('JJ')));
+      const legacyNominalScope=det>=0&&beforeWords.slice(det+1).every(word=>(!canonical||privateLanguageTags(word).length>0&&!privateLanguageTags(word).some(tag=>/^(VB|VBD|VBP|VBZ|MD|IN|TO)$/.test(tag)&&!privateLanguageTags(word).includes('JJ')))&&!relations.has(word)&&!auxiliaries.has(word)&&!verbs.has(word)&&(!/^VB/.test(privateLanguageTags(word)[0]||'')||privateLanguageTags(word).includes('JJ')));
       const possessive=/^[’'ʼ]s(?:[^\p{L}\p{N}]|$)/u.test(after);
       const continuation=afterWords[1],finiteTail=!continuation||determiners.has(continuation)||complements.has(continuation)||['me','you','him','her','us','them','it'].includes(continuation)||upper(String(original).slice(end).match(/[\p{L}\p{M}]+/gu)?.[1]);
       const regularS=/s$/u.test(next||'')&&!/(?:ss|us|is)$/u.test(next||'')&&!auxiliaries.has(continuation)&&(term!=='the'||['me','you','him','her','us','them','it'].includes(continuation));
@@ -610,6 +671,16 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
       // name position: it is private without consulting the roles below.
       const ordinaryCased=!proper||!beforeWords.length;
       const previousToken=syntax.filter(t=>t.end<=m.index).at(-1);
+      // Contextual roles use positive model membership, not the absence of a
+      // lexical alternative. Unknown-word noun defaults are not evidence.
+      const evidenced=(token,pattern)=>token?.lexical===true&&(pattern.test(token.pos)||token.nominalPOS&&pattern.test(token.nominalPOS));
+      const clauseTokens=syntax.filter(t=>t.start>=m.index-before.length&&t.end<=m.index+term.length+after.length);
+      const prefixTokens=clauseTokens.filter(t=>t.end<=m.index);
+      const articleIndex=prefixTokens.findLastIndex(t=>determiners.has(t.word));
+      const nominalModifier=t=>evidenced(t,/^(?:NN|NNS|JJ|JJR|JJS|VBN)$/u);
+      const nominalScope=languageContext
+        ?articleIndex>=0&&prefixTokens.slice(articleIndex+1).every((token,i,chain)=>nominalModifier(token)||token.pos==='CC'&&i>0&&evidenced(chain[i-1],/^(?:NN|NNS)$/u)&&evidenced(chain[i+1]||currentToken,/^(?:NN|NNS)$/u))
+        :legacyNominalScope;
       const singularFinite=singularAuxiliaries.has(next)||nextPOS==='VBZ'||regularS&&nextPOS!=='NNS';
       const pluralFinite=pluralAuxiliaries.has(next)||nextPOS==='VBP';
       const neutralFinite=modalAuxiliaries.has(next)||nextPOS==='MD'||nextPOS==='VBD'||finitePast.has(next)||/ed$/u.test(next||'');
@@ -658,6 +729,44 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
       const verbRole=(/^(?:VB|VBD|VBP|VBZ|VBG|VBN)$/u.test(currentPOS||'')||imperative)&&!personal;
       const compoundRole=currentToken?.known&&!proper&&/^(?:NN|NNS)$/u.test(currentPOS||'')&&/^(?:NN|NNS)$/u.test(nextPOS||'')&&!personal;
       const cased=term.toUpperCase()!==term.toLowerCase();
+      const evidencedPluralModifier=!proper&&evidenced(currentToken,/^(?:JJ|JJR|JJS|VBN)$/u)&&evidenced(nextToken,/^NNS$/u)&&relations.has(previousToken?.word);
+      if(languageContext&&ordinaryCased&&!fieldPosition&&!m.personalAffix&&!possessive&&(!predicate||evidencedPluralModifier)&&!apposition&&!personalCopula&&!personalHead){
+        // A determiner must own a complete evidenced NP. A preceding imperative
+        // does not turn that article into an addressee ("send an invoice").
+        const tail=clauseTokens.filter(t=>t.start>=m.index+term.length);
+        let evidencedHead=false;
+        for(const token of tail){if(!nominalModifier(token))break;if(evidenced(token,/^(?:NN|NNS)$/u)){evidencedHead=true;break;}}
+        const articleEvidence=articleRole&&evidencedHead;
+        // Intervening adverbs do not sever an agreed subject + modal + verb.
+        const bridge=tail.slice(0,tail.findIndex(t=>!evidenced(t,/^RB(?:R|S)?$/u))<0?tail.length:tail.findIndex(t=>!evidenced(t,/^RB(?:R|S)?$/u)));
+        const modalVerb=tail[bridge.length];
+        const modalEvidence=currentPOS==='MD'&&subjectPronouns.has(previousToken?.word)&&bridge.length>0&&evidenced(modalVerb,/^VB$/u);
+        // Bare compounds retain inherited personal/recipient precedence.
+        // An NN continuation cannot rule out a recipient + object reading.
+        // Only the evidenced modifier + plural phrase is licensed here, not
+        // bare prepositional name positions or unknown nouns.
+        let modifierStart=prefixTokens.length;
+        while(modifierStart>0&&evidenced(prefixTokens[modifierStart-1],/^(?:JJ|JJR|JJS|VBN)$/u))modifierStart--;
+        const modifiedPlural=!proper&&evidenced(currentToken,/^NNS$/u)&&modifierStart<prefixTokens.length
+          &&relations.has(prefixTokens[modifierStart-1]?.word);
+        const pluralModifier=evidencedPluralModifier;
+        const objectPronouns=new Set(['me','you','him','her','us','them','it']);
+        const verbInPrefix=prefixTokens.some(t=>evidenced(t,/^(?:VB|VBD|VBP|VBZ)$/u));
+        const adverbEvidence=evidenced(currentToken,/^RB(?:R|S)?$/u)&&!currentToken.alternatives.some(p=>/^(?:NN|NNS|NNP|NNPS)$/u.test(p))
+          &&(previousToken?.pos==='MD'&&evidenced(nextToken,/^VB$/u)
+            ||objectPronouns.has(previousToken?.word)&&verbInPrefix
+            ||nominalScope&&evidenced(previousToken,/^(?:NN|NNS)$/u)&&verbInPrefix);
+        const completeObjectAt=start=>{
+          if(objectPronouns.has(tail[start]?.word))return true;
+          if(!evidenced(tail[start],/^DT$/u))return false;
+          for(const token of tail.slice(start+1)){if(!nominalModifier(token))break;if(evidenced(token,/^(?:NN|NNS)$/u))return true;}
+          return false;
+        };
+        const coordinatedVerb=nextToken?.pos==='CC'&&evidenced(tail[1],/^VB$/u)&&completeObjectAt(2);
+        const infinitiveEvidence=previousToken?.pos==='TO'&&currentToken?.lexical&&currentToken.alternatives.includes('VB')
+          &&(evidenced(currentToken,/^VB$/u)&&completeObjectAt(0)||coordinatedVerb);
+        if(articleEvidence||modalEvidence||modifiedPlural||pluralModifier||adverbEvidence||infinitiveEvidence)return false;
+      }
 
       const monthRole=new RegExp('^'+monthPattern+'$','u').test(term)&&calendarRelations.includes(last)&&!predicate;
       const lexicalImperative=!possessive&&!predicate&&!nextToken?.alternatives.includes('VBZ')&&currentToken?.alternatives.includes('VB')&&(completeNoun||/^(?:IN|TO)$/u.test(nextPOS||''))&&(!proper||!beforeWords.length)&&(!beforeWords.length||previousToken?.alternatives.some(t=>['UH','RB','MD','PRP','TO'].includes(t)));
@@ -676,18 +785,23 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
   };
   const insideRange=(date,range)=>{const y=date.year??range[0].year??2000,a=range[0].year??y,b=range[1].year??(range[1].month*32+range[1].day<range[0].month*32+range[0].day?a+1:a);const stamp=(v,year)=>year*512+v.month*32+v.day;return stamp(date,y)>=stamp(range[0],a)&&stamp(date,y)<=stamp(range[1],b);};
   const hasNumber=key=>retainedNumbers.has(key)||retainedRuns.some(run=>runHas(run,key));
+  // Span checks still see every run path. The recursive dispatch check
+  // subtracts exact recipient-owned keys from lazy run aliases, as the
+  // snapshot already does for materialized scalar keys. An explicit
+  // forbidden scalar and every other member of the run remain protected.
+  const hasUnownedNumber=key=>retainedNumbers.has(key)||(!ownedRunNumbers?.has(key)&&retainedRuns.some(run=>runHas(run,key)));
   const matchText=(text,ordinary=false)=>{
-    const content=clean(text);if(!canonical&&privateOriginStart(text)!==null)return true;if(literals.some(pattern=>pattern.test(content)))return true;
+    const content=clean(text);if(!canonical&&privateOriginStart(text)!==null)return true;const possible=possibleLiteral(content);if(literals.some(entry=>possible(entry)&&patternFor(entry).test(content)))return true;
     if(partyMatches(content,ordinary,text).length)return true;
     const found=dates(content);
     if(found.ranges?.some(range=>retainedDates.some(d=>insideRange(d,range)))||found.values.some(d=>retainedDateRanges.some(range=>insideRange(d,range))))return true;
     if(found.values.some(current=>retainedDates.some(saved=>saved.month===current.month&&saved.day===current.day&&(saved.year==null||current.year==null||saved.year===current.year))))return true;
     // A two-part dotted rendering can also be an amount. Compare that whole
     // interpretation before masking date parts; never compare its subvalues.
-    if(found.maskSpans.some(([start,end])=>(!content.slice(start,end).includes('/')&&[...numeric(content.slice(start,end))].some(n=>hasNumber(n)))))return true;
+    if(found.maskSpans.some(([start,end])=>(!content.slice(start,end).includes('/')&&[...numeric(content.slice(start,end))].some(hasUnownedNumber))))return true;
     // Do not reinterpret the parts of an explicit non-matching date as amounts.
     const masked=content.split('');for(const [start,end] of found.maskSpans)for(let i=start;i<end;i++)masked[i]=' ';
-    return (retainedNumbers.size>0||retainedRuns.length>0)&&[...numbers(masked.join(''),undefined,retainedNumbers)].some(n=>hasNumber(n));
+    return (retainedNumbers.size>0||retainedRuns.length>0)&&[...numbers(masked.join(''),undefined,retainedNumbers)].some(hasUnownedNumber);
   };
   // Decode protocol JSON before checking its values. Keys are data too. The
   // same traversal owns current text, history, tools, responses and writes.
@@ -709,7 +823,8 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
     const origin=origins?privateOriginStart(value):null;if(origin!==null)ranges.push([origin,String(value??'').length]);
     const add=(start,end)=>{if(end>start&&normalized.origins[start]&&normalized.origins[end-1])ranges.push([normalized.origins[start].start,normalized.origins[end-1].end]);};
     for(const match of partyMatches(content,ordinary,value))add(match.index,match.index+match[0].length);
-    for(const pattern of literals)for(const match of content.matchAll(new RegExp(pattern.source,'gu')))add(match.index,match.index+match[0].length);
+    const possible=possibleLiteral(content);
+    for(const entry of literals)if(possible(entry))for(const match of content.matchAll(new RegExp(patternFor(entry).source,'gu')))add(match.index,match.index+match[0].length);
     const found=dates(content),masked=content.split('');
     for(const [i,current] of found.values.entries()){
       const [start,end]=found.spans[i];
@@ -721,8 +836,18 @@ export function createPrivateValueMatcher(terms=[],{canonical=false,languageCont
     numbers(masked.join(''),(keys,start,end)=>{if(keys.some(key=>hasNumber(key)))add(start,end);},retainedNumbers);
     return ranges;
   };
-  return contains;
+  // Required scans never expose engine errors or regex source to callers.
+  // Reuse the provider's typed unavailable contract, without an exception cause.
+  const safeScan=scan=>(...args)=>{try{return scan(...args);}catch{throw Object.assign(Error('Private value scan unavailable'),{code:'CHAT_MEMORY_UNAVAILABLE'});}};
+  const guarded=safeScan(contains);
+  guarded.ordinary=safeScan(contains.ordinary);
+  guarded.entities=safeScan(contains.entities);
+  guarded.spans=safeScan(contains.spans);
+  return guarded;
 }
+
+// This admission-only dependency is below the immutable capture boundary.
+import {privateOccurrenceSyntax,privateCompletedActionClause,privateFieldLiteralOpen,privateFieldValueComplete} from './private-occurrence-evidence.mjs';
 
 // Preserve any syntactically independent ordinary clause, with a dependency
 // veto rather than an intent allowlist. Never redact fields inside a sentence.

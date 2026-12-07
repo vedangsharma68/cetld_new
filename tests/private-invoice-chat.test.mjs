@@ -126,7 +126,8 @@ for(const route of [undefined,'offline'])test(`owner chat and deterministic read
     assert.equal(f.providerRecord.calls,before);
     assert.equal((await f.turn('Tell me a joke')).answer,'Summary');
     const corrected=await f.turn('set notes to PRIVATE-INVOICE-CANARY');
-    assert.match(corrected.answer,/PRIVATE-INVOICE-CANARY/);
+    assert.doesNotMatch(corrected.answer,/PRIVATE-INVOICE-CANARY/);
+    assert.equal((await f.pending.loadInvoiceReview(f.scope)).action.invoice.notes,'PRIVATE-INVOICE-CANARY');
     const saved=await f.turn('Confirm',{interactionId:corrected.buttons[0].id});
     assert.match(saved.answer,/Saved invoice/);
     assert.equal(await f.count(),1);

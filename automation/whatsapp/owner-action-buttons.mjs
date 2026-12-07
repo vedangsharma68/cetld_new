@@ -1,9 +1,24 @@
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
+import {OFFLINE_REVIEW_CHOICE_TITLES} from './public-reply-copy.mjs';
 
 const PREFIX = 'oab1';
 const MAX_BUTTONS = 3;
 const MAX_BUTTON_ID_BYTES = 256;
 const MAX_BUTTON_TITLE_LENGTH = 20;
+const MAX_LIST_TITLE_LENGTH = 24;
+const editChoices = ['edit_customer','edit_date','edit_amount'];
+const confirmableChoices = ['confirm',...editChoices];
+const directionChoices = [...editChoices,'issued_by_me','received_from_supplier'];
+
+function isConfirmableReview(action) {
+  return action.stage === 'proposal' && !action.missingFields?.length && !action.validationIssues?.length;
+}
+
+function offlineReviewChoices(action) {
+  if (isConfirmableReview(action)) return confirmableChoices;
+  if (action.stage !== 'incomplete') return [];
+  return action.missingFields?.includes('direction') ? directionChoices : editChoices;
+}
 const PHONE = /^\+[1-9]\d{6,14}$/;
 const BUTTON_ACTION_TYPES = new Set([
   'owner_invoice_delete_proposal', 'owner_workspace_data_change', 'owner_invoice_create',
@@ -46,7 +61,8 @@ function normalizedPendingAction(record) {
   if ((typeof pendingId !== 'string' && typeof pendingId !== 'number') || !String(pendingId).trim()
       || String(pendingId).length > 128 || !Number.isSafeInteger(version) || version < 1
       || !action || !BUTTON_ACTION_TYPES.has(action.type)
-      || action.type === 'invoice_review_draft' && (action.stage !== 'proposal' || action.missingFields?.length || action.validationIssues?.length)
+      || action.type === 'invoice_review_draft' && !(isConfirmableReview(action)
+        || action.extractionRoute === 'offline' && offlineReviewChoices(action).length)
       || !Number.isFinite(expiresAtMs)) return null;
   const fingerprintInput = {
     id: String(pendingId),
@@ -71,20 +87,21 @@ function currentTime(clock) {
   } catch { return NaN; }
 }
 
-function title(value) {
+function title(value, limit = MAX_BUTTON_TITLE_LENGTH) {
   if (typeof value !== 'string') return null;
   const clean = value.trim();
-  if (!clean || /[\u0000-\u001f\u007f-\u009f]/u.test(clean) || Array.from(clean).length > MAX_BUTTON_TITLE_LENGTH) return null;
+  if (!clean || /[\u0000-\u001f\u007f-\u009f]/u.test(clean) || Array.from(clean).length > limit) return null;
   return clean;
 }
 
-export function normalizeOwnerActionButtons(buttons) {
+export function normalizeOwnerActionButtons(buttons, {list=false} = {}) {
   if (buttons === undefined || buttons === null) return [];
-  if (!Array.isArray(buttons) || buttons.length > MAX_BUTTONS) throw new TypeError('owner buttons must contain at most three replies');
+  if (!Array.isArray(buttons) || (!list && buttons.length>MAX_BUTTONS)
+      || (list && !isOfflineReviewChoiceList(buttons))) throw new TypeError('invalid owner reply choices');
   const ids = new Set();
   return buttons.map(button => {
     const id = button?.id;
-    const cleanTitle = title(button?.title);
+    const cleanTitle = title(button?.title,list ? MAX_LIST_TITLE_LENGTH : MAX_BUTTON_TITLE_LENGTH);
     if (typeof id !== 'string' || !id.trim() || Buffer.byteLength(id, 'utf8') > MAX_BUTTON_ID_BYTES
         || /[\u0000-\u001f\u007f-\u009f]/u.test(id) || ids.has(id) || !cleanTitle) {
       throw new TypeError('invalid owner reply button');
@@ -92,6 +109,12 @@ export function normalizeOwnerActionButtons(buttons) {
     ids.add(id);
     return {id, title: cleanTitle};
   });
+}
+
+export function isOfflineReviewChoiceList(choices) {
+  return Array.isArray(choices) && [confirmableChoices,editChoices,directionChoices].some(decisions =>
+    choices.length===decisions.length && decisions.every((decision,index) =>
+      choices[index]?.title===OFFLINE_REVIEW_CHOICE_TITLES[decision]));
 }
 
 function referenceFor({scope, action, decision, env, clock}) {
@@ -108,7 +131,13 @@ function referenceFor({scope, action, decision, env, clock}) {
 }
 
 export function createOwnerActionButtons({scope, action, env = process.env, clock = () => new Date(),
-  confirmTitle = 'Confirm', cancelTitle = 'Cancel'} = {}) {
+  confirmTitle = 'Confirm', cancelTitle = 'Cancel', includeInvoiceEdits = true} = {}) {
+  if (includeInvoiceEdits && action?.action?.type==='invoice_review_draft' && action.action.extractionRoute==='offline') {
+    const choices=offlineReviewChoices(action.action).map(decision =>
+      ({title:OFFLINE_REVIEW_CHOICE_TITLES[decision],id:referenceFor({scope,action,decision,env,clock})}));
+    return choices.length && choices.every(choice=>choice.id)?normalizeOwnerActionButtons(choices,{list:true}):[];
+  }
+  if (action?.action?.type==='invoice_review_draft' && !isConfirmableReview(action.action)) return [];
   const confirm = title(action?.action?.type==='owner_invoice_reopen'?'Reopen invoice':confirmTitle);
   const cancel = title(action?.action?.type==='owner_invoice_reopen'?'Keep payments':cancelTitle);
   if (!confirm || !cancel) return [];
@@ -138,7 +167,11 @@ export function verifyOwnerActionButton({id, scope, action, env = process.env, c
   let payload;
   try { payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); }
   catch { return invalid; }
-  if (payload?.v !== 1 || !['confirm', 'cancel'].includes(payload?.d)
+  const offlineReview=action.action.type==='invoice_review_draft'&&action.action.extractionRoute==='offline';
+  const allowedDecisions = offlineReview
+    ? [...offlineReviewChoices(action.action),...(isConfirmableReview(action.action)?['cancel']:[])]
+    : ['confirm','cancel'];
+  if (payload?.v !== 1 || !allowedDecisions.includes(payload?.d)
       || payload.f !== current.fingerprint || payload.e !== current.expiresAtMs
       || payload.e <= now) return invalid;
   return {decision: payload.d, valid: true};

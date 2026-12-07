@@ -1,7 +1,10 @@
 {
   "framework": null,
   "git": {
-    "deploymentEnabled": {"feat/whatsapp-reminder-tones": false}
+    "deploymentEnabled": {
+      "feat/whatsapp-reminder-tones": false,
+      "repair/legacy-whatsapp-invoice-intake-20261201": false
+    }
   },
   "regions": ["bom1"],
   "outputDirectory": ".",
