@@ -1,6 +1,8 @@
 import { fixtureSession, signInFixture } from "./clerk-session";
 import { test, expect } from "@playwright/test";
 import { evidencePath } from "./evidence";
+const primary = "22222222-2222-4222-8222-222222222222";
+const secondary = "77777777-7777-4777-8777-777777777777";
 test("edits business settings and keeps settings scoped to the selected workspace", async ({
   page,
   request,
@@ -16,6 +18,8 @@ test("edits business settings and keeps settings scoped to the selected workspac
   await expect(
     page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeVisible();
+  const business = page.getByLabel("Business", { exact: true });
+  await business.selectOption(primary);
   await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(
     "Synthetic Business",
   );
@@ -32,9 +36,6 @@ test("edits business settings and keeps settings scoped to the selected workspac
   await expect(page.getByLabel("Your full name")).toHaveValue(
     "Profile browser exact",
   );
-  const primary = "22222222-2222-4222-8222-222222222222";
-  const secondary = "77777777-7777-4777-8777-777777777777";
-  const business = page.getByLabel("Business", { exact: true });
   await business.selectOption(secondary);
   await page
     .getByLabel("Business name", { exact: true })

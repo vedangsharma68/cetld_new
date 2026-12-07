@@ -24,9 +24,11 @@ export function SettingsPage() {
   );
 }
 function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
-  const [selected, setSelected] = useState(""),
-    workspaceId = selected || businesses[0]?.id || "",
-    settings = useBusinessSettings(workspaceId);
+  const [selected, setSelected] = useState(businesses[0]?.id ?? "");
+  const workspaceId = businesses.some((business) => business.id === selected)
+    ? selected
+    : (businesses[0]?.id ?? "");
+  const settings = useBusinessSettings(workspaceId);
   return (
     <div className="max-w-2xl space-y-6">
       <label className="flex flex-wrap items-center gap-3">
