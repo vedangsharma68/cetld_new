@@ -118,7 +118,7 @@ export const invoices = pgTable(
     check(
       "invoices_path_check",
       sql`${t.filePath} is null or ${t.filePath}=${t.ownerId}::text||'/'||${t.id}::text||
-        case ${t.mimeType} when 'image/jpeg' then '.jpg' when 'image/png' then '.png' else '.pdf' end`,
+        case ${t.mimeType} when 'image/jpeg' then '.jpg' when 'image/png' then '.png' when 'image/webp' then '.webp' else '.pdf' end`,
     ),
     check(
       "invoices_uploaded_check",
@@ -139,8 +139,7 @@ export const invoices = pgTable(
     uniqueIndex("invoices_workspace_id_pair").on(t.workspaceId, t.id),
     check(
       "invoices_file_type_check",
-      sql`${t.mimeType} is null or ${t.mimeType}='application/pdf' or
-        (${t.status}='uploaded' and ${t.mimeType} in ('image/jpeg','image/png'))`,
+      sql`${t.mimeType} is null or ${t.mimeType} in ('application/pdf','image/jpeg','image/png','image/webp')`,
     ),
     check(
       "invoices_size_check",

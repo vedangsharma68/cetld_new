@@ -6,6 +6,7 @@ import type {
   CreateInvoiceInput,
 } from "@/shared/schemas/invoices.schema";
 import type { InvoiceOverview } from "@/shared/schemas/invoice-overview.schema";
+import type { InvoicePhotoReview } from "@/shared/schemas/invoice-photo-review.schema";
 export const invoicesApi = {
   detail: (id: string) => http<Invoice>(`/invoices/${encodeURIComponent(id)}`),
   overview: (workspaceId: string) =>
@@ -18,6 +19,16 @@ export const invoicesApi = {
     ),
   create: (input: CreateInvoiceInput) =>
     http<Invoice>("/invoices", { method: "POST", body: JSON.stringify(input) }),
+  reviewPhoto: (workspaceId: string, photo: File, signal: AbortSignal) =>
+    http<InvoicePhotoReview>(
+      `/invoices/photo-review?${new URLSearchParams({ workspaceId })}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": photo.type },
+        body: photo,
+        signal,
+      },
+    ),
   remove: (id: string) => http<void>(`/invoices/${id}`, { method: "DELETE" }),
   issue: (id: string) =>
     http<Invoice>(`/invoices/${id}/issue`, { method: "POST" }),
@@ -40,14 +51,18 @@ export const invoicesApi = {
     try {
       response = await fetch(signed.signedUrl, {
         method: "PUT",
-        headers: { "Content-Type": "application/pdf", "x-upsert": "false" },
+        headers: { "Content-Type": file.type, "x-upsert": "false" },
         body: file,
       });
     } catch {
       throw new ApiClientError(0, "NETWORK_ERROR", "Upload connection failed");
     }
     if (!response.ok)
-      throw new ApiClientError(502, "STORAGE_UNAVAILABLE", "PDF upload failed");
+      throw new ApiClientError(
+        502,
+        "STORAGE_UNAVAILABLE",
+        "Invoice attachment upload failed",
+      );
     return http<Invoice>(`/invoices/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ status: "uploaded" }),

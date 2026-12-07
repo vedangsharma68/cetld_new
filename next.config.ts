@@ -1,4 +1,11 @@
 import type { NextConfig } from "next";
+const offlineOcrFiles = [
+  "./vendor/tessdata/eng.traineddata",
+  "./node_modules/tesseract.js/src/**/*",
+  "./node_modules/tesseract.js-core/**/*",
+  "./node_modules/bmp-js/**/*",
+  "./node_modules/wasm-feature-detect/**/*",
+];
 const config: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
@@ -8,13 +15,8 @@ const config: NextConfig = {
     "tesseract.js-core",
   ],
   outputFileTracingIncludes: {
-    "/api/internal/hosted-whatsapp": [
-      "./vendor/tessdata/eng.traineddata",
-      "./node_modules/tesseract.js/src/**/*",
-      "./node_modules/tesseract.js-core/**/*",
-      "./node_modules/bmp-js/**/*",
-      "./node_modules/wasm-feature-detect/**/*",
-    ],
+    "/api/internal/hosted-whatsapp": offlineOcrFiles,
+    "/api/v1/invoices/photo-review": offlineOcrFiles,
   },
   async headers() {
     return [

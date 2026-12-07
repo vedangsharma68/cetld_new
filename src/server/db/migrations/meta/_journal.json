@@ -225,6 +225,13 @@
       "when": 1796321584764,
       "tag": "0031_clerk_webhook_ban_pending",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796615947818,
+      "tag": "0032_allow_web_invoice_photos",
+      "breakpoints": true
     }
   ]
 }

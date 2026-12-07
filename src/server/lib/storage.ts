@@ -2,6 +2,10 @@ import "server-only";
 import { getEnv } from "@/env";
 import { supabaseAdmin } from "./supabase-admin";
 import {
+  webInvoiceFileExtension,
+  invoiceFileSignatureMatches,
+} from "@/shared/invoice-file-types";
+import {
   StorageError,
   UnsupportedMediaError,
   PayloadTooLargeError,
@@ -13,8 +17,14 @@ export async function checkStorage(): Promise<void> {
   const { error } = await bucket().list("", { limit: 1 });
   if (error) throw new StorageError();
 }
-export async function createUploadUrl(ownerId: string, invoiceId: string) {
-  const path = `${ownerId}/${invoiceId}.pdf`;
+export async function createUploadUrl(
+  ownerId: string,
+  invoiceId: string,
+  mimeType = "application/pdf",
+) {
+  const extension = webInvoiceFileExtension(mimeType);
+  if (!extension) throw new UnsupportedMediaError();
+  const path = `${ownerId}/${invoiceId}${extension}`;
   const { data, error } = await bucket().createSignedUploadUrl(path, {
     upsert: false,
   });
@@ -31,7 +41,11 @@ export async function deleteFile(path: string): Promise<void> {
   if (error) throw new StorageError();
 }
 
-export async function inspectInvoiceFile(path: string, expectedSize: number) {
+export async function inspectInvoiceFile(
+  path: string,
+  expectedSize: number,
+  mimeType = "application/pdf",
+) {
   const { data, error } = await bucket().info(path);
   if (error || !data) throw new StorageError();
   const metadata = data as unknown as {
@@ -48,12 +62,14 @@ export async function inspectInvoiceFile(path: string, expectedSize: number) {
       "FILE_SIZE_MISMATCH",
       "Uploaded file size does not match",
     );
-  if (type !== "application/pdf") throw new UnsupportedMediaError();
+  if (type !== mimeType)
+    throw new UnsupportedMediaError("The uploaded file type does not match");
   const signed = await createDownloadUrl(path);
   let response: Response;
+  const signatureSize = mimeType === "application/pdf" ? 5 : 12;
   try {
     response = await fetch(signed.url, {
-      headers: { Range: "bytes=0-4" },
+      headers: { Range: `bytes=0-${signatureSize - 1}` },
       signal: AbortSignal.timeout(10000),
     });
   } catch {
@@ -63,14 +79,16 @@ export async function inspectInvoiceFile(path: string, expectedSize: number) {
   const reader = response.body.getReader();
   const prefix: number[] = [];
   try {
-    while (prefix.length < 5) {
+    while (prefix.length < signatureSize) {
       const part = await reader.read();
       if (part.done) break;
-      prefix.push(...part.value.slice(0, 5 - prefix.length));
+      prefix.push(...part.value.slice(0, signatureSize - prefix.length));
     }
   } finally {
     await reader.cancel();
   }
-  if (String.fromCharCode(...prefix) !== "%PDF-")
-    throw new UnsupportedMediaError();
+  if (!invoiceFileSignatureMatches(mimeType, Uint8Array.from(prefix)))
+    throw new UnsupportedMediaError(
+      "The uploaded file does not match its file type",
+    );
 }

@@ -114,6 +114,7 @@ describe("invoice membership and file lifecycle", () => {
     expect(files.createUploadUrl).toHaveBeenCalledWith(
       "stored-owner",
       "invoice",
+      "application/pdf",
     );
   });
   it("oversize413 and wrongtype415 before signing", async () => {
@@ -158,6 +159,7 @@ describe("invoice membership and file lifecycle", () => {
     expect(files.inspectInvoiceFile).toHaveBeenCalledWith(
       "stored-owner/invoice.pdf",
       25,
+      "application/pdf",
     );
     expect(repo.finalize).toHaveBeenCalled();
   });

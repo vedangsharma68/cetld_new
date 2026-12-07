@@ -9,6 +9,8 @@ export const createInvoiceSchema = z
     invoiceNumber: z.string().trim().max(100),
     amount: exactMoneySchema,
     currency: z.enum(SUPPORTED_TWO_DECIMAL_CURRENCIES),
+    issueDate: z.iso.date().nullable().optional(),
+    dueDate: z.iso.date().nullable().optional(),
   })
   .strict();
 export const invoiceFiltersSchema = z.object({

@@ -1,12 +1,14 @@
 "use client";
 import { CorrectionHistory } from "./correction-history";
+import { InvoicePhotoField } from "./invoice-photo-field";
+import { InvoiceCustomerField } from "./invoice-customer-field";
 import { useLifecycleState } from "@/client/queries/lifecycle.queries";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { LifecycleForm, RestoreInvoice } from "./lifecycle-form";
 import { ReopeningForm } from "./reopening-form";
 import { PaymentForm } from "./payment-form";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
   createInvoiceSchema,
@@ -82,6 +84,9 @@ function InvoiceBusiness({
   }[];
 }) {
   const [workspaceId, setWorkspaceId] = useState(initialWorkspaceId);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [readingPhoto, setReadingPhoto] = useState(false);
+  const [attachmentNotice, setAttachmentNotice] = useState("");
   const canManageLifecycle =
     businesses.find((w) => w.id === workspaceId)?.canManageLifecycle === true;
   const filters = { workspaceId, page: 1, pageSize: 20 };
@@ -99,6 +104,7 @@ function InvoiceBusiness({
       invoiceNumber: "",
       amount: "0.00",
       currency: "INR",
+      customerId: null,
     },
   });
   const currency =
@@ -106,6 +112,7 @@ function InvoiceBusiness({
       settings.data?.settings?.defaultCurrency,
     ).data ?? "INR";
   const { getFieldState, resetField } = form;
+  const customerId = useWatch({ control: form.control, name: "customerId" });
   useEffect(() => {
     if (!getFieldState("currency").isDirty) {
       resetField("currency", { defaultValue: currency });
@@ -135,9 +142,22 @@ function InvoiceBusiness({
         <select
           className="ml-3 rounded border p-2"
           value={workspaceId}
+          disabled={create.isPending || upload.isPending}
           onChange={(e) => {
-            setWorkspaceId(e.target.value);
-            form.setValue("workspaceId", e.target.value);
+            setPhoto(null);
+            setReadingPhoto(false);
+            setAttachmentNotice("");
+            const selected = e.target.value;
+            setWorkspaceId(selected);
+            form.reset({
+              workspaceId: selected,
+              invoiceNumber: "",
+              amount: "0.00",
+              currency: "INR",
+              customerId: null,
+              issueDate: null,
+              dueDate: null,
+            });
           }}
         >
           {businesses.map((b) => (
@@ -151,15 +171,85 @@ function InvoiceBusiness({
         id="new-invoice"
         className="cetld-detail-panel grid scroll-mt-24 gap-4 p-5 md:grid-cols-3"
         onSubmit={form.handleSubmit(async (input) => {
+          if (readingPhoto) return;
+          setAttachmentNotice("");
+          let invoice;
           try {
-            await create.mutateAsync(input);
-            form.reset({ ...input, invoiceNumber: "", amount: "0.00" });
+            invoice = await create.mutateAsync(input);
           } catch (error) {
             applyServerErrors(form, error);
+            return;
+          }
+          form.reset({
+            workspaceId: input.workspaceId,
+            currency: input.currency,
+            invoiceNumber: "",
+            amount: "0.00",
+            customerId: null,
+            issueDate: null,
+            dueDate: null,
+          });
+          if (photo) {
+            setPhoto(null);
+            try {
+              await upload.mutateAsync({ id: invoice.id, file: photo });
+            } catch {
+              setAttachmentNotice(
+                `Draft ${invoice.invoiceNumber} was saved. Retry attaching the original from the invoice list.`,
+              );
+            }
           }
         })}
       >
         <input type="hidden" {...form.register("workspaceId")} />
+        <InvoicePhotoField
+          key={workspaceId}
+          workspaceId={workspaceId}
+          photo={photo}
+          onPhoto={setPhoto}
+          onReading={setReadingPhoto}
+          onReview={(review) => {
+            if (review.invoiceNumber)
+              form.setValue("invoiceNumber", review.invoiceNumber, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            if (review.amount !== null)
+              form.setValue("amount", review.amount, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            else if (!form.getFieldState("amount").isDirty)
+              form.setValue("amount", "", { shouldValidate: true });
+            if (review.currency)
+              form.setValue("currency", review.currency, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            if (review.issueDate)
+              form.setValue("issueDate", review.issueDate, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            if (review.dueDate)
+              form.setValue("dueDate", review.dueDate, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+          }}
+        />
+        <InvoiceCustomerField
+          key={workspaceId + "-customer"}
+          workspaceId={workspaceId}
+          value={customerId ?? null}
+          onChange={(id) =>
+            form.setValue("customerId", id, {
+              shouldDirty: true,
+              shouldValidate: true,
+            })
+          }
+          error={form.formState.errors.customerId?.message}
+        />
         <FormField
           label="Invoice number"
           {...form.register("invoiceNumber")}
@@ -182,8 +272,31 @@ function InvoiceBusiness({
             ))}
           </select>
         </label>
+        <FormField
+          label="Invoice date"
+          type="date"
+          {...form.register("issueDate", {
+            setValueAs: (value) => value || null,
+          })}
+          error={form.formState.errors.issueDate?.message}
+        />
+        <FormField
+          label="Due date"
+          type="date"
+          {...form.register("dueDate", {
+            setValueAs: (value) => value || null,
+          })}
+          error={form.formState.errors.dueDate?.message}
+        />
+        {attachmentNotice && (
+          <p role="status" className="md:col-span-3">
+            {attachmentNotice}
+          </p>
+        )}
         <button
-          disabled={create.isPending || !workspaceId}
+          disabled={
+            create.isPending || upload.isPending || readingPhoto || !workspaceId
+          }
           className="cetld-primary-action"
         >
           Add invoice
@@ -207,7 +320,7 @@ function InvoiceBusiness({
                 <tr>
                   <th className="p-4">Invoice</th>
                   <th>Amount</th>
-                  <th>PDF</th>
+                  <th>Original</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -261,12 +374,12 @@ function InvoiceBusiness({
                         </button>
                       ) : (
                         <label className="relative cursor-pointer underline">
-                          Upload PDF
+                          Attach original
                           <input
-                            aria-label={`PDF for ${row.invoiceNumber}`}
+                            aria-label={`Original for ${row.invoiceNumber}`}
                             className="sr-only"
                             type="file"
-                            accept="application/pdf"
+                            accept="application/pdf,image/jpeg,image/png,image/webp"
                             disabled={upload.isPending}
                             onChange={(e) => {
                               const file = e.target.files?.[0];

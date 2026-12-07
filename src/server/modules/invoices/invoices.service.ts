@@ -9,7 +9,7 @@ import { sweepInvoiceFiles } from "./storage-cleanup.service";
 import * as storage from "@/server/lib/storage";
 import { readInvoiceOverview } from "./invoice-overview.repository";
 import { invoiceRepository } from "./invoices.repository";
-import { invoiceFileExtension } from "@/shared/invoice-file-types";
+import { webInvoiceFileExtension } from "@/shared/invoice-file-types";
 import { canReadInvoice } from "./invoices.policy";
 import type {
   CreateInvoiceInput,
@@ -70,26 +70,35 @@ export function createInvoiceService(
           "ALREADY_UPLOADED",
           "This invoice already has a file",
         );
-      if (input.mimeType !== "application/pdf")
-        throw new UnsupportedMediaError();
+      const extension = webInvoiceFileExtension(input.mimeType);
+      if (!extension)
+        throw new UnsupportedMediaError(
+          "Choose a PDF, JPEG, PNG, or WebP file",
+        );
       if (input.size > 10485760) throw new PayloadTooLargeError(10);
-      const path = `${row.ownerId}/${row.id}.pdf`;
+      const path = `${row.ownerId}/${row.id}${extension}`;
       if (!(await repository.reserveUpload(userId, id, input, path)))
         throw new ConflictError(
           "UPLOAD_CONFLICT",
           "Invoice changed, refresh and try again",
         );
-      return files.createUploadUrl(row.ownerId, row.id);
+      return files.createUploadUrl(row.ownerId, row.id, input.mimeType);
     },
     async finalize(userId: string, id: string) {
       const row = await find(userId, id);
       if (row.status === "uploaded") return row;
-      if (!row.fileSize || row.filePath !== `${row.ownerId}/${row.id}.pdf`)
-        throw new ConflictError("UPLOAD_REQUIRED", "Upload a PDF first");
-      await files.inspectInvoiceFile(
-        `${row.ownerId}/${row.id}.pdf`,
-        row.fileSize,
-      );
+      const extension = webInvoiceFileExtension(row.mimeType);
+      if (
+        !extension ||
+        !row.mimeType ||
+        !row.fileSize ||
+        row.filePath !== `${row.ownerId}/${row.id}${extension}`
+      )
+        throw new ConflictError(
+          "UPLOAD_REQUIRED",
+          "Upload an invoice file first",
+        );
+      await files.inspectInvoiceFile(row.filePath, row.fileSize, row.mimeType);
       const updated = await repository.finalize(userId, id);
       if (!updated)
         throw new ConflictError(
@@ -105,7 +114,7 @@ export function createInvoiceService(
           "UPLOAD_REQUIRED",
           "Invoice has no completed file",
         );
-      const extension = invoiceFileExtension(row.mimeType);
+      const extension = webInvoiceFileExtension(row.mimeType);
       if (!extension) throw new UnsupportedMediaError();
       return files.createDownloadUrl(`${row.ownerId}/${row.id}${extension}`);
     },

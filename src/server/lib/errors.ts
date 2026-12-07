@@ -43,8 +43,8 @@ export class PayloadTooLargeError extends AppError {
   }
 }
 export class UnsupportedMediaError extends AppError {
-  constructor() {
-    super(415, "UNSUPPORTED_FILE_TYPE", "Only PDF files are allowed");
+  constructor(message = "Only PDF files are allowed") {
+    super(415, "UNSUPPORTED_FILE_TYPE", message);
   }
 }
 export class ValidationError extends AppError {
