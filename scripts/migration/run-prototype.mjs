@@ -74,7 +74,9 @@ try {
       "--",
       "entry.spec.ts",
       "customers.spec.ts",
+      "invoice-photo.spec.ts",
       "invoices.spec.ts",
+      "settings.spec.ts",
     ]);
   } finally {
     await pg.stop();

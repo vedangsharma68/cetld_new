@@ -132,7 +132,12 @@ test("reviews a synthetic photo, saves a corrected exact draft and retains a pri
       buffer: bytes,
     });
     await expect(page.getByAltText("Original invoice photo")).toBeVisible();
-    await page.getByRole("button", { name: "Read photo", exact: true }).click();
+    const readPhoto = page.getByRole("button", {
+      name: "Read photo",
+      exact: true,
+    });
+    await expect(readPhoto).toHaveCSS("background-color", "rgb(22, 62, 50)");
+    await readPhoto.click();
     const amount = page.getByLabel("Amount", { exact: true });
     await expect(amount).toHaveValue(/^4490(?:\.00)?$/, { timeout: 55_000 });
     await expect(
