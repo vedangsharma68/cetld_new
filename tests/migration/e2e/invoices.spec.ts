@@ -29,6 +29,22 @@ test("overview creates an exact draft in the selected business and protects othe
     readRupees(selectedWorkspace),
     readRupees(primaryWorkspace),
   ]);
+  const staleListReady = Promise.withResolvers<void>();
+  const releaseStaleList = Promise.withResolvers<void>();
+  const isLedgerList = (url: URL) =>
+    url.pathname === "/api/v1/invoices" &&
+    url.searchParams.get("workspaceId") === selectedWorkspace &&
+    !url.searchParams.has("upcoming");
+  await page.route(
+    isLedgerList,
+    async (route) => {
+      const stale = await route.fetch();
+      staleListReady.resolve();
+      await releaseStaleList.promise;
+      await route.fulfill({ response: stale });
+    },
+    { times: 1 },
+  );
   await page.goto("/app");
   const business = page.getByRole("combobox", {
     name: "Business",
@@ -41,6 +57,7 @@ test("overview creates an exact draft in the selected business and protects othe
   ).toBeVisible();
   await page.getByRole("link", { name: "New invoice", exact: true }).click();
   await expect(business).toHaveValue(selectedWorkspace);
+  await staleListReady.promise;
   await page.getByLabel("Invoice number", { exact: true }).fill("DEMO-0001");
   await page.getByLabel("Amount", { exact: true }).fill("9007199254740993.01");
   const created = page.waitForResponse(
@@ -48,9 +65,23 @@ test("overview creates an exact draft in the selected business and protects othe
       new URL(response.url()).pathname === "/api/v1/invoices" &&
       response.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "Add invoice", exact: true }).click();
-  const response = await created;
-  expect(response.status()).toBe(201);
+  const refreshed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      isLedgerList(new URL(response.url())),
+  );
+  let response;
+  try {
+    await page
+      .getByRole("button", { name: "Add invoice", exact: true })
+      .click();
+    response = await created;
+    expect(response.status()).toBe(201);
+    // The stale response is still held. The save must start a new list read.
+    expect((await refreshed).status()).toBe(200);
+  } finally {
+    releaseStaleList.resolve();
+  }
   const saved = (await response.json()).data;
   expect(saved).toMatchObject({
     workspaceId: selectedWorkspace,

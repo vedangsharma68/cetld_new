@@ -24,3 +24,5 @@ export * from "./invoice-correction-audits";
 export * from "./hosted-whatsapp";
 
 export * from "./assistant-insights";
+
+export * from "./assistant-draft-proposals";

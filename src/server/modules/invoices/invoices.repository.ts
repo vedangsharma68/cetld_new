@@ -1,16 +1,7 @@
 import "server-only";
 import { ConflictError } from "@/server/lib/errors";
 import { planInvoiceNumber } from "./invoice-number-plan";
-import {
-  and,
-  eq,
-  exists,
-  count,
-  desc,
-  sql,
-  isNull,
-  ilike,
-} from "drizzle-orm";
+import { and, eq, exists, count, desc, sql, isNull, ilike } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import {
   invoices,
@@ -62,6 +53,79 @@ const scope = (userId: string) =>
         ),
       ),
   );
+type InvoiceTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export async function createInvoiceInTransaction(
+  tx: InvoiceTx,
+  userId: string,
+  input: CreateInvoiceInput,
+) {
+  const [member] = await tx
+    .select()
+    .from(workspaceMembers)
+    .where(
+      and(
+        eq(workspaceMembers.userId, userId),
+        eq(workspaceMembers.workspaceId, input.workspaceId),
+      ),
+    )
+    .for("share");
+  if (!member) return null;
+  const [business] = await tx
+    .select({ ownerId: workspaces.ownerId })
+    .from(workspaces)
+    .where(eq(workspaces.id, input.workspaceId))
+    .for("share");
+  if (!business) return null;
+  if (input.customerId) {
+    const [customer] = await tx
+      .select({ id: customers.id })
+      .from(customers)
+      .where(
+        and(
+          eq(customers.id, input.customerId),
+          eq(customers.workspaceId, input.workspaceId),
+        ),
+      )
+      .for("share");
+    if (!customer) return null;
+  }
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${input.workspaceId},92741))`,
+  );
+  const history = await tx
+    .select({
+      id: invoices.id,
+      invoiceNumber: invoices.invoiceNumber,
+      createdAt: invoices.createdAt,
+      metadata: invoices.metadata,
+    })
+    .from(invoices)
+    .where(eq(invoices.workspaceId, input.workspaceId));
+  const clock = await tx.execute<{ today: string }>(
+    sql`select current_date::text as today`,
+  );
+  const numbering = planInvoiceNumber(history, {
+    sourceNumber: input.invoiceNumber,
+    idempotencyKey: null,
+    preserveOwnerNumber: true,
+    today: clock[0]!.today,
+  });
+  const [row] = await tx
+    .insert(invoices)
+    .values({
+      ...input,
+      invoiceNumber: numbering.invoiceNumber,
+      metadata: numbering.sourceInvoiceNumber
+        ? { source_invoice_number: numbering.sourceInvoiceNumber }
+        : {},
+      ownerId: business.ownerId,
+      lifecycleRiskVerified: true,
+    })
+    .returning(publicColumns);
+  return row ?? null;
+}
+
 export const invoiceRepository = {
   async membership(userId: string, workspaceId: string) {
     const [member] = await db
@@ -155,72 +219,9 @@ export const invoiceRepository = {
     return row ?? null;
   },
   async create(userId: string, input: CreateInvoiceInput) {
-    return db.transaction(async (tx) => {
-      const [member] = await tx
-        .select()
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.userId, userId),
-            eq(workspaceMembers.workspaceId, input.workspaceId),
-          ),
-        )
-        .for("share");
-      if (!member) return null;
-      const [business] = await tx
-        .select({ ownerId: workspaces.ownerId })
-        .from(workspaces)
-        .where(eq(workspaces.id, input.workspaceId))
-        .for("share");
-      if (!business) return null;
-      if (input.customerId) {
-        const [customer] = await tx
-          .select({ id: customers.id })
-          .from(customers)
-          .where(
-            and(
-              eq(customers.id, input.customerId),
-              eq(customers.workspaceId, input.workspaceId),
-            ),
-          )
-          .for("share");
-        if (!customer) return null;
-      }
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${input.workspaceId},92741))`,
-      );
-      const history = await tx
-        .select({
-          id: invoices.id,
-          invoiceNumber: invoices.invoiceNumber,
-          createdAt: invoices.createdAt,
-          metadata: invoices.metadata,
-        })
-        .from(invoices)
-        .where(eq(invoices.workspaceId, input.workspaceId));
-      const clock = await tx.execute<{ today: string }>(
-        sql`select current_date::text as today`,
-      );
-      const numbering = planInvoiceNumber(history, {
-        sourceNumber: input.invoiceNumber,
-        idempotencyKey: null,
-        preserveOwnerNumber: true,
-        today: clock[0]!.today,
-      });
-      const [row] = await tx
-        .insert(invoices)
-        .values({
-          ...input,
-          invoiceNumber: numbering.invoiceNumber,
-          metadata: numbering.sourceInvoiceNumber
-            ? { source_invoice_number: numbering.sourceInvoiceNumber }
-            : {},
-          ownerId: business.ownerId,
-          lifecycleRiskVerified: true,
-        })
-        .returning(publicColumns);
-      return row ?? null;
-    });
+    return db.transaction((tx) =>
+      createInvoiceInTransaction(tx, userId, input),
+    );
   },
   async issue(userId: string, id: string) {
     return db.transaction(async (tx) => {

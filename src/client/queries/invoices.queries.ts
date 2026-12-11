@@ -1,5 +1,10 @@
 "use client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { invoicesApi } from "@/client/api/invoices.api";
 import { qk } from "./query-keys";
 import type { InvoiceFilters } from "@/shared/schemas/invoices.schema";
@@ -20,14 +25,21 @@ export const useInvoices = (filters: InvoiceFilters) =>
     queryFn: () => invoicesApi.list(filters),
     enabled: Boolean(filters.workspaceId),
   });
+export async function refreshAfterInvoiceCreation(cache: QueryClient) {
+  const keys = [qk.invoices.all, qk.history.all];
+  // An initial fetch can otherwise finish with a snapshot from before the
+  // insert and satisfy the invalidation without fetching the new invoice.
+  await Promise.all(keys.map((queryKey) => cache.cancelQueries({ queryKey })));
+  await Promise.all(
+    keys.map((queryKey) => cache.invalidateQueries({ queryKey })),
+  );
+}
+
 export function useCreateInvoice() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: invoicesApi.create,
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.history.all });
-      void qc.invalidateQueries({ queryKey: qk.invoices.all });
-    },
+    onSuccess: () => refreshAfterInvoiceCreation(qc),
   });
 }
 export function useRemoveInvoice() {

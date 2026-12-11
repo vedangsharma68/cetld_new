@@ -55,9 +55,12 @@ test("legacy Activity and Assistant photo review keep the selected business", as
   await expect(
     page.getByRole("button", { name: "Send message" }),
   ).toBeDisabled();
+  const message = page.getByRole("textbox", { name: "Ask Cetld Assistant" });
+  await message.fill("Which invoices are most overdue?");
   await expect(
-    page.getByRole("button", { name: "Which invoices are most overdue?" }),
+    page.getByRole("button", { name: "Send message" }),
   ).toBeDisabled();
+  await message.clear();
   await page.screenshot({ path: evidencePath("next-assistant-desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();

@@ -239,6 +239,13 @@
       "when": 1796999936651,
       "tag": "0033_assistant_insights",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797000616527,
+      "tag": "0034_assistant_draft_proposals",
+      "breakpoints": true
     }
   ]
 }
