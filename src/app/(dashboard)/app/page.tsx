@@ -2,42 +2,9 @@
 
 import { CollectionsCards } from "@/client/features/overview/collections-cards";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
-import { useInvoices } from "@/client/queries/invoices.queries";
+import { UpcomingInvoices } from "@/client/features/legacy-ui/upcoming-invoices";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import { useState } from "react";
-import Link from "next/link";
-
-function RecentInvoices({ workspaceId }: { workspaceId: string }) {
-  const invoices = useInvoices({ workspaceId, page: 1, pageSize: 5 });
-  return (
-    <QueryBoundary query={invoices}>
-      {({ data }) =>
-        data.length ? (
-          <ul className="divide-y divide-[#dce4dc]">
-            {data.map((invoice) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-4"
-                key={invoice.id}
-              >
-                <Link
-                  className="font-medium underline underline-offset-4"
-                  href={`/invoices/${invoice.id}`}
-                >
-                  {invoice.invoiceNumber}
-                </Link>
-                <span className="tabular-nums">
-                  {invoice.currency} {invoice.amount}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="px-5 py-6 text-sm text-[#52675d]">No invoices yet.</p>
-        )
-      }
-    </QueryBoundary>
-  );
-}
 
 export default function OverviewPage() {
   const businesses = useWorkspaces();
@@ -67,18 +34,7 @@ export default function OverviewPage() {
                 </label>
               )}
               <CollectionsCards workspaceId={workspaceId} />
-              <section
-                className="rounded-2xl border border-[#dce4dc] bg-white"
-                aria-labelledby="recent-invoices"
-              >
-                <h2
-                  className="border-b border-[#dce4dc] px-5 py-4 font-semibold"
-                  id="recent-invoices"
-                >
-                  Recent invoices
-                </h2>
-                <RecentInvoices workspaceId={workspaceId} />
-              </section>
+              <UpcomingInvoices key={workspaceId} workspaceId={workspaceId} />
             </>
           ) : (
             <p>No business is available for this account.</p>

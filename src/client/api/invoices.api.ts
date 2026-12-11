@@ -3,6 +3,7 @@ import { ApiClientError } from "@/client/lib/errors";
 import type {
   Invoice,
   InvoiceFilters,
+  ListedInvoice,
   CreateInvoiceInput,
 } from "@/shared/schemas/invoices.schema";
 import type { InvoiceOverview } from "@/shared/schemas/invoice-overview.schema";
@@ -14,8 +15,12 @@ export const invoicesApi = {
       `/invoices/overview?${new URLSearchParams({ workspaceId })}`,
     ),
   list: (f: InvoiceFilters) =>
-    httpPaginated<Invoice>(
-      `/invoices?${new URLSearchParams(Object.entries(f).map(([k, v]) => [k, String(v)]))}`,
+    httpPaginated<ListedInvoice>(
+      `/invoices?${new URLSearchParams(
+        Object.entries(f)
+          .filter(([, value]) => value !== undefined)
+          .map(([k, v]) => [k, String(v)]),
+      )}`,
     ),
   create: (input: CreateInvoiceInput) =>
     http<Invoice>("/invoices", { method: "POST", body: JSON.stringify(input) }),

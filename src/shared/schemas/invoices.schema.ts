@@ -17,6 +17,8 @@ export const invoiceFiltersSchema = z.object({
   workspaceId: z.uuid(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  upcoming: z.enum(["all", "open", "overdue", "due-today"]).optional(),
+  search: z.string().trim().max(100).optional(),
 });
 export const invoiceUploadSchema = z
   .object({
@@ -63,3 +65,8 @@ export const invoiceSchema = createInvoiceSchema.extend({
   ),
 });
 export type Invoice = z.infer<typeof invoiceSchema>;
+export type ListedInvoice = Invoice & {
+  customerName: string | null;
+  displayStatus:
+    "Open" | "Overdue" | "Due today" | "Draft" | "Paid" | "Void" | "Cancelled";
+};

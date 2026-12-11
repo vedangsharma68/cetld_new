@@ -1,11 +1,11 @@
 "use client";
 
-import { Check, Clock3, Wallet } from "lucide-react";
+import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
 import Link from "next/link";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { useInvoiceOverview } from "@/client/queries/invoices.queries";
 import { useProfile } from "@/client/queries/profile.queries";
-import "./collections-cards.css";
+import "@/client/features/legacy-ui/legacy-ui.css";
 
 function money(amount: string, currency: string) {
   const [whole, fraction = ""] = amount.split(".");
@@ -65,10 +65,10 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
         const name = profile.data?.fullName?.split(/\s+/)[0];
 
         return (
-          <>
-            <div className="cetld-collections-intro">
+          <div className="legacy-ui">
+            <div className="page-intro">
               <div>
-                <p className="cetld-collections-date">{date}</p>
+                <p className="eyebrow">{date}</p>
                 <h1>
                   {greeting}
                   {name ? `, ${name}` : ""}.
@@ -81,16 +81,16 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
                   query: { workspaceId },
                   hash: "new-invoice",
                 }}
-                className="cetld-primary-action"
+                className="btn primary"
               >
-                New invoice
+                <LegacyIcon name="plus" /> New invoice
               </Link>
             </div>
-            <div className="cetld-collections-stats">
-              <article className="cetld-collections-stat cetld-collections-stat-primary">
-                <div>
-                  <span>Issued outstanding</span>
-                  <Wallet size={19} aria-hidden="true" />
+            <div className="stats">
+              <article className="stat dark">
+                <div className="stat-top">
+                  Issued outstanding
+                  <LegacyIcon name="wallet" />
                 </div>
                 <strong>{money(base.outstanding, defaultCurrency)}</strong>
                 <small>
@@ -101,11 +101,18 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
                   plus {money(base.drafts, defaultCurrency)} in unissued drafts
                   (not yet receivable)
                 </small>
+                <div className="mini-bars" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                </div>
               </article>
-              <article className="cetld-collections-stat">
-                <div>
-                  <span>Issued overdue</span>
-                  <Clock3 size={19} aria-hidden="true" />
+              <article className="stat">
+                <div className="stat-top">
+                  Issued overdue
+                  <LegacyIcon name="clock" />
                 </div>
                 <strong>{money(base.overdue, defaultCurrency)}</strong>
                 <small>
@@ -114,53 +121,66 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
                   attention
                 </small>
               </article>
-              <article className="cetld-collections-stat">
-                <div>
-                  <span>Collected</span>
-                  <Check size={19} aria-hidden="true" />
+              <article className="stat">
+                <div className="stat-top">
+                  Collected
+                  <LegacyIcon name="check" />
                 </div>
                 <strong>{money(base.collected, defaultCurrency)}</strong>
                 <small>Recorded to date</small>
               </article>
             </div>
-            <p className="cetld-currency-caption">
+            <p className="currency-caption">
               Top cards show {defaultCurrency} only. Other currencies appear in
               Collections Pulse.
             </p>
             <section
-              className="cetld-collections-pulse"
+              className="panel collections-pulse is-updating"
               aria-labelledby="collections-pulse"
             >
-              <header>
-                <h2 id="collections-pulse">Collections Pulse</h2>
-                <p>Recorded business data</p>
-              </header>
-              <div className="cetld-pulse-metrics">
+              <div className="panel-head">
+                <div>
+                  <h2 id="collections-pulse">Collections Pulse</h2>
+                  <p>Recorded business data</p>
+                </div>
+                <span className="live-label">
+                  <i /> Live
+                </span>
+              </div>
+              <div className="pulse-metrics">
                 {pulseMetrics.map(([label, key]) => (
-                  <article key={key}>
-                    <h3>{label}</h3>
-                    {currencies.map((row) => (
-                      <div key={row.currency}>
-                        <strong aria-label={`${row.currency} ${row[key]}`}>
-                          {money(row[key], row.currency)}
-                        </strong>
-                        {key === "outstanding" && (
-                          <small>
-                            plus {money(row.drafts, row.currency)} in unissued
-                            drafts
-                          </small>
-                        )}
-                      </div>
-                    ))}
+                  <article
+                    key={key}
+                    className={`pulse-metric ${key === "outstanding" ? "is-primary" : ""}`}
+                  >
+                    <span className="pulse-label">{label}</span>
+                    <div className="pulse-values">
+                      {currencies.map((row) => (
+                        <div key={row.currency}>
+                          <strong
+                            className="pulse-amount"
+                            aria-label={`${row.currency} ${row[key]}`}
+                          >
+                            {money(row[key], row.currency)}
+                          </strong>
+                          {key === "outstanding" && (
+                            <small>
+                              plus {money(row.drafts, row.currency)} in unissued
+                              drafts
+                            </small>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </article>
                 ))}
+                <p className="pulse-currency-note">
+                  Currencies are shown separately. No FX conversion is applied.
+                  Unissued drafts are not yet receivable.
+                </p>
               </div>
-              <p className="cetld-currency-caption">
-                Currencies are shown separately. Unissued drafts are not yet
-                receivable.
-              </p>
             </section>
-          </>
+          </div>
         );
       }}
     </QueryBoundary>

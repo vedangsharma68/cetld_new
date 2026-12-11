@@ -30,7 +30,7 @@ test("the mobile overview clears loading and releases the drawer on rotation", a
     ).toBeVisible();
     await expect(loading).toHaveCount(0);
 
-    const recent = page.getByRole("heading", { name: "Recent invoices" });
+    const recent = page.getByRole("heading", { name: "Upcoming invoices" });
     await recent.scrollIntoViewIfNeeded();
     await expect(recent).toBeInViewport();
     await page.screenshot({

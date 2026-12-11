@@ -1,11 +1,21 @@
 import "server-only";
 import { ConflictError } from "@/server/lib/errors";
 import { planInvoiceNumber } from "./invoice-number-plan";
-import { and, eq, exists, count, desc, sql, isNull } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  count,
+  desc,
+  sql,
+  isNull,
+  ilike,
+} from "drizzle-orm";
 import { db } from "@/server/db/client";
 import {
   invoices,
   workspaceMembers,
+  workspaceSettings,
   workspaces,
   customers,
   storageCleanup,
@@ -14,6 +24,7 @@ import type {
   CreateInvoiceInput,
   InvoiceFilters,
   InvoiceUploadInput,
+  ListedInvoice,
 } from "@/shared/schemas/invoices.schema";
 const publicColumns = {
   id: invoices.id,
@@ -65,23 +76,69 @@ export const invoiceRepository = {
     return member ?? null;
   },
   async list(userId: string, filters: InvoiceFilters) {
+    const customerJoin = and(
+      eq(customers.id, invoices.customerId),
+      eq(customers.workspaceId, invoices.workspaceId),
+    );
+    const today = sql`(current_timestamp at time zone coalesce(
+      (select tz.name from ${workspaceSettings} s
+        join pg_catalog.pg_timezone_names tz on tz.name = s.default_timezone
+        where s.workspace_id = ${filters.workspaceId}), 'Asia/Kolkata'))::date`;
+    const displayStatus = sql<ListedInvoice["displayStatus"]>`case
+      when ${invoices.financialStatus} = 'void' then 'Void'
+      when ${invoices.financialStatus} = 'cancelled' then 'Cancelled'
+      when ${invoices.financialStatus} = 'paid' or ${invoices.amount} <= ${invoices.amountPaid} then 'Paid'
+      when ${invoices.dueDate} < ${today} then
+        case when ${invoices.financialStatus} = 'draft' then 'Draft' else 'Overdue' end
+      when ${invoices.dueDate} = ${today} then 'Due today'
+      else 'Open' end`;
+    const filterStatus = {
+      open: "Open",
+      overdue: "Overdue",
+      "due-today": "Due today",
+    };
+    const search =
+      filters.search && `%${filters.search.replace(/[\\%_]/g, "\\$&")}%`;
     const where = and(
       eq(invoices.workspaceId, filters.workspaceId),
       scope(userId),
       isNull(invoices.deletedAt),
+      filters.upcoming
+        ? sql`${invoices.amount} > ${invoices.amountPaid}`
+        : undefined,
+      filters.upcoming && filters.upcoming !== "all"
+        ? eq(displayStatus, filterStatus[filters.upcoming])
+        : undefined,
+      search
+        ? ilike(
+            sql`concat_ws(' ', ${customers.name}, ${invoices.invoiceNumber}, ${customers.email})`,
+            search,
+          )
+        : undefined,
     );
     return db.transaction(
       async (tx) => {
         const rows = await tx
-          .select(publicColumns)
+          .select({
+            ...publicColumns,
+            customerName: customers.name,
+            displayStatus,
+          })
           .from(invoices)
+          .leftJoin(customers, customerJoin)
           .where(where)
-          .orderBy(desc(invoices.createdAt), desc(invoices.id))
+          .orderBy(
+            filters.upcoming
+              ? sql`${invoices.dueDate} asc nulls last`
+              : desc(invoices.createdAt),
+            desc(invoices.id),
+          )
           .limit(filters.pageSize)
           .offset((filters.page - 1) * filters.pageSize);
         const [total] = await tx
           .select({ n: count() })
           .from(invoices)
+          .leftJoin(customers, customerJoin)
           .where(where);
         return { rows, total: total?.n ?? 0 };
       },
