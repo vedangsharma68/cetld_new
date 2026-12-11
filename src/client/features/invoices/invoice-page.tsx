@@ -370,6 +370,10 @@ function InvoiceBusiness({
                         >
                           {row.displayStatus}
                         </span>
+                        {row.financialStatus === "draft" &&
+                          row.displayStatus !== "Draft" && (
+                            <small>Unissued draft</small>
+                          )}
                       </td>
                       <td data-label="Balance" className="num">
                         <strong>

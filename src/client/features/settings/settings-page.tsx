@@ -2,7 +2,7 @@
 import { BusinessRecords } from "./business-records";
 import { BusinessSettingsForm } from "./business-settings-form";
 import { ProfileForm } from "./profile-form";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SignOutButton } from "@clerk/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
 import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
@@ -18,6 +18,36 @@ export function SettingsPage() {
   const businesses = useWorkspaces();
   const dark = usePreference("cetld.theme") === "dark";
   const queryClient = useQueryClient();
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const panels = content.current;
+    const hash = window.location.hash;
+    const target = document.getElementById(hash.slice(1));
+    if (!panels || !target || !panels.contains(target)) return;
+
+    // A reload can hit the fragment before the business/profile queries expand
+    // their panels. Preserve the initial fragment until the user takes over.
+    const resize = new ResizeObserver(() => {
+      if (window.location.hash === hash) {
+        target.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    });
+    const stop = () => resize.disconnect();
+    const interactions = [
+      "pointerdown",
+      "keydown",
+      "wheel",
+      "touchstart",
+      "hashchange",
+    ];
+    resize.observe(panels);
+    for (const event of interactions)
+      window.addEventListener(event, stop, { once: true, passive: true });
+    return () => {
+      stop();
+      for (const event of interactions) window.removeEventListener(event, stop);
+    };
+  }, []);
   return (
     <>
       <div className="page-intro">
@@ -44,7 +74,7 @@ export function SettingsPage() {
             </a>
           </div>
         </nav>
-        <div className="settings-content">
+        <div className="settings-content" ref={content}>
           <section
             className="panel"
             id="profile"

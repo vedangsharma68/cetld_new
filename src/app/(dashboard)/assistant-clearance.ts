@@ -9,7 +9,7 @@ const controlSelector =
 export function useAssistantClearance(
   root: RefObject<HTMLDivElement | null>,
   content: RefObject<HTMLDivElement | null>,
-  launcher: RefObject<HTMLButtonElement | null>,
+  launcher: RefObject<HTMLAnchorElement | null>,
   pathname: string,
 ) {
   useEffect(() => {

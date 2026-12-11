@@ -20,12 +20,12 @@ import "./dashboard-shell.css";
 // Order, labels, icons and layout follow render() in the deployed app.js.
 const navigation = [
   { label: "Overview", icon: "grid", href: "/app" },
-  { label: "Assistant", icon: "assistant" },
+  { label: "Assistant", icon: "assistant", href: "/assistant" },
   { label: "Business records", icon: "records", href: "/business-records" },
   { label: "Invoices", icon: "invoice", href: "/invoices" },
   { label: "Conversations", icon: "chat", href: "/conversations" },
-  { label: "Payments", icon: "wallet" },
-  { label: "Connections", icon: "link" },
+  { label: "Payments", icon: "wallet", href: "/payments" },
+  { label: "Connections", icon: "link", href: "/connections" },
 ] as const;
 
 const mobileQuery = "(max-width: 800px)";
@@ -57,18 +57,18 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     ? "Settings"
     : pathname.startsWith("/customers")
       ? "Customers"
-      : navigation.find(
-          (item) =>
-            "href" in item &&
-            (pathname === item.href || pathname.startsWith(item.href + "/")),
-        )?.label;
+      : pathname === "/onboarding"
+        ? "Onboarding"
+        : navigation.find(
+            ({ href }) => pathname === href || pathname.startsWith(href + "/"),
+          )?.label;
 
   const [open, setOpen] = useState(false);
   const collapsed = usePreference("cetld.sidebar-collapsed") === "true";
   const dark = usePreference("cetld.theme") === "dark";
   const root = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const launcher = useRef<HTMLButtonElement>(null);
+  const launcher = useRef<HTMLAnchorElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   useAssistantClearance(root, content, launcher, pathname);
@@ -156,7 +156,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   )}
                 </>
               );
-              return "href" in item ? (
+              return (
                 <Link
                   key={item.label}
                   href={item.href}
@@ -168,15 +168,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                 >
                   {label}
                 </Link>
-              ) : (
-                <button
-                  key={item.label}
-                  type="button"
-                  disabled
-                  title={`${item.label} is unavailable in this preview`}
-                >
-                  {label}
-                </button>
               );
             })}
           </nav>
@@ -190,14 +181,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                 {invoiceCount ? "2 of 3 complete" : "1 of 3 complete"}
               </small>
             </div>
-            <button
-              type="button"
+            <Link
+              href="/onboarding"
               className="btn ghost square"
-              disabled
-              aria-label="Business setup is unavailable in this preview"
+              aria-label="Business setup"
+              onClick={() => dismiss()}
             >
               <LegacyIcon name="arrow" />
-            </button>
+            </Link>
           </div>
           <div className="sidebar-bottom">
             <div className="nav-label">Business</div>
@@ -307,17 +298,18 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             </footer>
           </div>
         </main>
-        <button
-          className="assistant-fab"
-          type="button"
-          disabled
-          aria-label="Cetld Assistant is unavailable in this preview"
-          title="Assistant is unavailable in this preview"
-          ref={launcher}
-        >
-          <LegacyIcon name="assistant" />
-          <span>Assistant</span>
-        </button>
+        {page !== "Assistant" && (
+          <Link
+            href="/assistant"
+            className="assistant-fab"
+            aria-label="Open Cetld Assistant"
+            title="Open Assistant"
+            ref={launcher}
+          >
+            <LegacyIcon name="assistant" />
+            <span>Assistant</span>
+          </Link>
+        )}
       </div>
     </div>
   );

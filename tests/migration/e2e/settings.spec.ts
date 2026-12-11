@@ -23,10 +23,25 @@ test("edits business settings and keeps settings scoped to the selected workspac
     .getByRole("link", { name: "Preferences", exact: true })
     .click();
   await expect(page).toHaveURL(/\/settings#preferences$/);
-  await page.reload();
+  const workspaces = Promise.withResolvers<void>();
+  const delayWorkspaces = async (route: import("@playwright/test").Route) => {
+    await workspaces.promise;
+    await route.continue();
+  };
+  await page.route("**/api/v1/workspaces", delayWorkspaces);
+  try {
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "Preferences", exact: true }),
+    ).toBeAttached();
+  } finally {
+    workspaces.resolve();
+  }
+  await expect(page.getByLabel("Business name", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Preferences", exact: true }),
   ).toBeInViewport();
+  await page.unroute("**/api/v1/workspaces", delayWorkspaces);
   await page
     .getByRole("navigation", { name: "Settings sections" })
     .getByRole("link", { name: "Profile", exact: true })

@@ -2,6 +2,8 @@
 
 import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
 import Link from "next/link";
+import { OverviewActivity } from "./overview-activity";
+import { OverviewAssistant } from "./overview-assistant";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { useInvoiceOverview } from "@/client/queries/invoices.queries";
 import { useProfile } from "@/client/queries/profile.queries";
@@ -96,7 +98,7 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
                 <small>
                   {base.outstandingCount} {defaultCurrency} issued{" "}
                   {base.outstandingCount === 1 ? "invoice" : "invoices"}
-                </small>
+                </small>{" "}
                 <small>
                   plus {money(base.drafts, defaultCurrency)} in unissued drafts
                   (not yet receivable)
@@ -134,52 +136,56 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
               Top cards show {defaultCurrency} only. Other currencies appear in
               Collections Pulse.
             </p>
-            <section
-              className="panel collections-pulse is-updating"
-              aria-labelledby="collections-pulse"
-            >
-              <div className="panel-head">
-                <div>
-                  <h2 id="collections-pulse">Collections Pulse</h2>
-                  <p>Recorded business data</p>
+            <OverviewAssistant workspaceId={workspaceId} />
+            <div className="insight-grid">
+              <section
+                className="panel collections-pulse is-updating"
+                aria-labelledby="collections-pulse"
+              >
+                <div className="panel-head">
+                  <div>
+                    <h2 id="collections-pulse">Collections Pulse</h2>
+                    <p>Recorded business data</p>
+                  </div>
+                  <span className="live-label">
+                    <i /> Live
+                  </span>
                 </div>
-                <span className="live-label">
-                  <i /> Live
-                </span>
-              </div>
-              <div className="pulse-metrics">
-                {pulseMetrics.map(([label, key]) => (
-                  <article
-                    key={key}
-                    className={`pulse-metric ${key === "outstanding" ? "is-primary" : ""}`}
-                  >
-                    <span className="pulse-label">{label}</span>
-                    <div className="pulse-values">
-                      {currencies.map((row) => (
-                        <div key={row.currency}>
-                          <strong
-                            className="pulse-amount"
-                            aria-label={`${row.currency} ${row[key]}`}
-                          >
-                            {money(row[key], row.currency)}
-                          </strong>
-                          {key === "outstanding" && (
-                            <small>
-                              plus {money(row.drafts, row.currency)} in unissued
-                              drafts
-                            </small>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-                <p className="pulse-currency-note">
-                  Currencies are shown separately. No FX conversion is applied.
-                  Unissued drafts are not yet receivable.
-                </p>
-              </div>
-            </section>
+                <div className="pulse-metrics">
+                  {pulseMetrics.map(([label, key]) => (
+                    <article
+                      key={key}
+                      className={`pulse-metric ${key === "outstanding" ? "is-primary" : ""}`}
+                    >
+                      <span className="pulse-label">{label}</span>
+                      <div className="pulse-values">
+                        {currencies.map((row) => (
+                          <div key={row.currency}>
+                            <strong
+                              className="pulse-amount"
+                              aria-label={`${row.currency} ${row[key]}`}
+                            >
+                              {money(row[key], row.currency)}
+                            </strong>
+                            {key === "outstanding" && (
+                              <small>
+                                plus {money(row.drafts, row.currency)} in
+                                unissued drafts
+                              </small>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                  ))}
+                  <p className="pulse-currency-note">
+                    Currencies are shown separately. No FX conversion is
+                    applied. Unissued drafts are not yet receivable.
+                  </p>
+                </div>
+              </section>
+              <OverviewActivity workspaceId={workspaceId} timezone={timezone} />
+            </div>
           </div>
         );
       }}

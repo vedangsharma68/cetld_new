@@ -164,9 +164,13 @@ function ThreadHistory({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-export function ConversationsPage() {
+export function ConversationsPage({
+  initialWorkspaceId,
+}: {
+  initialWorkspaceId?: string;
+}) {
   const workspaces = useWorkspaces();
-  const [selected, select] = useState("");
+  const [selected, select] = useState(initialWorkspaceId ?? "");
   return (
     <>
       <PageHeader
@@ -179,6 +183,13 @@ export function ConversationsPage() {
           const workspaceId =
             businesses.find((item) => item.id === selected)?.id ??
             businesses[0]?.id;
+          if (
+            initialWorkspaceId &&
+            selected === initialWorkspaceId &&
+            !businesses.some((item) => item.id === initialWorkspaceId)
+          ) {
+            return <p>This business is unavailable.</p>;
+          }
           if (!workspaceId)
             return (
               <p>Conversation history is available to the business owner.</p>

@@ -22,3 +22,11 @@
 .legacy-ui .nav a {
   text-decoration: none;
 }
+
+.legacy-ui :is(.assistant-fab, .assistant-attach) {
+  text-decoration: none;
+}
+
+.legacy-ui a.assistant-fab {
+  color: #eefbf6;
+}
