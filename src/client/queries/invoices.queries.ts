@@ -25,6 +25,7 @@ export function useCreateInvoice() {
   return useMutation({
     mutationFn: invoicesApi.create,
     onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.history.all });
       void qc.invalidateQueries({ queryKey: qk.invoices.all });
     },
   });

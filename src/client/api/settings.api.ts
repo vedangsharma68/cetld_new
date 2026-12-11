@@ -1,3 +1,8 @@
+import type {
+  AutomationSettingsResult,
+  AutomationSettingsUpdate,
+  AutomationSettingsView,
+} from "@/shared/schemas/automation-settings.schema";
 import { http } from "./http";
 import type {
   BusinessSettingsView,
@@ -10,6 +15,18 @@ export const settingsApi = {
     ),
   update: (input: UpdateBusinessSettingsInput) =>
     http<BusinessSettingsView>("/settings", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+};
+
+export const automationSettingsApi = {
+  read: (workspaceId: string) =>
+    http<AutomationSettingsView>(
+      `/settings/automation?${new URLSearchParams({ workspaceId })}`,
+    ),
+  update: (input: AutomationSettingsUpdate) =>
+    http<AutomationSettingsResult>("/settings/automation", {
       method: "PATCH",
       body: JSON.stringify(input),
     }),

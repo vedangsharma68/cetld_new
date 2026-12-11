@@ -33,7 +33,13 @@ export default function OverviewPage() {
                   </select>
                 </label>
               )}
-              <CollectionsCards workspaceId={workspaceId} />
+              <CollectionsCards
+                workspaceId={workspaceId}
+                canUseAssistant={
+                  rows.find((row) => row.id === workspaceId)
+                    ?.canManageLifecycle === true
+                }
+              />
               <UpcomingInvoices key={workspaceId} workspaceId={workspaceId} />
             </>
           ) : (

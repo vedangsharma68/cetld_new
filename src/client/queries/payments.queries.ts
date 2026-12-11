@@ -7,6 +7,7 @@ export function useRecordPayment() {
   return useMutation({
     mutationFn: paymentsApi.record,
     onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.history.all });
       void qc.invalidateQueries({ queryKey: qk.invoices.all });
     },
   });

@@ -1,6 +1,13 @@
 import type { InvoiceFilters } from "@/shared/schemas/invoices.schema";
 import type { CustomerFilters } from "@/shared/schemas/customers.schema";
 export const qk = {
+  assistant: (workspaceId: string) =>
+    ["assistant-insights", workspaceId] as const,
+  history: {
+    all: ["history"] as const,
+    page: (kind: "payments" | "activity", workspaceId: string) =>
+      ["history", kind, workspaceId] as const,
+  },
   conversations: (workspaceId: string) =>
     ["conversations", workspaceId] as const,
   correctionHistory: {
@@ -15,6 +22,8 @@ export const qk = {
   settings: {
     all: ["settings"] as const,
     detail: (workspaceId: string) => ["settings", workspaceId] as const,
+    automation: (workspaceId: string) =>
+      ["settings", workspaceId, "automation"] as const,
   },
   lifecycle: {
     all: ["invoice-lifecycle"] as const,

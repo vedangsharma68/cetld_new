@@ -12,8 +12,12 @@ import type { InvoiceOverview } from "@/shared/schemas/invoice-overview.schema";
 
 // PostgreSQL aggregates numeric values across the entire scoped ledger. Cast
 // money to text before JSON serialization to preserve every cent.
-export async function readInvoiceOverview(userId: string, workspaceId: string) {
-  const [row] = await db.execute<{ overview: InvoiceOverview }>(sql`
+export async function readInvoiceOverview(
+  userId: string,
+  workspaceId: string,
+  executor: Pick<typeof db, "execute"> = db,
+) {
+  const [row] = await executor.execute<{ overview: InvoiceOverview }>(sql`
     with membership as (
       select m.workspace_id, coalesce(s.default_currency, 'INR') as default_currency,
         coalesce(tz.name, 'Asia/Kolkata') as timezone

@@ -1,4 +1,5 @@
 "use client";
+import { AutomationSettingsPanels } from "./automation-settings-panels";
 import { BusinessRecords } from "./business-records";
 import { BusinessSettingsForm } from "./business-settings-form";
 import { ProfileForm } from "./profile-form";
@@ -16,6 +17,9 @@ import { QueryBoundary } from "@/client/components/common/query-boundary";
 import type { Workspace } from "@/client/api/workspaces.api";
 export function SettingsPage() {
   const businesses = useWorkspaces();
+  const [selected, setSelected] = useState("");
+  const workspace =
+    businesses.data?.find((row) => row.id === selected) ?? businesses.data?.[0];
   const dark = usePreference("cetld.theme") === "dark";
   const queryClient = useQueryClient();
   const content = useRef<HTMLDivElement>(null);
@@ -64,6 +68,14 @@ export function SettingsPage() {
               <LegacyIcon name="profile" />
               Profile
             </a>
+            <a href="#follow-up-preferences">
+              <LegacyIcon name="clock" />
+              Follow-up
+            </a>
+            <a href="#owner-whatsapp">
+              <LegacyIcon name="chat" />
+              WhatsApp &amp; assistant
+            </a>
             <a href="#preferences">
               <LegacyIcon name="sliders" />
               Preferences
@@ -91,9 +103,19 @@ export function SettingsPage() {
             </div>
             <ProfileForm />
             <QueryBoundary query={businesses}>
-              {(rows) => <SettingsBusiness businesses={rows} />}
+              {(rows) => (
+                <SettingsBusiness
+                  businesses={rows}
+                  workspaceId={workspace?.id ?? ""}
+                  onSelect={setSelected}
+                />
+              )}
             </QueryBoundary>
           </section>
+          <AutomationSettingsPanels
+            workspaceId={workspace?.id ?? ""}
+            owned={workspace?.canManageLifecycle === true}
+          />
           <section className="panel" id="preferences">
             <div className="panel-head">
               <div>
@@ -155,11 +177,15 @@ export function SettingsPage() {
     </>
   );
 }
-function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
-  const [selected, setSelected] = useState(businesses[0]?.id ?? "");
-  const workspaceId = businesses.some((business) => business.id === selected)
-    ? selected
-    : (businesses[0]?.id ?? "");
+function SettingsBusiness({
+  businesses,
+  workspaceId,
+  onSelect,
+}: {
+  businesses: Workspace[];
+  workspaceId: string;
+  onSelect: (id: string) => void;
+}) {
   const settings = useBusinessSettings(workspaceId);
   return (
     <div className="panel-body space-y-6">
@@ -169,7 +195,7 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
           aria-label="Business"
           className="min-w-0 max-w-full rounded border p-2"
           value={workspaceId}
-          onChange={(e) => setSelected(e.target.value)}
+          onChange={(e) => onSelect(e.target.value)}
         >
           {businesses.map((w) => (
             <option key={w.id} value={w.id}>

@@ -232,6 +232,13 @@
       "when": 1796615947818,
       "tag": "0032_allow_web_invoice_photos",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796999936651,
+      "tag": "0033_assistant_insights",
+      "breakpoints": true
     }
   ]
 }

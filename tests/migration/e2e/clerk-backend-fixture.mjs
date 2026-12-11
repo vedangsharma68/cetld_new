@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 const emails = {
   user_fixture_owner: "owner@example.test",
   user_fixture_foreign: "foreign@example.test",
+  user_fixture_history_member: "history-member@example.test",
   user_fixture_banned: "banned@example.test",
 };
 

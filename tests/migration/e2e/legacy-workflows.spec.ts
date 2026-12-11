@@ -96,14 +96,14 @@ test("legacy Payments, Connections return and business setup routes remain safe"
     .getByRole("link", { name: "Payments", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Payment history unavailable" }),
+    page.getByRole("heading", { name: "Payment history" }),
   ).toBeVisible();
   await page.screenshot({
     path: evidencePath("next-payments-desktop.png"),
     style: ".app-footer { visibility: hidden }",
   });
   await page.getByRole("link", { name: "Find an invoice" }).click();
-  await expect(page).toHaveURL("/invoices");
+  await expect(page).toHaveURL(/\/invoices\?workspaceId=/);
 
   await page.goto("/app/?page=connections");
   await expect(page).toHaveURL("/connections");

@@ -1,7 +1,20 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { toUserMessage } from "@/client/lib/errors";
+import { useAskAssistant } from "@/client/queries/assistant.queries";
 import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
 
-export function OverviewAssistant({ workspaceId }: { workspaceId: string }) {
+export function OverviewAssistant({
+  workspaceId,
+  canUseAssistant,
+}: {
+  workspaceId: string;
+  canUseAssistant: boolean;
+}) {
+  const router = useRouter();
+  const ask = useAskAssistant();
   return (
     <section
       className="overview-assistant panel"
@@ -16,7 +29,22 @@ export function OverviewAssistant({ workspaceId }: { workspaceId: string }) {
             type="button"
             className="assistant-suggestion"
             aria-label="What needs my attention today?"
-            disabled
+            disabled={!canUseAssistant || ask.isPending}
+            onClick={() =>
+              ask.mutate(
+                {
+                  workspaceId,
+                  prompt: "priorities",
+                  requestId: crypto.randomUUID(),
+                },
+                {
+                  onSuccess: () =>
+                    router.push(
+                      `/assistant?${new URLSearchParams({ workspaceId })}`,
+                    ),
+                },
+              )
+            }
           >
             Today’s priorities
           </button>
@@ -35,6 +63,7 @@ export function OverviewAssistant({ workspaceId }: { workspaceId: string }) {
             Open Assistant <LegacyIcon name="arrow" />
           </Link>
         </div>
+        {ask.isError && <p role="alert">{toUserMessage(ask.error)}</p>}
       </div>
       <span className="assistant-mark" aria-hidden="true">
         <LegacyIcon name="assistant" />

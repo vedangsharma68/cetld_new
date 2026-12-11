@@ -8,6 +8,7 @@ export function useReopeningMutation(id: string) {
   return useMutation({
     mutationFn: (input: ReopeningInput) => reopeningApi.act(id, input),
     onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.history.all });
       void qc.invalidateQueries({ queryKey: qk.invoices.all });
     },
   });

@@ -31,7 +31,13 @@ const pulseMetrics = [
   ["Collected this month", "collectedThisMonth"],
 ] as const;
 
-export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
+export function CollectionsCards({
+  workspaceId,
+  canUseAssistant,
+}: {
+  workspaceId: string;
+  canUseAssistant: boolean;
+}) {
   const overview = useInvoiceOverview(workspaceId);
   const profile = useProfile();
 
@@ -136,7 +142,10 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
               Top cards show {defaultCurrency} only. Other currencies appear in
               Collections Pulse.
             </p>
-            <OverviewAssistant workspaceId={workspaceId} />
+            <OverviewAssistant
+              workspaceId={workspaceId}
+              canUseAssistant={canUseAssistant}
+            />
             <div className="insight-grid">
               <section
                 className="panel collections-pulse is-updating"
