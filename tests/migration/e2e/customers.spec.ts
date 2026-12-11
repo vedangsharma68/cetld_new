@@ -29,6 +29,11 @@ test("Clerk session, real workspace CRUD and cross-workspace privacy", async ({
     fullPage: true,
   });
   await page.getByRole("link", { name: "Local Browser Customer" }).click();
+  await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Local Browser Customer" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page
     .getByLabel("Customer name", { exact: true })

@@ -15,10 +15,7 @@ import { applyServerErrors } from "@/client/lib/form-errors";
 export function ProfileForm() {
   const query = useProfile();
   return (
-    <section
-      className="mb-6 max-w-2xl rounded border bg-white p-5"
-      aria-label="Your profile"
-    >
+    <section className="panel-body" aria-label="Your profile">
       <h2 className="mb-4 text-lg font-semibold">Your profile</h2>
       <QueryBoundary query={query}>
         {(profile) => <EditProfile initialName={profile.fullName} />}

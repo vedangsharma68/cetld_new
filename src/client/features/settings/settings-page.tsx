@@ -3,23 +3,125 @@ import { BusinessRecords } from "./business-records";
 import { BusinessSettingsForm } from "./business-settings-form";
 import { ProfileForm } from "./profile-form";
 import { useState } from "react";
+import { SignOutButton } from "@clerk/nextjs";
+import { useQueryClient } from "@tanstack/react-query";
+import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
+import {
+  usePreference,
+  writePreference,
+} from "@/client/features/legacy-ui/preferences";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import { useBusinessSettings } from "@/client/queries/settings.queries";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
-import { PageHeader } from "@/client/components/common/page-header";
 import type { Workspace } from "@/client/api/workspaces.api";
 export function SettingsPage() {
   const businesses = useWorkspaces();
+  const dark = usePreference("cetld.theme") === "dark";
+  const queryClient = useQueryClient();
   return (
     <>
-      <PageHeader
-        title="Settings"
-        description="Your business, your preferences."
-      />
-      <ProfileForm />
-      <QueryBoundary query={businesses}>
-        {(rows) => <SettingsBusiness businesses={rows} />}
-      </QueryBoundary>
+      <div className="page-intro">
+        <div>
+          <h1>Settings</h1>
+          <p>Your business, your preferences.</p>
+        </div>
+      </div>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          <span className="settings-branch-label">Business</span>
+          <div className="settings-branch-children">
+            <a href="#profile">
+              <LegacyIcon name="profile" />
+              Profile
+            </a>
+            <a href="#preferences">
+              <LegacyIcon name="sliders" />
+              Preferences
+            </a>
+            <a href="#account">
+              <LegacyIcon name="shield" />
+              Account
+            </a>
+          </div>
+        </nav>
+        <div className="settings-content">
+          <section
+            className="panel"
+            id="profile"
+            aria-labelledby="business-profile-heading"
+          >
+            <div className="panel-head">
+              <div>
+                <h2 id="business-profile-heading" className="icon-heading">
+                  <LegacyIcon name="profile" />
+                  Business profile
+                </h2>
+                <p>Business details</p>
+              </div>
+            </div>
+            <ProfileForm />
+            <QueryBoundary query={businesses}>
+              {(rows) => <SettingsBusiness businesses={rows} />}
+            </QueryBoundary>
+          </section>
+          <section className="panel" id="preferences">
+            <div className="panel-head">
+              <div>
+                <h2 className="icon-heading">
+                  <LegacyIcon name="sliders" />
+                  Preferences
+                </h2>
+                <p>Saved on this device.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <label className="setting-row">
+                <div>
+                  <h3>Dark mode</h3>
+                  <p>A softer view in low light.</p>
+                </div>
+                <input
+                  type="checkbox"
+                  className="toggle"
+                  aria-label="Dark mode"
+                  checked={dark}
+                  onChange={(event) =>
+                    writePreference(
+                      "cetld.theme",
+                      event.target.checked ? "dark" : "light",
+                    )
+                  }
+                />
+              </label>
+            </div>
+          </section>
+          <section className="panel" id="account">
+            <div className="panel-head">
+              <div>
+                <h2 className="icon-heading">
+                  <LegacyIcon name="shield" />
+                  Account
+                </h2>
+              </div>
+              <span className="tag private">Private</span>
+            </div>
+            <div className="panel-body">
+              <SignOutButton redirectUrl="/">
+                <button
+                  type="button"
+                  className="btn ghost wide"
+                  onClick={() => queryClient.clear()}
+                >
+                  <LegacyIcon name="logout" /> Sign out
+                </button>
+              </SignOutButton>
+              <small>
+                Invoices stay private to your business after sign-out.
+              </small>
+            </div>
+          </section>
+        </div>
+      </div>
     </>
   );
 }
@@ -30,7 +132,7 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
     : (businesses[0]?.id ?? "");
   const settings = useBusinessSettings(workspaceId);
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="panel-body space-y-6">
       <label className="flex flex-wrap items-center gap-3">
         Business
         <select
@@ -50,7 +152,7 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
         {(view) => (
           <>
             <section
-              className="space-y-4 rounded border bg-white p-5"
+              className="space-y-4"
               aria-label="General business settings"
             >
               <h2 className="text-lg font-semibold">Business</h2>
@@ -89,10 +191,7 @@ function SettingsBusiness({ businesses }: { businesses: Workspace[] }) {
                 </p>
               )}
             </section>
-            <section
-              className="space-y-4 rounded border bg-white p-5"
-              aria-label="AI model settings"
-            >
+            <section className="space-y-4" aria-label="AI model settings">
               <h2 className="text-lg font-semibold">AI models</h2>
               {view.aiSettings ? (
                 <dl className="space-y-3">

@@ -65,7 +65,7 @@ export function CollectionsCards({ workspaceId }: { workspaceId: string }) {
         const name = profile.data?.fullName?.split(/\s+/)[0];
 
         return (
-          <div className="legacy-ui">
+          <div>
             <div className="page-intro">
               <div>
                 <p className="eyebrow">{date}</p>

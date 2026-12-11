@@ -12,12 +12,26 @@ test("edits business settings and keeps settings scoped to the selected workspac
   await expect(page).toHaveURL(/customers/);
   await page.getByRole("button", { name: "Open navigation" }).click();
   await page
-    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("navigation", { name: "Business settings" })
     .getByRole("link", { name: "Settings", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Settings", exact: true }),
   ).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Settings sections" })
+    .getByRole("link", { name: "Preferences", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/settings#preferences$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Preferences", exact: true }),
+  ).toBeInViewport();
+  await page
+    .getByRole("navigation", { name: "Settings sections" })
+    .getByRole("link", { name: "Profile", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/settings#profile$/);
   const business = page.getByLabel("Business", { exact: true });
   await business.selectOption(primary);
   await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(

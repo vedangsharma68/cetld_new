@@ -18,6 +18,11 @@ const config: NextConfig = {
     "/api/internal/hosted-whatsapp": offlineOcrFiles,
     "/api/v1/invoices/photo-review": offlineOcrFiles,
   },
+  async redirects() {
+    return [
+      { source: "/app/index.html", destination: "/app", permanent: false },
+    ];
+  },
   async headers() {
     return [
       {

@@ -6,7 +6,8 @@ import { useMutation } from "@tanstack/react-query";
 import { invoicesApi } from "@/client/api/invoices.api";
 import { useInvoices } from "@/client/queries/invoices.queries";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
-import { moneyString, moneyUnits } from "@/shared/schemas/exact-money";
+import { moneyUnits } from "@/shared/schemas/exact-money";
+import { invoiceBalance } from "./invoice-balance";
 import type {
   InvoiceFilters,
   ListedInvoice,
@@ -44,11 +45,6 @@ function csvCell(value: unknown) {
   return '"' + safe.replaceAll('"', '""') + '"';
 }
 
-function balance(row: ListedInvoice) {
-  const units = moneyUnits(row.amount) - moneyUnits(row.amountPaid);
-  return moneyString(units < 0n ? 0n : units);
-}
-
 async function exportUpcoming(filters: InvoiceFilters) {
   const rows: ListedInvoice[] = [];
   let page = 1;
@@ -82,7 +78,7 @@ async function exportUpcoming(filters: InvoiceFilters) {
       row.currency,
       row.amount,
       row.amountPaid,
-      balance(row),
+      invoiceBalance(row),
       row.displayStatus,
     ]),
   ];
@@ -115,7 +111,7 @@ export function UpcomingInvoices({ workspaceId }: { workspaceId: string }) {
   const csv = useMutation({ mutationFn: exportUpcoming });
   const newInvoice = `/invoices?workspaceId=${encodeURIComponent(workspaceId)}#new-invoice`;
   return (
-    <div className="legacy-ui">
+    <div>
       <section className="panel" aria-labelledby="upcoming-invoices">
         <div className="panel-head">
           <div>
@@ -228,7 +224,7 @@ export function UpcomingInvoices({ workspaceId }: { workspaceId: string }) {
                           </td>
                           <td data-label="Balance" className="num">
                             <strong>
-                              {amount(balance(row), row.currency)}
+                              {amount(invoiceBalance(row), row.currency)}
                             </strong>
                             <small>
                               {row.financialStatus === "draft"
