@@ -19,6 +19,17 @@ export default clerkMiddleware(
       return NextResponse.redirect(new URL("/login", request.url));
   },
   () => ({
+    frontendApiProxy: {
+      enabled: (requestUrl) => {
+        const origin = process.env.APP_URL;
+        const proxy = process.env.NEXT_PUBLIC_CLERK_PROXY_URL;
+        return (
+          origin === "https://cetldnew.vercel.app" &&
+          proxy === `${origin}/__clerk` &&
+          requestUrl.origin === origin
+        );
+      },
+    },
     jwtKey: process.env.CLERK_JWT_KEY,
     authorizedParties: process.env.APP_URL
       ? [new URL(process.env.APP_URL).origin]
@@ -31,5 +42,6 @@ export const config = {
     "/((?!api/|_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|webmanifest)).*)",
     "/api/v1/:path*",
     "/api/health",
+    "/__clerk/:path*",
   ],
 };

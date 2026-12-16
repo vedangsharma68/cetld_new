@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   candidateConnectionsValid,
   hostedSupabaseProject,
+  hostedWebTarget,
   nextVercelTarget,
 } from "@/shared/config/hosted-target";
 
@@ -132,5 +133,25 @@ describe("candidate project identity", () => {
     expect(check("--apply", "--project-ref", project).stderr).toContain(
       "locked pending cutover approval",
     );
+  });
+});
+
+describe("public web release target", () => {
+  it("admits only the configured new project without enabling the WhatsApp target", () => {
+    const release = {
+      ...candidate,
+      VERCEL: "1",
+      VERCEL_PROJECT_NAME: "cetld-main",
+      NEXT_VERCEL_PROJECT_ID: "prj_releaseSynthetic",
+      VERCEL_PROJECT_ID: "prj_releaseSynthetic",
+      APP_ENV: "production",
+      APP_URL: "https://cetldnew.vercel.app",
+      DISPATCH_ENABLED: "false",
+    };
+    expect(hostedWebTarget(release)).toBe(true);
+    expect(nextVercelTarget(release)).toBe(false);
+    expect(hostedWebTarget({ ...release, VERCEL_PROJECT_NAME: "cetld_new" })).toBe(false);
+    expect(hostedWebTarget({ ...release, DISPATCH_ENABLED: "true" })).toBe(false);
+    expect(hostedWebTarget({ ...release, APP_URL: "https://elsewhere.example" })).toBe(false);
   });
 });
