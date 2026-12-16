@@ -35,9 +35,9 @@ export async function blockFixtureClerkFrontend(page: Page) {
   await page.route("https://clerk.cetld.invalid/**", (route) => route.abort());
 }
 
-export async function signInFixture(page: Page) {
+export async function signInFixture(page: Page, userId?: string) {
   await blockFixtureClerkFrontend(page);
-  const { token, iat } = fixtureSession();
+  const { token, iat } = fixtureSession(userId);
   await page.context().addCookies([
     { name: "__session", value: token, url: origin },
     { name: "__client_uat", value: String(iat), url: origin },

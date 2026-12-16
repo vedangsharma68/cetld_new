@@ -33,6 +33,23 @@ try {
       '{"type":"text","text":{"body":"Synthetic reply awaiting delivery evidence"},"provider_only":"private fixture value"}',
       repeat('b',64),repeat('c',64),'b4011111-1111-4111-8111-111111111111')`;
   await sql`insert into invoices(id,workspace_id,owner_id,invoice_number,amount,currency) values('cccccccc-cccc-4ccc-8ccc-cccccccccccc','22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','SYNTHETIC-HISTORY','12.34','INR')`;
+  // The invoice-overview test compares whole-workspace totals while other
+  // browser workers create drafts. Give it an owner and ledger of its own.
+  const invoiceTestOwner = "f1000000-0000-4000-8000-000000000001";
+  await sql`insert into users(id,email,name,role,clerk_user_id,email_verified_at)
+    values (${invoiceTestOwner},'invoice-overview@example.test','Invoice Overview Owner','viewer','user_fixture_invoice_overview',now())`;
+  const invoiceTestWorkspaces = [
+    { id: "f1000000-0000-4000-8000-000000000002", name: "Invoice Test Primary" },
+    { id: "f1000000-0000-4000-8000-000000000003", name: "Invoice Test Selected" },
+  ];
+  for (const { id, name } of invoiceTestWorkspaces) {
+    await sql`insert into workspaces(id,name,owner_id)
+      values (${id},${name},${invoiceTestOwner})`;
+    await sql`insert into workspace_members(workspace_id,user_id,role)
+      values (${id},${invoiceTestOwner},'owner')`;
+    await sql`insert into invoices(workspace_id,owner_id,invoice_number,amount,currency)
+      values (${id},${invoiceTestOwner},'INVOICE-TEST-BASELINE','12.34','INR')`;
+  }
   // A queued reminder and an uncertain receipt exercise the web pause without a provider.
   await sql`insert into customers(id,workspace_id,name,phone)
     values ('b5100000-0000-4000-8000-000000000001','77777777-7777-4777-8777-777777777777','Synthetic Reminder Customer','+12025550112')`;

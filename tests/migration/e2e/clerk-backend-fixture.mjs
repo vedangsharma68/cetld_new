@@ -6,6 +6,7 @@ const emails = {
   user_fixture_history_member: "history-member@example.test",
   user_fixture_banned: "banned@example.test",
   user_fixture_new_signup: "self-service@example.test",
+  user_fixture_invoice_overview: "invoice-overview@example.test",
 };
 
 createServer((request, response) => {

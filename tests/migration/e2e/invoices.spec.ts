@@ -3,15 +3,15 @@ import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
 import { invoiceOverviewSchema } from "../../../src/shared/schemas/invoice-overview.schema";
 
-const primaryWorkspace = "22222222-2222-4222-8222-222222222222";
-const selectedWorkspace = "77777777-7777-4777-8777-777777777777";
+const primaryWorkspace = "f1000000-0000-4000-8000-000000000002";
+const selectedWorkspace = "f1000000-0000-4000-8000-000000000003";
 const foreignWorkspace = "44444444-4444-4444-8444-444444444444";
 
 test("overview creates an exact draft in the selected business and protects other businesses", async ({
   page,
   request,
 }) => {
-  await signInFixture(page);
+  await signInFixture(page, "user_fixture_invoice_overview");
   const overview = (id: string) =>
     page.request.get("/api/v1/invoices/overview?workspaceId=" + id);
   const readRupees = async (workspaceId: string) => {
@@ -50,7 +50,7 @@ test("overview creates an exact draft in the selected business and protects othe
     name: "Business",
     exact: true,
   });
-  await expect(business).not.toHaveValue(selectedWorkspace);
+  await expect(business).toHaveValue(primaryWorkspace);
   await business.selectOption(selectedWorkspace);
   await expect(
     page.getByRole("heading", { name: "Collections Pulse" }),
