@@ -1,4 +1,4 @@
-import {validateAssistantInvoice} from './invoice-ops.mjs';
+import {exactInvoiceMoneyUnits, validateAssistantInvoice} from './invoice-ops.mjs';
 import {ownerCalendar} from '../automation/whatsapp/workspace-records.mjs';
 import {isSupportedCurrency} from '../currency-contract.mjs';
 import {parseOfflineInvoiceText} from './image-text.mjs';
@@ -47,12 +47,18 @@ export function resolveOfflineReview(action) {
   const validationIssues = [];
   if (typeof invoice.notes === 'string' && invoice.notes.length > 2000) validationIssues.push('NOTES_TOO_LONG');
   if (action.paymentEvidence && action.paymentEvidence.status !== 'unpaid') validationIssues.push('PAYMENT_RECORD_REQUIRES_REVIEW');
-  if (invoice.subtotal != null && invoice.lineItems?.length && invoice.lineItems.every(item=>item.amount != null)
-    && Math.abs(Math.round(invoice.lineItems.reduce((sum,item)=>sum+item.amount,0)*100)-Math.round(invoice.subtotal*100)) > 1)
-    validationIssues.push('LINE_ITEMS_DO_NOT_MATCH_SUBTOTAL');
+  if (invoice.subtotal != null && invoice.lineItems?.length && invoice.lineItems.every(item=>item.amount != null)) {
+    if (action.exactMoney) {
+      try {
+        const delta = invoice.lineItems.reduce((sum,item)=>sum+exactInvoiceMoneyUnits(item.amount),0n)-exactInvoiceMoneyUnits(invoice.subtotal);
+        if (delta < -1n || delta > 1n) validationIssues.push('LINE_ITEMS_DO_NOT_MATCH_SUBTOTAL');
+      } catch { validationIssues.push('INVALID_INVOICE_AMOUNT'); }
+    } else if (Math.abs(Math.round(invoice.lineItems.reduce((sum,item)=>sum+item.amount,0)*100)-Math.round(invoice.subtotal*100)) > 1)
+      validationIssues.push('LINE_ITEMS_DO_NOT_MATCH_SUBTOTAL');
+  }
   // Validate structural and monetary rules even while direction is unresolved.
   // The candidate itself remains uncertain and cannot enter proposal.
-  try { validateAssistantInvoice({...invoice, direction:'receivable'}); }
+  try { validateAssistantInvoice({...invoice, direction:'receivable'}, {exact:action.exactMoney === true}); }
   catch (error) {
     if (error.status !== 422 && error.status !== 409) throw error;
     const field = {INVOICE_NUMBER_REQUIRED:'invoiceNumber', CLIENT_REQUIRED:'customerName', INVOICE_DATE_REQUIRED:'invoiceDate',
@@ -88,7 +94,7 @@ function captionDueDate(message, {messageTimestamp, timezone}) {
   } catch { return {unresolved:true}; }
 }
 
-export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, messageTimestamp, timezone} = {}) {
+export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, messageTimestamp, timezone, exactMoney} = {}) {
   const invoice = Object.fromEntries(Object.entries(keys).map(([field,key]) => [key, extracted?.[field]?.value ?? null]));
   invoice.lineItems ||= [];
   invoice.alreadyPaid = false;
@@ -113,7 +119,7 @@ export function offlineReviewDraft(extracted, sourceMessageId, {ownerMessage, me
       ...(extracted.printedEvidence?.[field] ? {text:extracted.printedEvidence[field]} : {}),
       ...(extracted.monetaryEvidence?.[field]?.corroborated===true && extracted[field].value!=null ? {corroborated:true} : {}),
       ...(extracted.conflictingValues?.[field] ? {candidates:extracted.conflictingValues[field]} : {})}]));
-  return resolveOfflineReview({type:'invoice_review_draft', extractionRoute:'offline', sourceMessageId, invoice,
+  return resolveOfflineReview({type:'invoice_review_draft', extractionRoute:'offline', sourceMessageId, invoice, ...(exactMoney ? {exactMoney:true} : {}),
     printedEvidence, ...(extracted?.invoiceDetails ? {invoiceDetails:structuredClone(extracted.invoiceDetails)} : {}), confirmationFields:Object.keys(keys).filter(field => (extracted?.[field]?.confidence ?? 0) < .75),
     conflictingFields:extracted?.conflictingFields || [],
     unresolvedFields:[...new Set([...(extracted?.unresolvedFields || []), ...(dueDateFact?.unresolved ? ['dueDate'] : [])])],
@@ -183,7 +189,7 @@ function displayedAmount(action, field) {
   const evidence = action.printedEvidence?.[field]?.text;
   // Older retained drafts can contain a sum of component taxes with no
   // printed aggregate. Recheck support across the whole row, including wraps.
-  if (evidence && !action.ownerProvidedFacts?.[field] && !action.printedEvidence[field].corroborated && parseOfflineInvoiceText(evidence)[field]?.value!==value)
+  if (evidence && !(action.exactMoney && typeof value === 'string') && !action.ownerProvidedFacts?.[field] && !action.printedEvidence[field].corroborated && parseOfflineInvoiceText(evidence)[field]?.value!==value)
     return OFFLINE_MISSING_VALUE;
   return displayMoney(value,action.invoice?.currency);
 }
@@ -197,8 +203,14 @@ function displayedTax(action) {
   // It never fills the aggregate tax field in the draft.
   if (subtotal==null || total==null || components.length<2
     || components.some(({amount})=>!Number.isFinite(amount) || amount<0)) return aggregate;
-  const minor = amount=>Math.round(amount*100);
-  if (components.reduce((sum,{amount})=>sum+minor(amount),minor(subtotal))!==minor(total)) return aggregate;
+  if (action.exactMoney) {
+    try {
+      if (components.reduce((sum,{amount})=>sum+exactInvoiceMoneyUnits(amount),exactInvoiceMoneyUnits(subtotal))!==exactInvoiceMoneyUnits(total)) return aggregate;
+    } catch { return aggregate; }
+  } else {
+    const minor = amount=>Math.round(amount*100);
+    if (components.reduce((sum,{amount})=>sum+minor(amount),minor(subtotal))!==minor(total)) return aggregate;
+  }
   return components.map(({type,amount})=>`${type} ${displayMoney(amount,currency)}`).join(' · ');
 }
 

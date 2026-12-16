@@ -27,7 +27,25 @@ function amount(value, required = false) {
   return n;
 }
 
-function lineItems(value) {
+// Convert the accepted decimal spelling directly to minor units. The
+// legacy API still returns numbers through amount() below.
+// At this boundary, adjacent whole-cent values can decode to the same Number.
+export const INVOICE_MONEY_NUMBER_LIMIT = 2 ** 46;
+
+export function exactInvoiceMoneyUnits(value, required = false) {
+  if (value === null || value === undefined || value === '') {
+    if (required) throw new APIError(422, 'INVOICE_TOTAL_REQUIRED');
+    return null;
+  }
+  const text = typeof value === 'string' || typeof value === 'number' && value < INVOICE_MONEY_NUMBER_LIMIT ? String(value).trim() : '';
+  if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(text)) throw new APIError(422, 'INVALID_INVOICE_AMOUNT');
+  const [whole, fraction = ''] = text.split('.');
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+}
+
+const exactDecimal = units => units === null ? null : `${units / 100n}.${String(units % 100n).padStart(2, '0')}`;
+
+function lineItems(value, exact) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.length > 100) throw new APIError(422, 'INVALID_INVOICE_LINE_ITEMS');
   return value.map(item => {
@@ -38,6 +56,7 @@ function lineItems(value) {
       const entry = item[key];
       if (entry === null || entry === undefined) return null;
       if (typeof entry !== 'number' || !Number.isFinite(entry) || entry < 0 || monetary && (!Number.isSafeInteger(Math.round(entry * 100)) || Math.abs(entry * 100 - Math.round(entry * 100)) > 1e-7)) throw new APIError(422, 'INVALID_INVOICE_LINE_ITEMS');
+      if (exact && monetary) exactInvoiceMoneyUnits(entry);
       return entry;
     };
     const confidence = item.confidence === null || item.confidence === undefined ? null : item.confidence;
@@ -46,7 +65,7 @@ function lineItems(value) {
   });
 }
 
-export function validateAssistantInvoice(value) {
+export function validateAssistantInvoice(value, {exact = false} = {}) {
   object(value, INPUT_FIELDS);
   if (!['receivable', 'payable'].includes(value.direction)) throw new APIError(422, 'INVOICE_DIRECTION_REVIEW_REQUIRED');
   const invoiceNumber = String(value.invoiceNumber || '').trim();
@@ -61,18 +80,22 @@ export function validateAssistantInvoice(value) {
   const currency = String(value.currency || '').trim().toUpperCase();
   if (!currency) throw new APIError(422, 'CURRENCY_REQUIRED');
   if (!isSupportedCurrency(currency)) throw new APIError(422, 'UNSUPPORTED_CURRENCY', CURRENCY_SUPPORT_MESSAGE);
-  const total = amount(value.total, true);
-  if (total === 0) throw new APIError(422, 'INVOICE_TOTAL_MUST_BE_POSITIVE');
-  const subtotal = amount(value.subtotal);
-  const tax = amount(value.tax);
-  const outstanding = value.outstanding === null || value.outstanding === undefined ? null : amount(value.outstanding, true);
+  const parseMoney = exact ? exactInvoiceMoneyUnits : amount;
+  const zero = exact ? 0n : 0;
+  const total = parseMoney(value.total, true);
+  if (total === zero) throw new APIError(422, 'INVOICE_TOTAL_MUST_BE_POSITIVE');
+  const subtotal = parseMoney(value.subtotal);
+  const tax = parseMoney(value.tax);
+  const outstanding = value.outstanding === null || value.outstanding === undefined ? null : parseMoney(value.outstanding, true);
   if (outstanding !== null && outstanding > total) throw new APIError(422, 'INVALID_OUTSTANDING_AMOUNT');
   if (subtotal !== null && subtotal > total) throw new APIError(422, 'INVALID_SUBTOTAL');
   if (tax !== null && tax > total) throw new APIError(422, 'INVALID_TAX');
   if (subtotal !== null && tax !== null) {
-    const partsMinor = Math.round(subtotal * 100) + Math.round(tax * 100);
-    const adjustmentMinor = Math.round(total * 100) - partsMinor;
-    if (!Number.isSafeInteger(partsMinor) || Math.abs(adjustmentMinor) > 100) throw new APIError(422, 'INVOICE_TOTAL_DOES_NOT_MATCH_SUBTOTAL_AND_TAX');
+    const adjustmentMinor = exact ? total - subtotal - tax
+      : Math.round(total * 100) - (Math.round(subtotal * 100) + Math.round(tax * 100));
+    if (exact ? adjustmentMinor < -100n || adjustmentMinor > 100n
+      : !Number.isSafeInteger(Math.round(subtotal * 100) + Math.round(tax * 100)) || Math.abs(adjustmentMinor) > 100)
+      throw new APIError(422, 'INVOICE_TOTAL_DOES_NOT_MATCH_SUBTOTAL_AND_TAX');
   }
   const email = value.clientEmail == null ? null : String(value.clientEmail).trim();
   if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320)) throw new APIError(422, 'INVALID_CLIENT_EMAIL');
@@ -81,12 +104,13 @@ export function validateAssistantInvoice(value) {
   const phoneRaw = value.clientPhoneRaw == null ? null : String(value.clientPhoneRaw).trim();
   if (phoneRaw && phoneRaw.length > 80) throw new APIError(422, 'INVALID_CLIENT_PHONE');
   const notes = value.notes == null ? null : String(value.notes).trim().slice(0, 2000) || null;
-  const items = lineItems(value.lineItems);
+  const items = lineItems(value.lineItems, exact);
   if (value.alreadyPaid !== undefined && typeof value.alreadyPaid !== 'boolean') throw new APIError(422, 'INVALID_PAID_STATE');
   const alreadyPaid = value.alreadyPaid === true;
-  if (alreadyPaid && outstanding !== null && outstanding !== 0) throw new APIError(422, 'PAID_INVOICE_HAS_OUTSTANDING_BALANCE');
+  if (alreadyPaid && outstanding !== null && outstanding !== zero) throw new APIError(422, 'PAID_INVOICE_HAS_OUTSTANDING_BALANCE');
   if (!alreadyPaid && outstanding !== null && outstanding !== total) throw new APIError(422, 'PARTIAL_BALANCE_REQUIRES_PAYMENT_RECORD');
-  return {invoiceNumber, clientName, clientEmail: email || null, clientPhone: phone || null, clientPhoneRaw: phoneRaw || null, invoiceDate: value.invoiceDate, dueDate: missingDueDate ? null : value.dueDate, subtotal, tax, total, outstanding: alreadyPaid ? 0 : total, currency, notes, lineItems: items, alreadyPaid, direction: value.direction, missingDueDate};
+  const render = exact ? exactDecimal : value => value;
+  return {invoiceNumber, clientName, clientEmail: email || null, clientPhone: phone || null, clientPhoneRaw: phoneRaw || null, invoiceDate: value.invoiceDate, dueDate: missingDueDate ? null : value.dueDate, subtotal:render(subtotal), tax:render(tax), total:render(total), outstanding:render(alreadyPaid ? zero : total), currency, notes, lineItems: items, alreadyPaid, direction: value.direction, missingDueDate};
 }
 
 function responseInvoice(row) {

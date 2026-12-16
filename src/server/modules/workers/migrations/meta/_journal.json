@@ -1,0 +1,62 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796147190685,
+      "tag": "0000_worker_fixtures",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796199312663,
+      "tag": "0001_whatsapp_test_intake",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796214095307,
+      "tag": "0002_whatsapp_fixture_review_choices",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796217024473,
+      "tag": "0003_whatsapp_fixture_mapping",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796217578372,
+      "tag": "0004_whatsapp_fixture_review_actions",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796224664443,
+      "tag": "0005_whatsapp_fixture_delivery_parity",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796229145905,
+      "tag": "0006_whatsapp_fixture_invoice_save",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796245243587,
+      "tag": "0007_whatsapp_invoice_actions_and_effects",
+      "breakpoints": true
+    }
+  ]
+}

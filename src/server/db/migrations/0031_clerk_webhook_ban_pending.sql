@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "clerk_webhook_ban_pending" boolean DEFAULT false NOT NULL;
