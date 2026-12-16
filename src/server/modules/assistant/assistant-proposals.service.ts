@@ -11,6 +11,7 @@ import {
   type AssistantProposalInput,
 } from "@/shared/schemas/assistant-proposals.schema";
 import { assistantProposalRepository as store } from "./assistant-proposals.repository";
+import { configuredDraftPlanner } from "./nemotron-draft-planner";
 
 type Planner = (message: string) => Promise<AssistantDraft>;
 type Row = typeof assistantDraftProposals.$inferSelect;
@@ -159,4 +160,6 @@ export function createAssistantProposalService(planner?: Planner) {
   };
 }
 
-export const assistantProposalService = createAssistantProposalService();
+export const assistantProposalService = createAssistantProposalService(
+  configuredDraftPlanner,
+);

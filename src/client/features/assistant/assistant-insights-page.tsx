@@ -12,6 +12,7 @@ import { toUserMessage } from "@/client/lib/errors";
 import {
   useAskAssistant,
   useAssistantHistory,
+  useAssistantProposalAction,
   useAssistantProposals,
 } from "@/client/queries/assistant.queries";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
@@ -44,8 +45,10 @@ const promptByText = new Map(
 
 export function AssistantInsightsPage({
   requestedWorkspace = "",
+  modelDraftsAvailable,
 }: {
   requestedWorkspace?: string;
+  modelDraftsAvailable: boolean;
 }) {
   const businesses = useWorkspaces();
   const [selected, select] = useState(requestedWorkspace);
@@ -81,6 +84,7 @@ export function AssistantInsightsPage({
             <AssistantThread
               key={business?.id ?? "unavailable"}
               workspaceId={business?.id ?? ""}
+              modelDraftsAvailable={modelDraftsAvailable}
             />
           </>
         );
@@ -89,7 +93,13 @@ export function AssistantInsightsPage({
   );
 }
 
-function AssistantThread({ workspaceId }: { workspaceId: string }) {
+function AssistantThread({
+  workspaceId,
+  modelDraftsAvailable,
+}: {
+  workspaceId: string;
+  modelDraftsAvailable: boolean;
+}) {
   const history = useAssistantHistory(workspaceId);
   const proposals = useAssistantProposals(workspaceId);
   const thread = useRef<HTMLDivElement>(null);
@@ -101,15 +111,45 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
       viewport.scrollTop = viewport.scrollHeight;
   }, [latestSummary, latestProposal]);
   const ask = useAskAssistant();
+  const plan = useAssistantProposalAction();
+  const attempted = useRef<{ message: string; requestId: string } | null>(null);
   const [message, setMessage] = useState("");
+  const planText = message.trim();
+  const hasPendingDraft = proposals.data?.some(
+    (item) => item.state === "pending",
+  );
+  const canPlan =
+    modelDraftsAvailable && proposals.isSuccess && !hasPendingDraft;
+  const busy = ask.isPending || plan.isPending;
   const typedPrompt = promptByText.get(
     message.trim().toLowerCase().replace(/[.?]$/, ""),
   );
   const run = (prompt: AssistantInsightInput["prompt"]) => {
+    plan.reset();
     ask.mutate(
       { workspaceId, prompt, requestId: crypto.randomUUID() },
       {
         onSuccess: () => setMessage(""),
+      },
+    );
+  };
+  const planDraft = () => {
+    ask.reset();
+    if (attempted.current?.message !== planText) {
+      attempted.current = { message: planText, requestId: crypto.randomUUID() };
+    }
+    plan.mutate(
+      {
+        action: "plan",
+        workspaceId,
+        requestId: attempted.current.requestId,
+        message: planText,
+      },
+      {
+        onSuccess: () => {
+          attempted.current = null;
+          setMessage("");
+        },
       },
     );
   };
@@ -131,7 +171,7 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
         ref={thread}
         id="assistant-thread"
         role="log"
-        aria-busy={ask.isPending}
+        aria-busy={busy}
       >
         {workspaceId ? (
           <QueryBoundary query={history}>
@@ -194,7 +234,7 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
                             type="button"
                             key={item.prompt}
                             aria-label={item.prompt}
-                            disabled={!("key" in item) || ask.isPending}
+                            disabled={!("key" in item) || busy}
                             onClick={() => {
                               if ("key" in item) run(item.key);
                             }}
@@ -220,7 +260,7 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
         {workspaceId && proposals.data && (
           <AssistantDraftComposer
             workspaceId={workspaceId}
-            pending={proposals.data.some((item) => item.state === "pending")}
+            pending={Boolean(hasPendingDraft) || plan.isPending}
           />
         )}
         {ask.isError && (
@@ -228,11 +268,18 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
             {toUserMessage(ask.error)}
           </div>
         )}
+        {plan.isError && (
+          <div className="assistant-error" role="alert">
+            {toUserMessage(plan.error)}
+          </div>
+        )}
         <form
           className="assistant-composer"
           onSubmit={(event) => {
             event.preventDefault();
-            if (typedPrompt && workspaceId && !ask.isPending) run(typedPrompt);
+            if (!workspaceId || busy) return;
+            if (typedPrompt) run(typedPrompt);
+            else if (canPlan && planText) planDraft();
           }}
         >
           <Link
@@ -254,10 +301,14 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
             id="assistant-input"
             name="message"
             rows={1}
-            maxLength={100}
-            placeholder="Ask Cetld…"
+            maxLength={modelDraftsAvailable ? 1000 : 100}
+            placeholder={
+              modelDraftsAvailable
+                ? "Prepare an invoice draft for INR 500.00…"
+                : "Ask Cetld…"
+            }
             value={message}
-            disabled={!workspaceId || ask.isPending}
+            disabled={!workspaceId || busy}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={(event) => {
               if (
@@ -274,14 +325,17 @@ function AssistantThread({ workspaceId }: { workspaceId: string }) {
             type="submit"
             className="assistant-send"
             aria-label="Send message"
-            disabled={!workspaceId || !typedPrompt || ask.isPending}
+            disabled={
+              !workspaceId || busy || (!typedPrompt && !(canPlan && planText))
+            }
           >
             <LegacyIcon name="arrow" />
           </button>
         </form>
         <div className="assistant-compose-note">
-          Ledger summaries and draft review are available. Free-form planning is
-          unavailable.
+          {modelDraftsAvailable
+            ? "Draft requests are sent to OpenRouter. Review and confirm the draft before it is saved."
+            : "Ledger summaries and manual draft review are available."}
         </div>
       </div>
     </section>

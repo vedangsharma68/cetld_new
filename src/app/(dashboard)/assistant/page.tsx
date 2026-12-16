@@ -1,4 +1,5 @@
 import { AssistantInsightsPage } from "@/client/features/assistant/assistant-insights-page";
+import { configuredDraftPlanner } from "@/server/modules/assistant/nemotron-draft-planner";
 export default async function AssistantPage({
   searchParams,
 }: {
@@ -11,6 +12,7 @@ export default async function AssistantPage({
       requestedWorkspace={
         typeof workspaceId === "string" ? workspaceId : undefined
       }
+      modelDraftsAvailable={Boolean(configuredDraftPlanner)}
     />
   );
 }

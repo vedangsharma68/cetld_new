@@ -24,12 +24,12 @@ const planSchema = z.discriminatedUnion("action", [
 
 function containsField(message: string, value: string) {
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\w.-])${escaped}(?![\\w.-])`).test(message);
+  return new RegExp(`(?<![\\w.-])${escaped}(?![\\w-]|\\.[\\w.-])`).test(
+    message,
+  );
 }
 
-// The app has no configured planner. This adapter requires an explicitly
-// supplied, approved private-input transport and is exercised with synthetic
-// inputs in tests. It has no access to ledger, history, recipients or tools.
+// The planner has no access to the ledger, history, recipients or tools.
 export function createAssistantDraftPlanner(provider: DraftProvider) {
   return async (message: string) => {
     const fail = () =>
