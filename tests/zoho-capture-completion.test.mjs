@@ -203,6 +203,20 @@ test('actual sync integration starts before fake provider writes, bypasses calle
    }
   }
   assert.equal(calls,5);
+  // The new caller pins a workspace's approved account epoch and requires the
+  // branded receipt. Provider-shaped JSON alone cannot complete it.
+  mode='new';
+  const pinned=await f.create(),context=await f.context(),saved=await invoiceStore.getAssistantInvoice(pinned.id);
+  const expectedConnection={region:context.region,epochId:context.epochId,accountId:context.accountId};
+  const draft={direction:'receivable',invoiceNumber:saved.invoice_number,clientName:'Offline client',
+   invoiceDate:saved.issue_date,dueDate:saved.due_date,currency:'USD',total:5};
+  const request={row:saved,invoice:draft,userId:f.owner,workspaceId:f.ws,expectedConnection};
+  await assert.rejects(integration.runNewZohoExportProtocol({...request,expectedConnection:{...expectedConnection,epochId:randomUUID()}}),
+   error=>error.code==='ACCOUNTING_EXPORT_OPERATION_CHANGED');
+  assert.equal(calls,5);
+  assert.equal((await integration.runNewZohoExportProtocol(request)).sync.status,'failed');
+  assert.equal(calls,6);
+  assert.equal((await f.read(pinned)).external_invoice_id,null);
   assert.equal((await f.db.query('select count(*) n from app.zoho_invoice_origins')).rows[0].n,0,'caller JSON and fake adapter result fields cannot mint a branded receipt');
   for(const table of ['cetld_accounting_sync_records','cetld_core_automation_delivery_claims','whatsapp_messages','owner_assistant_proposals'])assert.equal((await f.db.query(`select count(*) n from ${table}`)).rows[0].n,0);
  }finally{await f.close();}
@@ -245,8 +259,12 @@ test('actual fresh POST receipt atomically captures immutable original identity;
   const integration=createAccountingIntegration({store:f.store,cipher:f.cipher,providers:{quickbooks:{},zoho_books:adapter}});
   const invoiceStore=createInvoiceReconcileStore({env:{SUPABASE_URL:'https://fixture.supabase.test',SUPABASE_SERVICE_ROLE_KEY:'offline-fixture'},fetchImpl:f.fetchImpl}).scoped({workspace_id:f.ws,owner_id:f.owner});
   currentRow=await f.create();f.loseAck();
-  const result=await retryAssistantInvoiceSync({store:invoiceStore,invoiceId:currentRow.id,accounting:integration});
-  assert.equal(result.sync.status,'synced');assert.equal(invoicePosts,1);assert.equal(contactPosts,1);
+  const approved=await f.context(),saved=await invoiceStore.getAssistantInvoice(currentRow.id);
+  const result=await integration.runNewZohoExportProtocol({row:saved,userId:f.owner,workspaceId:f.ws,
+   invoice:{direction:'receivable',invoiceNumber:saved.invoice_number,clientName:'Offline client',
+    invoiceDate:saved.issue_date,dueDate:saved.due_date,currency:'USD',total:5},
+   expectedConnection:{accountId:approved.accountId,epochId:approved.epochId,region:approved.region}});
+  assert.equal(result.sync.status,'synced');assert.equal(result.originCaptured,true);assert.equal(invoicePosts,1);assert.equal(contactPosts,1);
   assert.equal((await f.state(currentRow)).state,'captured');
   const origin=(await f.db.query('select * from app.zoho_invoice_origins where invoice_id=$1',[currentRow.id])).rows[0];
   assert.equal(origin.owner_id,f.owner);assert.equal(origin.workspace_id,f.ws);assert.equal(origin.account_id,'90001');

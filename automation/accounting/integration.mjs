@@ -381,10 +381,10 @@ export function createAccountingIntegration({ store, cipher = new TokenCipher(),
     return (await prepareInvoiceSync(input))();
   }
 
-  async function runNewZohoExportProtocol({row,invoice,userId,workspaceId}={}) {
+  async function runNewZohoExportProtocol({row,invoice,userId,workspaceId,expectedConnection}={}) {
     if(!row||row.workspace_id!==workspaceId||isTestInvoice(row)||isTestInvoice(invoice))
       throw new AccountingError('INVOICE_NOT_EXPORTABLE','Invoice is not exportable');
-    return runCaptureCompletion({store,accessToken,adapter:providers.zoho_books,userId,workspaceId,row,invoice});
+    return runCaptureCompletion({store,accessToken,adapter:providers.zoho_books,userId,workspaceId,row,invoice,expectedConnection});
   }
 
   async function updateInvoice({ userId, workspaceId, provider = 'zoho_books', invoiceId, invoice } = {}) {

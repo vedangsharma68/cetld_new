@@ -9,13 +9,17 @@ const completedState=(value,captureExpected)=>captureExpected
 
 // One protected operation from birth through atomic origin/link completion.
 // Only an actual adapter POST can issue the in-memory receipt capability.
-export async function runCaptureCompletion({store,accessToken,adapter,userId,workspaceId,row,invoice}){
+export async function runCaptureCompletion({store,accessToken,adapter,userId,workspaceId,row,invoice,expectedConnection}){
  if(!store.captureCompletionProtocol)return null;
  const probe=await store.probeCaptureCompletion(workspaceId,row.id);
  if(probe===null)return null;
  if(probe?.eligible!==true||probe.originCaptured!==false||!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(probe.ownerId||''))throw changed();
  const identity={userId:probe.ownerId,workspaceId,provider:'zoho_books'};
  const context=await store.zohoOperationContext(identity);
+ if(expectedConnection&&(
+  probe.ownerId!==userId||context?.epochId!==expectedConnection.epochId||
+  context?.accountId!==expectedConnection.accountId||context?.region!==expectedConnection.region
+ ))throw changed();
  const saved=await store.getInvoiceExportState(workspaceId,row.id);
  const reserved=await store.captureCompletionProtocol(identity,row.id,'reserve',{
   // Caller stores do not all project automation_version. Load that version on
@@ -56,6 +60,7 @@ export async function runCaptureCompletion({store,accessToken,adapter,userId,wor
   receipt=consumeFreshZohoCreateReceipt(result,{accountId:context.accountId,region:context.region,localInvoiceId:row.id,
    localCustomerId:saved.customer_id,externalId:result.externalId});
  }catch{return fail();}
+ if(expectedConnection&&!receipt)return fail();
  let completed;
  try{
   completed=await call('complete',{p_external_id:result.externalId,p_outcome:receipt?'captured':result.duplicate?'duplicate_unverified':'created_unverified',
@@ -72,5 +77,6 @@ export async function runCaptureCompletion({store,accessToken,adapter,userId,wor
  }
  if(!completedState(completed,Boolean(receipt))||completed.invoice?.id!==row.id||completed.invoice.workspace_id!==workspaceId
   ||completed.invoice.external_provider!=='zoho_books'||completed.invoice.external_invoice_id!==result.externalId)return fail();
- return {row:completed.invoice,sync:{status:'synced',provider:'zoho_books',externalId:result.externalId,retryable:false}};
+ return {row:completed.invoice,sync:{status:'synced',provider:'zoho_books',externalId:result.externalId,retryable:false},
+  ...(expectedConnection?{originCaptured:true}:{})};
 }

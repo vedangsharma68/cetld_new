@@ -42,16 +42,23 @@ async function setup({excludeMigrations=[]}={}){
     await f.db.exec('reset role');return id;
   }
   const workspaceId=await workspace(ownerId,'Fixture studio'),foreignWs=await workspace(foreignOwner,'Other tenant');
-  await f.db.query("update workspace_settings set business_name='Fixture studio',default_timezone='UTC',follow_up_preferences=$2 where workspace_id=$1",[
-    workspaceId,JSON.stringify({firstReminderDays:0,cadenceDays:1,maxReminders:3,contactStart:'00:00',contactEnd:'23:59',allowedWeekdays:[0,1,2,3,4,5,6]})]);
+  // These cases test what happens after initial authorization. Put the SQL
+  // clock well inside the fixture's local contact hours, even at 23:59 UTC.
+  const [{timezone}]=(await f.db.query(`select zone as timezone
+    from (values ('UTC'),('Etc/GMT-8'),('Etc/GMT+8')) as fixture_zones(zone)
+    where extract(hour from now() at time zone zone) between 8 and 15`)).rows;
+  await f.db.query("update workspace_settings set business_name='Fixture studio',default_timezone=$2,follow_up_preferences=$3 where workspace_id=$1",[
+    workspaceId,timezone,JSON.stringify({firstReminderDays:0,cadenceDays:1,maxReminders:3,contactStart:'00:00',contactEnd:'23:59',allowedWeekdays:[0,1,2,3,4,5,6]})]);
   const customerId=(await f.db.query("insert into customers(workspace_id,name,phone) values($1,'Fixture recipient',$2) returning id",[workspaceId,phone])).rows[0].id;
   await f.db.query("insert into whatsapp_consents(workspace_id,customer_id,phone,source,consent_text_version,categories) values($1,$2,$3,'inbound_message','fixture-v1',array['invoice_updates'])",[workspaceId,customerId,phone]);
   const invoice=(await f.db.query(`insert into invoices(workspace_id,customer_id,invoice_number,issue_date,due_date,currency,total_amount,status,metadata)
     values($1,$2,'FIXTURE',current_date-10,current_date-1,'USD',125,'sent','{"invoice_direction":"receivable"}') returning *`,[workspaceId,customerId])).rows[0];
-  const body=template.body.replace(/\{\{([1-6])\}\}/g,(_,n)=>['Fixture studio','Fixture recipient',invoice.invoice_number,'125.00','USD',new Date(invoice.due_date).toISOString().slice(0,10)][Number(n)-1]);
+  const dueDate=new Date(invoice.due_date).toISOString().slice(0,10);
+  const parameters=['Fixture studio','Fixture recipient',invoice.invoice_number,'125.00','USD',dueDate];
+  const body=template.body.replace(/\{\{([1-6])\}\}/g,(_,n)=>parameters[Number(n)-1]);
   await f.db.query(`update invoices set metadata=metadata||jsonb_build_object('followup_state','approved','approved_reminder_text',$2::text,
     'approved_preferences_updated_at',(select updated_at from workspace_settings where workspace_id=$3)),next_follow_up_at=now()-interval '1 minute' where id=$1`,[invoice.id,body,workspaceId]);
-  await f.db.query("update invoices set metadata=metadata||jsonb_build_object('approved_reminder_delivery',$2::jsonb) where id=$1",[invoice.id,reminderDeliveryForm({entry:template,parameters:['Fixture studio','Fixture recipient',invoice.invoice_number,'125.00','USD',new Date(invoice.due_date).toISOString().slice(0,10)],body})]);
+  await f.db.query("update invoices set metadata=metadata||jsonb_build_object('approved_reminder_delivery',$2::jsonb) where id=$1",[invoice.id,reminderDeliveryForm({entry:template,parameters,body})]);
   await f.db.query(`insert into app.first_party_reminder_templates(workspace_id,owner_id,waba_id,phone_number_id,name,language,revision,body,approved,approval_reference,approved_at)
     values($1,$2,$3,$4,$5,$6,$7,$8,true,'OFFLINE FIXTURE ONLY',now())`,[workspaceId,ownerId,template.wabaId,template.phoneNumberId,template.name,template.language,template.revision,template.body]);
   const scope={ownerId,workspaceId,invoiceId:invoice.id};
@@ -72,10 +79,11 @@ async function setup({excludeMigrations=[]}={}){
   async function prepare(){
     const [claim]=await store.claimDueFollowups({...scope,now:new Date().toISOString(),limit:1});
     const settings=await store.getWorkspacePreferences(scope);
-    assert.equal((await store.authorizeDelivery({...scope,claimId:claim.id,preferencesVersion:settings.updated_at})).authorized,true);
+    const authorization=await store.authorizeDelivery({...scope,claimId:claim.id,preferencesVersion:settings.updated_at});
+    assert.equal(authorization.authorized,true,authorization.reason);
     return {workspaceId,invoiceId:invoice.id,customerId,to:phone,body,idempotencyKey:`reminder:${workspaceId}:${claim.id}`};
   }
-  return {...f,scope,foreignOwner,foreignWs,customerId,store,provider,rawProvider,paymentChecker,engine,graph,callback,prepare,webhook,
+  return {...f,scope,foreignOwner,foreignWs,customerId,dueDate,store,provider,rawProvider,paymentChecker,engine,graph,callback,prepare,webhook,
     mode(value){mode=value},onSend(callback){sendHook=callback}};
 }
 
@@ -419,8 +427,8 @@ test('actual final gate rejects all authoritative external-ledger markers with t
       const columns={external_provider:null,external_invoice_id:null};if(marker in columns&&!custom)columns[marker]=value;
       const customFields=custom?{accounting_provider:'quickbooks',external_provider:'quickbooks',ledger_reference:'fake-label'}:{};
       const row=(await f.db.query(`insert into invoices(workspace_id,customer_id,invoice_number,issue_date,due_date,currency,total_amount,status,metadata,external_provider,external_invoice_id,custom_fields)
-        values($1,$2,'MARKER',current_date-10,current_date-1,'USD',125,'sent',$3,$4,$5,$6) returning to_jsonb(invoices) row`,
-        [f.scope.workspaceId,f.customerId,JSON.stringify(metadata),columns.external_provider,columns.external_invoice_id,JSON.stringify(customFields)])).rows[0].row;
+        values($1,$2,'MARKER',$7::date-9,$7::date,'USD',125,'sent',$3,$4,$5,$6) returning to_jsonb(invoices) row`,
+        [f.scope.workspaceId,f.customerId,JSON.stringify(metadata),columns.external_provider,columns.external_invoice_id,JSON.stringify(customFields),f.dueDate])).rows[0].row;
       const snapshot=structuredClone(original.p_snapshot);snapshot.invoiceId=row.id;snapshot.template.parameters[2]=row.invoice_number;
       snapshot.body=snapshot.template.body.replace(/\{\{([1-6])\}\}/g,(_,n)=>snapshot.template.parameters[Number(n)-1]);
       await f.db.query(`update invoices set metadata=metadata||jsonb_build_object('followup_state','approved','approved_reminder_text',$2::text,
@@ -471,4 +479,14 @@ test('live renamed settings still block a cached stale approved invoice before d
   assert.equal(f.graph.length,0);
   assert.equal((await f.db.query('select count(*)::int n from app.first_party_reminder_dispatches')).rows[0].n,0);
  }finally{await f.close()}
+});
+
+test('the reminder fixture can authorize a claim during the last minute of the UTC day',async t=>{
+  const lateUtc=new Date();lateUtc.setUTCHours(23,59,30,0);
+  t.mock.timers.enable({apis:['Date'],now:lateUtc});
+  const f=await setup();try{
+    const input=await f.prepare();
+    assert.equal(input.invoiceId,f.scope.invoiceId);
+    assert.equal(f.graph.length,0);
+  }finally{await f.close()}
 });

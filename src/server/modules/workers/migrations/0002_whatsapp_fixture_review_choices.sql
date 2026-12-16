@@ -1,0 +1,6 @@
+ALTER TABLE "worker_fixture"."inbox" DROP CONSTRAINT "inbox_kind";--> statement-breakpoint
+ALTER TABLE "worker_fixture"."inbox" ADD COLUMN "review_choice" text;--> statement-breakpoint
+ALTER TABLE "worker_fixture"."recipients" ADD COLUMN "fixture_review_owner" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE INDEX "inbox_workspace_id_recipient_id_created_at_id_index" ON "worker_fixture"."inbox" USING btree ("workspace_id","recipient_id","created_at","id") WHERE "worker_fixture"."inbox"."kind" in ('invoice_review','review_choice');--> statement-breakpoint
+ALTER TABLE "worker_fixture"."inbox" ADD CONSTRAINT "inbox_review_choice" CHECK (("worker_fixture"."inbox"."kind" = 'review_choice' and "worker_fixture"."inbox"."review_choice" is not null and "worker_fixture"."inbox"."review_choice" in ('issued','supplier','cancel')) or ("worker_fixture"."inbox"."kind" <> 'review_choice' and "worker_fixture"."inbox"."review_choice" is null));--> statement-breakpoint
+ALTER TABLE "worker_fixture"."inbox" ADD CONSTRAINT "inbox_kind" CHECK (("worker_fixture"."inbox"."kind" = 'delivery_observed' and "worker_fixture"."inbox"."outbox_id" is not null) or ("worker_fixture"."inbox"."kind" in ('opt_out','ping','unsupported','invoice_review','review_choice') and "worker_fixture"."inbox"."outbox_id" is null));

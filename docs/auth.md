@@ -1,5 +1,12 @@
 # Auth contract
 
+The Next app uses Clerk for verified signup, sign-in, and sessions. The app
+database authorizes workspace access and enforces bans. See the
+[Next authentication runbook](../migration-evidence/auth-proxy-assumptions.md)
+and [isolated verification checklist](../migration-evidence/isolated-handshake-checklist.md).
+
+# Legacy Supabase application
+
 The browser application in `app.js` supports email/password sign-in, signup
 confirmation, Forgot password, and Google OAuth. It has no magic-link request
 button or `signInWithOtp` request flow. Supabase-issued magic links are accepted

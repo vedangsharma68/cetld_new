@@ -1,17 +1,12 @@
-import {parseMetaStatuses} from './conversation-store.mjs';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isOptOut, parseMetaMessages, parseMetaStatuses, verifyMetaSignature } from './meta-callback.mjs';
+import { timingSafeEqual } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { createInboundRuntime, isOptOut, parseMetaMessages } from './cloud-inbound.mjs';
+import { createInboundRuntime } from './cloud-inbound.mjs';
 import {createFirstPartyReminderReceiptStore} from './reminder-receipts.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 
-export function verifyMetaSignature(rawBody, signature, appSecret) {
-  if (!Buffer.isBuffer(rawBody) || !appSecret || typeof signature !== 'string' || !/^sha256=[a-f0-9]{64}$/i.test(signature)) return false;
-  const expected = createHmac('sha256', appSecret).update(rawBody).digest();
-  const actual = Buffer.from(signature.slice(7), 'hex');
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
+export { verifyMetaSignature } from './meta-callback.mjs';
 
 export async function readRawBody(request, limit = MAX_BODY_BYTES) {
   if (Buffer.isBuffer(request.rawBody)) {
