@@ -39,16 +39,24 @@ try {
   await sql`insert into users(id,email,name,role,clerk_user_id,email_verified_at)
     values (${invoiceTestOwner},'invoice-overview@example.test','Invoice Overview Owner','viewer','user_fixture_invoice_overview',now())`;
   const invoiceTestWorkspaces = [
-    { id: "f1000000-0000-4000-8000-000000000002", name: "Invoice Test Primary" },
-    { id: "f1000000-0000-4000-8000-000000000003", name: "Invoice Test Selected" },
+    {
+      id: "f1000000-0000-4000-8000-000000000002",
+      name: "Invoice Test Primary",
+      amount: "12.34",
+    },
+    {
+      id: "f1000000-0000-4000-8000-000000000003",
+      name: "Invoice Test Selected",
+      amount: "9007199254740993.00",
+    },
   ];
-  for (const { id, name } of invoiceTestWorkspaces) {
+  for (const { id, name, amount } of invoiceTestWorkspaces) {
     await sql`insert into workspaces(id,name,owner_id)
       values (${id},${name},${invoiceTestOwner})`;
     await sql`insert into workspace_members(workspace_id,user_id,role)
       values (${id},${invoiceTestOwner},'owner')`;
     await sql`insert into invoices(workspace_id,owner_id,invoice_number,amount,currency)
-      values (${id},${invoiceTestOwner},'INVOICE-TEST-BASELINE','12.34','INR')`;
+      values (${id},${invoiceTestOwner},'INVOICE-TEST-BASELINE',${amount},'INR')`;
   }
   // A queued reminder and an uncertain receipt exercise the web pause without a provider.
   await sql`insert into customers(id,workspace_id,name,phone)

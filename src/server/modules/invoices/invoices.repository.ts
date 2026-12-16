@@ -160,6 +160,7 @@ export const invoiceRepository = {
       open: "Open",
       overdue: "Overdue",
       "due-today": "Due today",
+      paid: "Paid",
     };
     const search =
       filters.search && `%${filters.search.replace(/[\\%_]/g, "\\$&")}%`;
@@ -172,6 +173,9 @@ export const invoiceRepository = {
         : undefined,
       filters.upcoming && filters.upcoming !== "all"
         ? eq(displayStatus, filterStatus[filters.upcoming])
+        : undefined,
+      filters.ledgerStatus && filters.ledgerStatus !== "all"
+        ? eq(displayStatus, filterStatus[filters.ledgerStatus])
         : undefined,
       search
         ? ilike(
@@ -192,7 +196,7 @@ export const invoiceRepository = {
           .leftJoin(customers, customerJoin)
           .where(where)
           .orderBy(
-            filters.upcoming
+            filters.upcoming || filters.ledgerStatus
               ? sql`${invoices.dueDate} asc nulls last`
               : desc(invoices.createdAt),
             desc(invoices.id),

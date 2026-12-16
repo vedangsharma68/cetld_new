@@ -126,6 +126,9 @@ test("reviews a synthetic photo, saves a corrected exact draft and retains a pri
     expect(createdCustomer.status()).toBe(201);
     const customer = (await createdCustomer.json()).data;
     await page.goto("/invoices?workspaceId=" + workspace);
+    await page
+      .getByRole("button", { name: "New invoice", exact: true })
+      .click();
     await page.getByLabel("Invoice photo").setInputFiles({
       name: "synthetic.png",
       mimeType: "image/png",

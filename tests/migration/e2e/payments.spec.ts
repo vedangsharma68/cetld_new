@@ -8,6 +8,7 @@ test("records a payment exactly and shows persisted balance", async ({
   await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
   await page.goto("/invoices");
+  await page.getByRole("button", { name: "New invoice", exact: true }).click();
   await page.getByLabel("Invoice number").fill("BROWSER-PAYMENT");
   await page.getByLabel("Amount", { exact: true }).fill("12.34");
   await page.getByRole("button", { name: "Add invoice" }).click();

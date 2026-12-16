@@ -18,6 +18,9 @@ export const invoiceFiltersSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   upcoming: z.enum(["all", "open", "overdue", "due-today"]).optional(),
+  ledgerStatus: z
+    .enum(["all", "open", "overdue", "due-today", "paid"])
+    .optional(),
   search: z.string().trim().max(100).optional(),
 });
 export const invoiceUploadSchema = z

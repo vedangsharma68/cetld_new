@@ -1,6 +1,7 @@
 import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { invoiceOverviewSchema } from "../../../src/shared/schemas/invoice-overview.schema";
 
 const primaryWorkspace = "f1000000-0000-4000-8000-000000000002";
@@ -17,9 +18,11 @@ test("overview creates an exact draft in the selected business and protects othe
   const readRupees = async (workspaceId: string) => {
     const response = await overview(workspaceId);
     expect(response.status()).toBe(200);
-    return invoiceOverviewSchema
-      .parse((await response.json()).data)
-      .currencies.find(({ currency }) => currency === "INR")!;
+    const data = invoiceOverviewSchema.parse((await response.json()).data);
+    return {
+      ...data.currencies.find(({ currency }) => currency === "INR")!,
+      openBalanceCount: data.openBalanceCount,
+    };
   };
   const cents = (value: string) => {
     const [whole, fraction = ""] = value.split(".");
@@ -56,7 +59,8 @@ test("overview creates an exact draft in the selected business and protects othe
     page.getByRole("heading", { name: "Collections Pulse" }),
   ).toBeVisible();
   await page.getByRole("link", { name: "New invoice", exact: true }).click();
-  await expect(business).toHaveValue(selectedWorkspace);
+  const dialog = page.getByRole("dialog", { name: "New invoice" });
+  await expect(dialog).toBeVisible();
   await staleListReady.promise;
   await page.getByLabel("Invoice number", { exact: true }).fill("DEMO-0001");
   await page.getByLabel("Amount", { exact: true }).fill("9007199254740993.01");
@@ -89,6 +93,8 @@ test("overview creates an exact draft in the selected business and protects othe
     currency: "INR",
     financialStatus: "draft",
   });
+  await expect(dialog).toBeHidden();
+  await expect(business).toHaveValue(selectedWorkspace);
   await expect(page.getByText("DEMO-0001", { exact: true })).toBeVisible();
   await page.reload();
   await expect(business).toHaveValue(selectedWorkspace);
@@ -96,6 +102,24 @@ test("overview creates an exact draft in the selected business and protects othe
   await expect(
     invoice.getByText("INR 9007199254740993.01", { exact: false }),
   ).toBeVisible();
+  const ledgerSearch = page.getByRole("textbox", { name: "Search invoices" });
+  const ledgerStatus = page.getByLabel("Filter invoice status");
+  await ledgerSearch.fill("DEMO-0001");
+  await expect(
+    page.getByText("INVOICE-TEST-BASELINE", { exact: true }),
+  ).toHaveCount(0);
+  await ledgerStatus.selectOption("paid");
+  await expect(
+    page.getByRole("heading", { name: "No matching invoices" }),
+  ).toBeVisible();
+  await ledgerStatus.selectOption("all");
+  await expect(invoice).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const csv = await readFile((await (await download).path())!, "utf8");
+  expect(csv).toContain('"DEMO-0001"');
+  expect(csv).toContain('"9007199254740993.01"');
+  expect(csv).not.toContain("INVOICE-TEST-BASELINE");
   await page.screenshot({
     path: evidencePath("prototype-invoice-desktop.png"),
     fullPage: true,
@@ -103,8 +127,10 @@ test("overview creates an exact draft in the selected business and protects othe
   const after = await readRupees(selectedWorkspace);
   expect(cents(after.drafts) - cents(before.drafts)).toBe(900719925474099301n);
   expect(after.outstanding).toBe(before.outstanding);
+  expect(after.openBalanceCount).toBe(before.openBalanceCount + 1);
   const primaryAfter = await readRupees(primaryWorkspace);
   expect(cents(primaryAfter.drafts)).toBe(cents(primaryBefore.drafts));
+  expect(primaryAfter.openBalanceCount).toBe(primaryBefore.openBalanceCount);
   expect(cents(primaryAfter.outstanding)).toBe(
     cents(primaryBefore.outstanding),
   );
@@ -145,6 +171,14 @@ test("overview creates an exact draft in the selected business and protects othe
   expect(foreignDetail.status()).toBe(404);
   await page.getByRole("link", { name: "Invoice ledger", exact: true }).click();
   await expect(business).toHaveValue(selectedWorkspace);
+
+  await page.goto("/app");
+  await business.selectOption(selectedWorkspace);
+  await expect(
+    page
+      .getByRole("region", { name: "Collections Pulse" })
+      .getByText(/₹18,01,43,98,50,94,81,986\.01 in unissued drafts/),
+  ).toBeVisible();
 
   await page.goto("/invoices?workspaceId=" + foreignWorkspace);
   await expect(page.getByText("This business is unavailable.")).toBeVisible();

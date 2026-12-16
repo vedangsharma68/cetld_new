@@ -12,7 +12,12 @@ test("landing and login fit desktop and narrow mobile", async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(
-      page.getByRole("heading", { name: /Keep your business/ }),
+      page.getByRole("heading", { name: /Know what you’re owed/ }),
+    ).toBeVisible();
+    await expect(page.locator(".rotating-word-probe")).toHaveCount(1);
+    await expect(page.locator(".site-header")).toHaveCSS("height", "82px");
+    await expect(
+      page.getByRole("region", { name: "Cetld product overview" }),
     ).toBeVisible();
     await page.screenshot({
       path: evidencePath(`cetld-next-home-${width}-20261124.png`),
@@ -61,11 +66,27 @@ test("the public app entry opens Clerk sign-in and signup has a direct entry", a
   await expect(
     page.getByRole("heading", { name: "Welcome back." }),
   ).toBeVisible();
-  await page.goto("/");
-  await page.getByRole("link", { name: "Create an account" }).click();
+  await page.goto("/signup");
   await expect(page).toHaveURL(/\/signup$/);
   await expect(
     page.getByRole("heading", { name: "Your business starts here" }),
+  ).toBeVisible();
+});
+
+test("the public footer links open the original legal pages while signed out", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const footer = page.getByRole("contentinfo");
+  await footer.getByRole("link", { name: "Privacy Policy" }).click();
+  await expect(page).toHaveURL(/\/privacy$/);
+  await expect(
+    page.getByRole("heading", { name: "Privacy Policy" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Terms", exact: true }).click();
+  await expect(page).toHaveURL(/\/terms$/);
+  await expect(
+    page.getByRole("heading", { name: "Terms of Service" }),
   ).toBeVisible();
 });
 
@@ -127,9 +148,18 @@ test("the protected app opens the overview and preserves mobile navigation", asy
     await expect(
       page.getByRole("heading", { name: "Collections Pulse", exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Delivery control" }),
+    ).toBeVisible();
     await page
       .getByRole("combobox", { name: "Business", exact: true })
       .selectOption("22222222-2222-4222-8222-222222222222");
+    await expect(
+      page.getByRole("link", { name: "Review conversations" }),
+    ).toHaveAttribute(
+      "href",
+      "/conversations?workspaceId=22222222-2222-4222-8222-222222222222",
+    );
     const demoInvoice = page
       .getByRole("link", { name: /SYNTHETIC-HISTORY/ })
       .first();
@@ -143,7 +173,8 @@ test("the protected app opens the overview and preserves mobile navigation", asy
       path: evidencePath(`cetld-next-overview-${width}.png`),
       fullPage: true,
     });
-    await page.getByRole("region", { name: "Upcoming invoices", exact: true })
+    await page
+      .getByRole("region", { name: "Upcoming invoices", exact: true })
       .screenshot({ path: evidencePath(`next-upcoming-${width}.png`) });
     const filter = page.getByLabel("Filter invoice status");
     const search = page.getByLabel("Search invoices");
@@ -169,7 +200,7 @@ test("the protected app opens the overview and preserves mobile navigation", asy
       .click();
     await expect(page).toHaveURL(/\/invoices$/);
     await expect(
-      page.getByRole("heading", { name: "Invoices", exact: true }),
+      page.getByRole("heading", { name: "Invoice ledger", level: 1 }),
     ).toBeVisible();
   }
 });

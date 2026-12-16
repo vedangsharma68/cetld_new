@@ -2,7 +2,6 @@
 
 import { CollectionsCards } from "@/client/features/overview/collections-cards";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
-import { UpcomingInvoices } from "@/client/features/legacy-ui/upcoming-invoices";
 import { useWorkspaces } from "@/client/queries/workspaces.queries";
 import { useState } from "react";
 
@@ -40,7 +39,6 @@ export default function OverviewPage() {
                     ?.canManageLifecycle === true
                 }
               />
-              <UpcomingInvoices key={workspaceId} workspaceId={workspaceId} />
             </>
           ) : (
             <p>No business is available for this account.</p>

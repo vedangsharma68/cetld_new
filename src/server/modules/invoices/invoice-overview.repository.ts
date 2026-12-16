@@ -65,6 +65,7 @@ export async function readInvoiceOverview(
     )
     select jsonb_build_object(
       'defaultCurrency', b.default_currency, 'timezone', b.timezone,
+      'openBalanceCount', (select count(*) from ledger where balance > 0),
       'currencies', (
         select jsonb_agg(jsonb_build_object(
           'currency', c.currency,

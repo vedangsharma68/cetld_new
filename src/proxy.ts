@@ -7,6 +7,8 @@ export default clerkMiddleware(
     if (
       path.startsWith("/api/") ||
       path === "/" ||
+      path === "/privacy" ||
+      path === "/terms" ||
       path === "/invite" ||
       /^\/(login|signup)(\/|$)/.test(path)
     )

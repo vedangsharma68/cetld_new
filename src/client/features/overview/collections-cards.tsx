@@ -1,6 +1,8 @@
 "use client";
 
 import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
+import { legacyAggregateMoney as money } from "@/client/features/legacy-ui/legacy-money";
+import { UpcomingInvoices } from "@/client/features/legacy-ui/upcoming-invoices";
 import Link from "next/link";
 import { OverviewActivity } from "./overview-activity";
 import { OverviewAssistant } from "./overview-assistant";
@@ -8,21 +10,6 @@ import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { useInvoiceOverview } from "@/client/queries/invoices.queries";
 import { useProfile } from "@/client/queries/profile.queries";
 import "@/client/features/legacy-ui/legacy-ui.css";
-
-function money(amount: string, currency: string) {
-  const [whole, fraction = ""] = amount.split(".");
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-    .formatToParts(BigInt(whole!))
-    .map((part) =>
-      part.type === "fraction" ? fraction.padEnd(2, "0") : part.value,
-    )
-    .join("");
-}
 
 const pulseMetrics = [
   ["Issued outstanding", "outstanding"],
@@ -43,7 +30,7 @@ export function CollectionsCards({
 
   return (
     <QueryBoundary query={overview}>
-      {({ defaultCurrency, timezone, currencies }) => {
+      {({ defaultCurrency, timezone, currencies, openBalanceCount }) => {
         const base = currencies.find(
           ({ currency }) => currency === defaultCurrency,
         );
@@ -100,7 +87,9 @@ export function CollectionsCards({
                   Issued outstanding
                   <LegacyIcon name="wallet" />
                 </div>
-                <strong>{money(base.outstanding, defaultCurrency)}</strong>
+                <strong className="metric-value">
+                  {money(base.outstanding, defaultCurrency)}
+                </strong>
                 <small>
                   {base.outstandingCount} {defaultCurrency} issued{" "}
                   {base.outstandingCount === 1 ? "invoice" : "invoices"}
@@ -122,7 +111,9 @@ export function CollectionsCards({
                   Issued overdue
                   <LegacyIcon name="clock" />
                 </div>
-                <strong>{money(base.overdue, defaultCurrency)}</strong>
+                <strong className="metric-value">
+                  {money(base.overdue, defaultCurrency)}
+                </strong>
                 <small>
                   {base.overdueCount} {defaultCurrency}{" "}
                   {base.overdueCount === 1 ? "invoice needs" : "invoices need"}{" "}
@@ -134,7 +125,9 @@ export function CollectionsCards({
                   Collected
                   <LegacyIcon name="check" />
                 </div>
-                <strong>{money(base.collected, defaultCurrency)}</strong>
+                <strong className="metric-value">
+                  {money(base.collected, defaultCurrency)}
+                </strong>
                 <small>Recorded to date</small>
               </article>
             </div>
@@ -194,6 +187,51 @@ export function CollectionsCards({
                 </div>
               </section>
               <OverviewActivity workspaceId={workspaceId} timezone={timezone} />
+            </div>
+            <div className="dashboard-grid">
+              <UpcomingInvoices key={workspaceId} workspaceId={workspaceId} />
+              <aside className="dashboard-aside">
+                <div className="stack">
+                  <section className="attention">
+                    <div className="row between">
+                      <div className="eyebrow">Agent status</div>
+                      <span
+                        className="pulse-dot"
+                        aria-label="Delivery paused"
+                      />
+                    </div>
+                    <h2>
+                      {openBalanceCount}{" "}
+                      {openBalanceCount === 1 ? "invoice" : "invoices"} in view
+                    </h2>
+                    <p>
+                      {openBalanceCount
+                        ? "Review drafts before delivery."
+                        : "Add an invoice to start."}
+                    </p>
+                    <Link
+                      href={{
+                        pathname: "/conversations",
+                        query: { workspaceId },
+                      }}
+                      className="btn small primary"
+                    >
+                      Review conversations <LegacyIcon name="arrow" />
+                    </Link>
+                  </section>
+                  <section className="panel quiet-control">
+                    <div className="panel-body">
+                      <span className="control-icon">
+                        <LegacyIcon name="shield" />
+                      </span>
+                      <div>
+                        <h3>Delivery control</h3>
+                        <p className="muted">Customer delivery is paused.</p>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </aside>
             </div>
           </div>
         );

@@ -8,6 +8,7 @@ test("owner confirms local reopening without erasing history or promising a refu
   await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
   await page.goto("/invoices");
+  await page.getByRole("button", { name: "New invoice", exact: true }).click();
   await page.getByLabel("Invoice number").fill("BROWSER-REOPEN");
   await page.getByLabel("Amount", { exact: true }).fill("12.34");
   await page.getByRole("button", { name: "Add invoice" }).click();

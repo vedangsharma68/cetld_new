@@ -51,7 +51,7 @@ test("the mobile overview clears loading and releases the drawer on rotation", a
     });
     await page.getByRole("link", { name: "Invoices", exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Invoices", exact: true }),
+      page.getByRole("heading", { name: "Invoice ledger", level: 1 }),
     ).toBeVisible();
 
     await page.setViewportSize({ width: 390, height: 844 });

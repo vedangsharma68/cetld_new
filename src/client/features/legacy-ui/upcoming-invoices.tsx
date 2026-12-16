@@ -3,15 +3,12 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { invoicesApi } from "@/client/api/invoices.api";
+import { exportInvoiceList } from "@/client/features/invoices/export-invoice-list";
 import { useInvoices } from "@/client/queries/invoices.queries";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { moneyUnits } from "@/shared/schemas/exact-money";
 import { invoiceBalance } from "./invoice-balance";
-import type {
-  InvoiceFilters,
-  ListedInvoice,
-} from "@/shared/schemas/invoices.schema";
+import type { InvoiceFilters } from "@/shared/schemas/invoices.schema";
 import { LegacyIcon } from "./legacy-icon";
 import "./legacy-ui.css";
 
@@ -39,62 +36,6 @@ const amount = (value: string, currency: string) => {
     .join("");
 };
 
-function csvCell(value: unknown) {
-  const text = String(value ?? "");
-  const safe = /^\s*[=+\-@\t\r]/.test(text) ? "'" + text : text;
-  return '"' + safe.replaceAll('"', '""') + '"';
-}
-
-async function exportUpcoming(filters: InvoiceFilters) {
-  const rows: ListedInvoice[] = [];
-  let page = 1;
-  let total = 0;
-  do {
-    const response = await invoicesApi.list({
-      ...filters,
-      page,
-      pageSize: 100,
-    });
-    rows.push(...response.data);
-    total = response.meta.total;
-    if (!response.data.length) break;
-    page++;
-  } while (rows.length < total);
-  const cells = [
-    [
-      "Invoice",
-      "Client",
-      "Due date",
-      "Currency",
-      "Total",
-      "Paid",
-      "Balance",
-      "Status",
-    ],
-    ...rows.map((row) => [
-      row.invoiceNumber,
-      row.customerName,
-      row.dueDate,
-      row.currency,
-      row.amount,
-      row.amountPaid,
-      invoiceBalance(row),
-      row.displayStatus,
-    ]),
-  ];
-  const url = URL.createObjectURL(
-    new Blob(
-      ["\uFEFF", cells.map((row) => row.map(csvCell).join(",")).join("\r\n")],
-      { type: "text/csv;charset=utf-8" },
-    ),
-  );
-  const file = document.createElement("a");
-  file.href = url;
-  file.download = `cetld-invoices-${new Date().toISOString().slice(0, 10)}.csv`;
-  file.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function UpcomingInvoices({ workspaceId }: { workspaceId: string }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] =
@@ -108,7 +49,7 @@ export function UpcomingInvoices({ workspaceId }: { workspaceId: string }) {
     pageSize: 20,
   };
   const data = useInvoices(filters);
-  const csv = useMutation({ mutationFn: exportUpcoming });
+  const csv = useMutation({ mutationFn: exportInvoiceList });
   const newInvoice = `/invoices?workspaceId=${encodeURIComponent(workspaceId)}#new-invoice`;
   return (
     <div>
