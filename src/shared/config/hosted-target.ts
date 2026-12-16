@@ -105,3 +105,20 @@ export function nextVercelTarget(env: Settings) {
     !!hostedSupabaseProject(env)
   );
 }
+
+export function hostedWebTarget(env: Settings) {
+  if (nextVercelTarget(env)) return true;
+  const projectId = env.NEXT_VERCEL_PROJECT_ID;
+  return (
+    env.VERCEL === "1" &&
+    /^prj_[a-zA-Z0-9]{6,64}$/.test(projectId ?? "") &&
+    projectId === env.VERCEL_PROJECT_ID &&
+    env.VERCEL_PROJECT_NAME === "cetld-main" &&
+    ["https://cetld-main.vercel.app", "https://cetldnew.vercel.app"].includes(
+      env.APP_URL ?? "",
+    ) &&
+    env.APP_ENV === "production" &&
+    env.DISPATCH_ENABLED === "false" &&
+    !!hostedSupabaseProject(env)
+  );
+}

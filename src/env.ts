@@ -1,6 +1,6 @@
 import {
   candidateConnectionsValid,
-  nextVercelTarget,
+  hostedWebTarget,
 } from "./shared/config/hosted-target";
 import { z } from "zod";
 const schema = z.object({
@@ -43,7 +43,7 @@ export function getEnv(): Env {
     throw new Error(
       "Candidate connections require loopback or the pinned Next Supabase project",
     );
-  if (process.env.VERCEL === "1" && !nextVercelTarget(process.env))
+  if (process.env.VERCEL === "1" && !hostedWebTarget(process.env))
     throw new Error(
       "Hosted application requires the pinned Next Vercel project",
     );
