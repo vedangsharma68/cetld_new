@@ -76,6 +76,12 @@ export function SettingsPage() {
               <LegacyIcon name="chat" />
               WhatsApp &amp; assistant
             </a>
+            {workspace?.canReadBusinessRecords && (
+              <a href="#business-records">
+                <LegacyIcon name="records" />
+                Business records
+              </a>
+            )}
             <a href="#preferences">
               <LegacyIcon name="sliders" />
               Preferences
@@ -116,6 +122,14 @@ export function SettingsPage() {
             workspaceId={workspace?.id ?? ""}
             owned={workspace?.canManageLifecycle === true}
           />
+          <div
+            id="business-records"
+            hidden={!workspace?.canReadBusinessRecords}
+          >
+            {workspace?.canReadBusinessRecords && (
+              <BusinessRecords key={workspace.id} workspaceId={workspace.id} />
+            )}
+          </div>
           <section className="panel" id="preferences">
             <div className="panel-head">
               <div>
@@ -276,9 +290,6 @@ function SettingsBusiness({
           </>
         )}
       </QueryBoundary>
-      {businesses.find((w) => w.id === workspaceId)?.canReadBusinessRecords && (
-        <BusinessRecords key={workspaceId} workspaceId={workspaceId} />
-      )}
     </div>
   );
 }

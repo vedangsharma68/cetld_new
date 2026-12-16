@@ -17,11 +17,9 @@ import { useAssistantClearance } from "./assistant-clearance";
 import "@/client/features/legacy-ui/legacy-ui.css";
 import "./dashboard-shell.css";
 
-// Order, labels, icons and layout follow render() in the deployed app.js.
 const navigation = [
   { label: "Overview", icon: "grid", href: "/app" },
   { label: "Assistant", icon: "assistant", href: "/assistant" },
-  { label: "Business records", icon: "records", href: "/business-records" },
   { label: "Invoices", icon: "invoice", href: "/invoices" },
   { label: "Conversations", icon: "chat", href: "/conversations" },
   { label: "Payments", icon: "wallet", href: "/payments" },
