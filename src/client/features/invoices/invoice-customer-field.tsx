@@ -7,15 +7,18 @@ import { FormField } from "@/client/components/common/form-field";
 export function InvoiceCustomerField({
   workspaceId,
   value,
+  suggestedName = "",
   onChange,
   error,
 }: {
   workspaceId: string;
   value: string | null;
+  suggestedName?: string;
   onChange: (customerId: string | null) => void;
   error?: string;
 }) {
-  const [search, setSearch] = useState("");
+  const [manualSearch, setManualSearch] = useState<string | null>(null);
+  const search = manualSearch ?? (value ? "" : suggestedName.slice(0, 100));
   const [selectedName, setSelectedName] = useState("");
   const customers = useCustomers({
     workspaceId,
@@ -32,7 +35,7 @@ export function InvoiceCustomerField({
         label="Find a customer"
         value={search}
         maxLength={100}
-        onChange={(event) => setSearch(event.target.value)}
+        onChange={(event) => setManualSearch(event.target.value)}
       />
       <label className="block text-sm font-medium">
         Customer

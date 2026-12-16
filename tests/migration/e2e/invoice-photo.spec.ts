@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { expect, test } from "@playwright/test";
 import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
+import { documentWithText } from "../../fixtures/invoice-document.mjs";
 
 const workspace = "22222222-2222-4222-8222-222222222222";
 const owner = "11111111-1111-4111-8111-111111111111";
@@ -129,24 +130,31 @@ test("reviews a synthetic photo, saves a corrected exact draft and retains a pri
     await page
       .getByRole("button", { name: "New invoice", exact: true })
       .click();
-    await page.getByLabel("Invoice photo").setInputFiles({
+    await page.getByLabel("Invoice file").setInputFiles({
       name: "synthetic.png",
       mimeType: "image/png",
       buffer: bytes,
     });
     await expect(page.getByAltText("Original invoice photo")).toBeVisible();
-    const readPhoto = page.getByRole("button", {
-      name: "Read photo",
-      exact: true,
-    });
-    await expect(readPhoto).toHaveCSS("background-color", "rgb(22, 62, 50)");
-    await readPhoto.click();
     const amount = page.getByLabel("Amount", { exact: true });
+    await expect(amount).toHaveAttribute("required", "");
+    await expect(page.getByLabel("Currency", { exact: true })).toHaveAttribute(
+      "required",
+      "",
+    );
+    await expect(
+      page.locator("#new-invoice label .text-red-600").filter({ hasText: "*" }),
+    ).toHaveCount(2);
     await expect(amount).toHaveValue(/^4490(?:\.00)?$/, { timeout: 55_000 });
     await expect(
       page.getByText("Verify the suggested fields", { exact: false }),
     ).toBeVisible();
-    await page.getByLabel("Find a customer").fill("Example Test Customer");
+    await expect(page.getByLabel("Find a customer")).toHaveValue(
+      "Example Test Customer",
+    );
+    await expect(
+      page.getByRole("combobox", { name: "Customer", exact: true }),
+    ).toHaveValue("");
     await page
       .getByRole("combobox", { name: "Customer", exact: true })
       .selectOption(customer.id);
@@ -199,4 +207,64 @@ test("reviews a synthetic photo, saves a corrected exact draft and retains a pri
       storage.close((error) => (error ? reject(error) : resolve())),
     );
   }
+});
+
+test("selecting a PDF automatically fills blank fields and preserves an amount edited during extraction", async ({
+  page,
+}) => {
+  await signInFixture(page);
+  await page.goto("/invoices?workspaceId=" + workspace);
+  await page.getByRole("button", { name: "New invoice", exact: true }).click();
+
+  let release!: () => void;
+  const holdResponse = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/invoices/photo-review?*", async (route) => {
+    await holdResponse;
+    await route.continue();
+  });
+  const buffer = documentWithText(
+    [
+      "SYNTHETIC TEST INVOICE",
+      "Invoice No: PDF-1001",
+      "Invoice Date: 2026-01-08",
+      "Due Date: 2026-02-08",
+      "Bill To: PDF Example Customer",
+      "Currency: INR",
+      "Subtotal: INR 4490.00",
+      "Tax: INR 10.00",
+      "Grand Total: INR 4500.00",
+    ].join("\n"),
+  );
+  await page.getByLabel("Invoice file").setInputFiles({
+    name: "synthetic.pdf",
+    mimeType: "application/pdf",
+    buffer,
+  });
+  try {
+    await expect(
+      page.getByRole("link", { name: "Open original PDF" }),
+    ).toBeVisible();
+    await expect(page.getByText("Reading invoice…")).toBeVisible();
+    await page
+      .getByLabel("Amount", { exact: true })
+      .fill("9007199254740993.01");
+  } finally {
+    release();
+  }
+  await expect(page.getByLabel("Invoice number", { exact: true })).toHaveValue(
+    "PDF-1001",
+    { timeout: 55_000 },
+  );
+  await expect(page.getByLabel("Amount", { exact: true })).toHaveValue(
+    "9007199254740993.01",
+  );
+  await page.getByRole("button", { name: "Remove file" }).click();
+  await expect(page.getByLabel("Invoice number", { exact: true })).toHaveValue(
+    "",
+  );
+  await expect(page.getByLabel("Amount", { exact: true })).toHaveValue(
+    "9007199254740993.01",
+  );
 });

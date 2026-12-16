@@ -1,7 +1,11 @@
 import "server-only";
 import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
 import { preservePrintedMoney } from "../workers/printed-money";
-import { invoiceFileSignatureMatches } from "@/shared/invoice-file-types";
+import { readInvoiceWithNemotron } from "./nemotron-invoice-reader";
+import {
+  invoiceFileSignatureMatches,
+  webInvoiceFileExtension,
+} from "@/shared/invoice-file-types";
 import {
   invoicePhotoReviewLimit,
   invoicePhotoReviewSchema,
@@ -25,14 +29,11 @@ export async function reviewInvoicePhoto(
     workspaceId,
   );
   const mimeType = request.headers.get("content-type");
-  if (
-    !mimeType ||
-    !["image/jpeg", "image/png", "image/webp"].includes(mimeType)
-  )
-    throw new UnsupportedMediaError("Choose a JPEG, PNG, or WebP image");
+  if (!mimeType || !webInvoiceFileExtension(mimeType))
+    throw new UnsupportedMediaError("Choose a PDF, JPEG, PNG, or WebP file");
   if (Number(request.headers.get("content-length")) > invoicePhotoReviewLimit)
     throw new PayloadTooLargeError(3);
-  if (!request.body) throw new BadRequestError("Choose an invoice photo");
+  if (!request.body) throw new BadRequestError("Choose an invoice file");
 
   const reader = request.body.getReader(),
     chunks: Uint8Array[] = [];
@@ -50,26 +51,35 @@ export async function reviewInvoicePhoto(
   }
   const bytes = Buffer.concat(chunks, size);
   if (!invoiceFileSignatureMatches(mimeType, bytes))
-    throw new UnsupportedMediaError("The image does not match its file type");
+    throw new UnsupportedMediaError(
+      "The invoice file does not match its file type",
+    );
+
+  const deadlineAt = Date.now() + 45_000;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
+  if (readInvoiceWithNemotron) {
+    try {
+      return await readInvoiceWithNemotron(bytes, mimeType, signal);
+    } catch {
+      // Local reading remains available when the private model route is unavailable.
+    }
+  }
 
   let facts: Record<string, unknown>;
   try {
-    const signal = AbortSignal.any([
-      request.signal,
-      AbortSignal.timeout(45_000),
-    ]);
+    signal.throwIfAborted();
     facts = preservePrintedMoney(
       await extractInvoiceOffline({
         bytes,
         mimeType,
         signal,
-        deadlineAt: Date.now() + 45_000,
+        deadlineAt,
       }),
     );
   } catch {
     throw new ConflictError(
       "PHOTO_REVIEW_UNAVAILABLE",
-      "Could not read this photo. Check the original and enter the invoice details manually.",
+      "Could not read this invoice. Check the original and enter the invoice details manually.",
     );
   }
 

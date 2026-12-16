@@ -102,7 +102,9 @@ function InvoiceBusiness({
     useState<NonNullable<InvoiceFilters["ledgerStatus"]>>("all");
   const [page, setPage] = useState(1);
   const draftDialog = useRef<HTMLDialogElement>(null);
+  const editedFields = useRef(new Set<string>());
   const [photo, setPhoto] = useState<File | null>(null);
+  const [printedCustomer, setPrintedCustomer] = useState("");
   const [readingPhoto, setReadingPhoto] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState("");
   const canManageLifecycle =
@@ -136,13 +138,13 @@ function InvoiceBusiness({
     createInvoiceSchema.shape.currency.safeParse(
       settings.data?.settings?.defaultCurrency,
     ).data ?? "INR";
-  const { getFieldState, resetField } = form;
+  const { resetField } = form;
   const customerId = useWatch({ control: form.control, name: "customerId" });
   useEffect(() => {
-    if (!getFieldState("currency").isDirty) {
+    if (!photo && !editedFields.current.has("currency")) {
       resetField("currency", { defaultValue: currency });
     }
-  }, [workspaceId, currency, getFieldState, resetField]);
+  }, [workspaceId, currency, photo, resetField]);
   const error = create.error ?? upload.error ?? download.error ?? issue.error;
   const submitting = create.isPending || upload.isPending;
   useEffect(() => {
@@ -192,7 +194,9 @@ function InvoiceBusiness({
           value={workspaceId}
           disabled={create.isPending || upload.isPending}
           onChange={(e) => {
+            editedFields.current.clear();
             setPhoto(null);
+            setPrintedCustomer("");
             setReadingPhoto(false);
             setAttachmentNotice("");
             const selected = e.target.value;
@@ -247,6 +251,14 @@ function InvoiceBusiness({
         <form
           id="new-invoice"
           className="invoice-entry-form"
+          onChange={(event) => {
+            const target = event.target;
+            if (
+              target instanceof HTMLInputElement ||
+              target instanceof HTMLSelectElement
+            )
+              editedFields.current.add(target.name);
+          }}
           onSubmit={(event) => {
             void form.handleSubmit(async (input) => {
               if (readingPhoto) return;
@@ -258,6 +270,8 @@ function InvoiceBusiness({
                 applyServerErrors(form, error);
                 return;
               }
+              editedFields.current.clear();
+              setPrintedCustomer("");
               form.reset({
                 workspaceId: input.workspaceId,
                 currency: input.currency,
@@ -297,36 +311,42 @@ function InvoiceBusiness({
                 key={workspaceId}
                 workspaceId={workspaceId}
                 photo={photo}
-                onPhoto={setPhoto}
+                disabled={submitting}
+                onPhoto={(file) => {
+                  setPhoto(file);
+                  setPrintedCustomer("");
+                  const defaults = {
+                    invoiceNumber: "",
+                    amount: file ? "" : "0.00",
+                    currency,
+                    issueDate: null,
+                    dueDate: null,
+                  };
+                  for (const field of Object.keys(
+                    defaults,
+                  ) as (keyof typeof defaults)[]) {
+                    if (!editedFields.current.has(field))
+                      form.setValue(field, defaults[field]);
+                  }
+                }}
                 onReading={setReadingPhoto}
-                onReview={(review) => {
-                  if (review.invoiceNumber)
-                    form.setValue("invoiceNumber", review.invoiceNumber, {
-                      shouldDirty: true,
-                      shouldValidate: true,
-                    });
-                  if (review.amount !== null)
-                    form.setValue("amount", review.amount, {
-                      shouldDirty: true,
-                      shouldValidate: true,
-                    });
-                  else if (!form.getFieldState("amount").isDirty)
-                    form.setValue("amount", "", { shouldValidate: true });
-                  if (review.currency)
-                    form.setValue("currency", review.currency, {
-                      shouldDirty: true,
-                      shouldValidate: true,
-                    });
-                  if (review.issueDate)
-                    form.setValue("issueDate", review.issueDate, {
-                      shouldDirty: true,
-                      shouldValidate: true,
-                    });
-                  if (review.dueDate)
-                    form.setValue("dueDate", review.dueDate, {
-                      shouldDirty: true,
-                      shouldValidate: true,
-                    });
+                onReview={(suggestions) => {
+                  setPrintedCustomer(suggestions.customerName ?? "");
+                  for (const field of [
+                    "invoiceNumber",
+                    "amount",
+                    "currency",
+                    "issueDate",
+                    "dueDate",
+                  ] as const) {
+                    if (
+                      !editedFields.current.has(field) &&
+                      suggestions[field] !== null
+                    )
+                      form.setValue(field, suggestions[field], {
+                        shouldValidate: true,
+                      });
+                  }
                 }}
               />
             </section>
@@ -342,6 +362,7 @@ function InvoiceBusiness({
                 key={workspaceId + "-customer"}
                 workspaceId={workspaceId}
                 value={customerId ?? null}
+                suggestedName={printedCustomer}
                 onChange={(id) =>
                   form.setValue("customerId", id, {
                     shouldDirty: true,
@@ -357,13 +378,19 @@ function InvoiceBusiness({
               />
               <FormField
                 label="Amount"
+                required
                 inputMode="decimal"
                 {...form.register("amount")}
                 error={form.formState.errors.amount?.message}
               />
               <label>
-                Currency
+                Currency{" "}
+                <span aria-hidden="true" className="text-red-600">
+                  *
+                </span>
                 <select
+                  aria-label="Currency"
+                  required
                   className="mt-2 w-full rounded border p-3"
                   {...form.register("currency")}
                 >
