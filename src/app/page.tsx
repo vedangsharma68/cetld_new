@@ -12,12 +12,17 @@ export default function Home() {
         Customers, invoices and the work between them. A simpler place to stay
         on top of it.
       </p>
-      <Link
-        className="inline-block rounded-lg bg-slate-900 px-5 py-3 text-white"
-        href="/app"
-      >
-        Sign in
-      </Link>
+      <div className="flex flex-wrap items-center gap-4">
+        <Link
+          className="inline-block rounded-lg bg-slate-900 px-5 py-3 text-white"
+          href="/app"
+        >
+          Sign in
+        </Link>
+        <Link className="underline underline-offset-4" href="/signup">
+          Create an account
+        </Link>
+      </div>
       <p className="mt-8 text-sm text-slate-500">
         Migration preview. WhatsApp delivery remains paused.
       </p>

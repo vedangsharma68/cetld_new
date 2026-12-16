@@ -12,6 +12,9 @@ export default function Signup() {
         cetld
       </Link>
       <h1 className="text-3xl font-semibold">Your business starts here</h1>
+      <p className="w-full max-w-sm text-sm">
+        Verify your email to create your own business workspace.
+      </p>
       <label className="w-full max-w-sm space-y-1 text-sm font-medium">
         <span>Business name (optional)</span>
         <input

@@ -4,6 +4,15 @@ Clerk owns sign-up, sign-in, email verification, and session revocation. Set
 `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and
 `CLERK_WEBHOOK_SIGNING_SECRET` for the candidate Clerk instance. Set `APP_URL`
 to the allowed app origin. Configure email and sign-in providers in Clerk.
+Set Clerk's **Access mode** to **Open** for self-service signup and keep
+primary email verification enabled. The public `/signup` route lets a
+verified user create a new workspace. Joining an existing workspace requires
+its own invitation.
+
+Use a domain you control for a production Clerk instance, following
+[Clerk's Vercel deployment guide](https://clerk.com/docs/guides/development/deployment/vercel).
+Use the production instance's keys and webhook and set `APP_URL` to that
+domain's origin before exercising sign-in and signup.
 
 `src/proxy.ts` verifies Clerk sessions and redirects signed-out dashboard
 visitors to `/login`. Server handlers check the Clerk user and session against

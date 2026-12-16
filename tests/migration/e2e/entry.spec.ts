@@ -52,6 +52,42 @@ test("signed-out customer route redirects and API401", async ({
     error: { code: "UNAUTHORIZED", requestId: expect.any(String) },
   });
 });
+test("the public app entry opens Clerk sign-in and signup has a direct entry", async ({
+  page,
+}) => {
+  await blockFixtureClerkFrontend(page);
+  await page.goto("/app/");
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(
+    page.getByRole("heading", { name: "Welcome back." }),
+  ).toBeVisible();
+  await page.goto("/");
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await expect(page).toHaveURL(/\/signup$/);
+  await expect(
+    page.getByRole("heading", { name: "Your business starts here" }),
+  ).toBeVisible();
+});
+
+test("a new verified Clerk account gets only its own workspace without an invitation", async ({
+  request,
+}) => {
+  const headers = {
+    authorization: "Bearer " + fixtureSession("user_fixture_new_signup").token,
+  };
+  const response = await request.get("/api/v1/workspaces", { headers });
+  expect(response.ok()).toBe(true);
+  const result = await response.json();
+  expect(result.data).toHaveLength(1);
+  expect(result.data[0]).toMatchObject({ name: "My business", role: "owner" });
+
+  const foreignCustomers = await request.get(
+    "/api/v1/customers?workspaceId=22222222-2222-4222-8222-222222222222",
+    { headers },
+  );
+  expect(foreignCustomers.status()).toBe(404);
+});
+
 test("dependency health requires a signed-in Clerk user", async ({
   request,
 }) => {
