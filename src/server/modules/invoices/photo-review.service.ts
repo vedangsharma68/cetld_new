@@ -1,6 +1,7 @@
 import "server-only";
 import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
 import { preservePrintedMoney } from "../workers/printed-money";
+import { printedReviewTotal } from "./printed-review-total";
 import { renderInvoicePdf } from "./render-invoice-pdf";
 import { readInvoiceWithNemotron } from "./nemotron-invoice-reader";
 import {
@@ -74,6 +75,7 @@ export async function reviewInvoicePhoto(
         mimeType,
         signal,
         deadlineAt,
+        imageReview: true,
       });
     } catch (error) {
       if (
@@ -96,6 +98,7 @@ export async function reviewInvoicePhoto(
         mimeType: "image/jpeg",
         signal,
         deadlineAt,
+        imageReview: true,
       });
     }
   }
@@ -121,6 +124,15 @@ export async function reviewInvoicePhoto(
       ? fact.value
       : null;
   }
+  const ocr = facts.ocr;
+  const explicitTotal =
+    facts.model === "tesseract.js-eng-offline" &&
+    ocr &&
+    typeof ocr === "object" &&
+    "text" in ocr &&
+    typeof ocr.text === "string"
+      ? printedReviewTotal(ocr.text)
+      : undefined;
   return invoicePhotoReviewSchema.parse({
     invoiceNumber:
       invoicePhotoReviewSchema.shape.invoiceNumber.safeParse(
@@ -128,7 +140,9 @@ export async function reviewInvoicePhoto(
       ).data ?? null,
     amount:
       invoicePhotoReviewSchema.shape.amount.safeParse(
-        String(value("total") ?? ""),
+        String(
+          (explicitTotal === undefined ? value("total") : explicitTotal) ?? "",
+        ),
       ).data ?? null,
     currency:
       invoicePhotoReviewSchema.shape.currency.safeParse(value("currency"))

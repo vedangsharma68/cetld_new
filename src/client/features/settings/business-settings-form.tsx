@@ -68,7 +68,7 @@ export function BusinessSettingsForm({
         </label>
         <select
           id={currencyId}
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"
+          className="w-full rounded-lg border border px-3 py-2.5"
           aria-invalid={Boolean(errors.defaultCurrency)}
           aria-describedby={
             errors.defaultCurrency ? `${currencyId}-error` : undefined

@@ -180,3 +180,79 @@ test("edits business settings and keeps settings scoped to the selected workspac
     records.getByRole("heading", { name: "Business records" }),
   ).toBeInViewport();
 });
+
+test("settings and the invoice dialog stay aligned in desktop dark mode", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signInFixture(page);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Toggle dark mode" }).click();
+  await expect(page.locator(".legacy-ui")).toHaveClass(/dark/);
+  const nav = page.getByRole("navigation", { name: "Settings sections" });
+  await expect(
+    nav.getByRole("link", { name: "Profile", exact: true }),
+  ).toHaveCSS("display", "flex");
+  await expect(
+    nav.getByRole("link", { name: "Profile", exact: true }),
+  ).toHaveCSS("align-items", "center");
+  await nav.getByRole("link", { name: "Follow-up", exact: true }).click();
+  const followUp = page.getByRole("region", {
+    name: "Follow-up preferences",
+    exact: true,
+  });
+  const save = followUp.getByRole("button", {
+    name: "Save follow-up preferences",
+  });
+  await expect(save).toBeVisible();
+  const [panelSize, buttonSize] = await Promise.all([
+    followUp.boundingBox(),
+    save.boundingBox(),
+  ]);
+  expect(panelSize).not.toBeNull();
+  expect(buttonSize).not.toBeNull();
+  expect(buttonSize!.height).toBeLessThan(60);
+  expect(buttonSize!.width).toBeLessThan(panelSize!.width / 2);
+  await followUp.screenshot({
+    path: evidencePath("settings-follow-up-dark.png"),
+  });
+
+  await nav
+    .getByRole("link", { name: "Business records", exact: true })
+    .click();
+  const records = page.getByRole("region", {
+    name: "Business records",
+    exact: true,
+  });
+  await expect(
+    records.getByRole("checkbox", { name: "Include deleted history" }),
+  ).toBeVisible();
+  const bg = (el: Element) => getComputedStyle(el).backgroundColor;
+  expect(await records.evaluate(bg)).toBe(await followUp.evaluate(bg));
+  expect(await records.evaluate(bg)).not.toBe("rgb(255, 255, 255)");
+  await records
+    .getByRole("heading", { name: "Business records", exact: true })
+    .screenshot({
+      path: evidencePath("settings-records-heading-dark.png"),
+    });
+
+  await page.goto("/invoices");
+  await page.getByRole("button", { name: "New invoice", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New invoice", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect
+    .poll(async () =>
+      dialog.evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return Math.max(
+          Math.abs(x + width / 2 - innerWidth / 2),
+          Math.abs(y + height / 2 - innerHeight / 2),
+        );
+      }),
+    )
+    .toBeLessThan(2);
+  await page.screenshot({
+    path: evidencePath("invoice-centered-dark.png"),
+    animations: "disabled",
+  });
+});

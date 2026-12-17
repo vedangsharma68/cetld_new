@@ -3,4 +3,5 @@ export function extractInvoiceOffline(input: {
   mimeType: string;
   deadlineAt?: number;
   signal?: AbortSignal;
+  imageReview?: boolean;
 }): Promise<unknown>;

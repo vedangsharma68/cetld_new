@@ -369,7 +369,7 @@ export function validateInvoiceExtractionResponse(raw, {verifiedPrintedAdjustmen
 
 /** Explicit local-only extraction. No provider is accepted or constructed here. */
 export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt,
-  imageExtractor = extractInvoiceFromImage, pdfTextExtractor = extractPdfText} = {}) {
+  imageExtractor = extractInvoiceFromImage, pdfTextExtractor = extractPdfText, imageReview = false} = {}) {
   const active = () => {
     if (signal?.aborted || Number.isFinite(deadlineAt) && Date.now() >= deadlineAt)
       throw Object.assign(new Error('Invoice extraction deadline expired'), {name:'AbortError'});
@@ -395,7 +395,8 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
     result = parsed ? validateInvoiceExtractionResponse(parsed, {verifiedPrintedAdjustments:true})
       : localFacts;
   } else {
-    result = await imageExtractor({bytes:source.bytes, mimeType:source.detected, signal, deadlineAt});
+    result = await imageExtractor({bytes:source.bytes, mimeType:source.detected, signal, deadlineAt,
+      ...(imageReview ? {reviewFieldsOnly:true,timeoutMs:8_000} : {})});
     text = result?.ocr?.text || '';
   }
   active();

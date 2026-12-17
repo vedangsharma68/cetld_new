@@ -59,7 +59,7 @@ function EditProfile({ initialName }: { initialName: string | null }) {
       )}
       {message && <p role="status">{message}</p>}
       <SubmitButton pending={mutation.isPending}>Save profile</SubmitButton>
-      <p className="text-sm text-slate-600">
+      <p className="text-sm muted">
         Changes only your profile. Your login email and business settings stay
         the same.
       </p>

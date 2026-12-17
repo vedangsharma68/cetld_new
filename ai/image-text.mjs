@@ -881,7 +881,7 @@ async function getWorker(workerFactory, timeoutMs, signal) {
   }, signal);
 }
 
-async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeoutMs}) {
+async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeoutMs, reviewFieldsOnly}) {
   const remaining = timeLeft(deadlineAt, timeoutMs);
   if (signal?.aborted || remaining <= 0) throw ocrTimeout('Image preprocessing deadline expired');
   if (preprocessor) return {bitmap:await boundedOcr(() => preprocessor(bytes, {signal, deadlineAt}), remaining, null, signal)};
@@ -895,10 +895,15 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
   }
   const {width,height} = metadata.autoOrient ?? metadata;
   const scale = Math.min(3, Math.sqrt(MAX_PIXELS/(width*height)),
-    Math.max(1,2200/Math.max(width,height),1500/Math.min(width,height)));
+    reviewFieldsOnly ? 1800/Math.max(width,height) : Math.max(1,2200/Math.max(width,height),1500/Math.min(width,height)));
   try {
-    const {data,info} = await boundedOcr(() => image.autoOrient().resize(Math.floor(width*scale),Math.floor(height*scale),{kernel:'lanczos3'})
-      .flatten({background:'#fff'}).grayscale().normalize().sharpen().toColourspace('b-w').raw().toBuffer({resolveWithObject:true}),
+    const normalized = image.autoOrient().resize(Math.max(1, Math.floor(width*scale)),Math.max(1, Math.floor(height*scale)),{kernel:'lanczos3'})
+      .flatten({background:'#fff'}).grayscale().normalize();
+    // The web form needs a handful of fields. Sparse OCR on the original
+    // contrast keeps white text in shaded header and total cells intact.
+    if (reviewFieldsOnly) return {bitmap:await boundedOcr(() => normalized.png().toBuffer(),
+      timeLeft(deadlineAt, timeoutMs),destroy,signal)};
+    const {data,info} = await boundedOcr(() => normalized.sharpen().toColourspace('b-w').raw().toBuffer({resolveWithObject:true}),
     timeLeft(deadlineAt,timeoutMs),destroy,signal);
     const pixels=stripRulingLines(data,info.width,info.height);
     const bitmap = await boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
@@ -1101,12 +1106,12 @@ async function readPhoto(first, dimensions, recognize, remaining) {
 
 /** Run fully local English OCR and return conservative, always-reviewable invoice fields. */
 export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, preprocessor,
-  timeoutMs = DEFAULT_OCR_TIMEOUT_MS, signal, deadlineAt} = {}) {
+  timeoutMs = DEFAULT_OCR_TIMEOUT_MS, signal, deadlineAt, reviewFieldsOnly = false} = {}) {
   const {data, detected} = checkedImage(bytes, mimeType);
   const effectiveDeadline = Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, Date.now()+timeoutMs);
   const remaining = () => timeLeft(effectiveDeadline,timeoutMs);
   const run = async () => {
-    const {bitmap,dimensions} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs});
+    const {bitmap,dimensions} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs,reviewFieldsOnly});
     let worker;
     const disposeWorker = () => {
       if (worker) terminateWorker(worker);
@@ -1119,7 +1124,16 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
           Math.min(limit,remaining()),disposeWorker,signal);
         return result?.data ?? {};
       };
-      const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:'6'});
+      const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:reviewFieldsOnly ? '11' : '6'});
+      if (reviewFieldsOnly) {
+        const text = layoutText(invoiceRows(first.tsv)) || first.text || '';
+        const parsed = parseInvoiceText(text,{ocrConfidence:first.confidence});
+        if (!workerFactory) {
+          cacheWorker(worker);
+          worker = null;
+        }
+        return parsed;
+      }
       if (!workerFactory || first.tsv) {
         const size = dimensions ?? await (await import('sharp')).default(bitmap).metadata();
         const photo = await readPhoto(first,size,recognize,remaining);
