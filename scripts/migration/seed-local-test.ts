@@ -14,6 +14,13 @@ try {
   await sql`insert into workspace_members(workspace_id,user_id,role) values('22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','owner'),('44444444-4444-4444-8444-444444444444','33333333-3333-4333-8333-333333333333','owner') on conflict do nothing`;
   await sql`insert into workspaces(id,name,owner_id) values('77777777-7777-4777-8777-777777777777','Synthetic Secondary Business','11111111-1111-4111-8111-111111111111') on conflict do nothing`;
   await sql`insert into workspace_members(workspace_id,user_id,role) values('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','owner') on conflict do nothing`;
+  // Profile editing and reminder workflow tests can run in parallel.
+  const settingsWorkspace = "f2000000-0000-4000-8000-000000000001";
+  const settingsOwner = "11111111-1111-4111-8111-111111111111";
+  await sql`insert into workspaces(id,name,owner_id)
+    values(${settingsWorkspace},'Synthetic Settings Test Business',${settingsOwner}) on conflict do nothing`;
+  await sql`insert into workspace_members(workspace_id,user_id,role)
+    values(${settingsWorkspace},${settingsOwner},'owner') on conflict do nothing`;
   await sql`insert into users(id,email,name,role,clerk_user_id,email_verified_at)
     values ('e0000000-0000-4000-8000-000000000001','history-member@example.test','History Member','viewer','user_fixture_history_member',now()) on conflict do nothing`;
   await sql`insert into workspace_members(workspace_id,user_id,role)

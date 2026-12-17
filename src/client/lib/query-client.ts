@@ -2,13 +2,13 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiClientError, toUserMessage } from "./errors";
-export function handleGlobalError(error: unknown): void {
+export function handleGlobalError(error: unknown, showToast = true): void {
   if (error instanceof ApiClientError && error.status === 401) {
     window.location.assign("/login");
     return;
   }
   if (error instanceof ApiClientError && error.status === 422) return;
-  toast.error(toUserMessage(error));
+  if (showToast) toast.error(toUserMessage(error));
 }
 export function createQueryClient() {
   return new QueryClient({
@@ -24,7 +24,10 @@ export function createQueryClient() {
         refetchOnWindowFocus: false,
       },
     },
-    queryCache: new QueryCache({ onError: handleGlobalError }),
-    mutationCache: new MutationCache({ onError: handleGlobalError }),
+    queryCache: new QueryCache({ onError: (error) => handleGlobalError(error) }),
+    mutationCache: new MutationCache({
+      onError: (error, _variables, _context, mutation) =>
+        handleGlobalError(error, mutation.meta?.errorHandledInline !== true),
+    }),
   });
 }

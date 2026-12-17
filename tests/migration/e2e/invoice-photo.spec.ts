@@ -404,6 +404,11 @@ for (const example of examples) {
                 "Draft 0043 was saved, but the original was not attached.",
             }),
         ).toBeVisible();
+        await expect(
+          page.getByText("File storage is unavailable. Try again.", {
+            exact: true,
+          }),
+        ).toHaveCount(0);
         await expect(row).toContainText("Pending upload");
         await row
           .getByLabel("Original for 0043", { exact: true })
@@ -418,6 +423,10 @@ for (const example of examples) {
       await expect(row).toContainText("Uploaded");
       if (example.name === "dollar-screenshot") {
         await page.getByRole("button", { name: "Toggle dark mode" }).click();
+        await page
+          .getByRole("textbox", { name: "Search invoices" })
+          .fill("0043");
+        await expect(page.getByRole("row")).toHaveCount(2);
         for (const width of [1440, 1024, 390]) {
           await page.setViewportSize({ width, height: 900 });
           const list = page.getByRole("region", {
@@ -436,12 +445,12 @@ for (const example of examples) {
               exact: true,
             }),
           ).toBeVisible();
-          if (width !== 1024)
-            await page
-              .getByRole("region", { name: "Invoice ledger", exact: true })
-              .screenshot({
-                path: evidencePath(`invoice-ledger-dark-${width}.png`),
-              });
+          if (width !== 1024) {
+            await row.scrollIntoViewIfNeeded();
+            await page.screenshot({
+              path: evidencePath(`invoice-ledger-dark-${width}.png`),
+            });
+          }
         }
       }
       await row.getByRole("link", { name: example.invoiceNumber }).click();
