@@ -103,6 +103,7 @@ function InvoiceBusiness({
   const [page, setPage] = useState(1);
   const draftDialog = useRef<HTMLDialogElement>(null);
   const editedFields = useRef(new Set<string>());
+  const [draftVersion, setDraftVersion] = useState(0);
   const [photo, setPhoto] = useState<File | null>(null);
   const [printedCustomer, setPrintedCustomer] = useState("");
   const [readingPhoto, setReadingPhoto] = useState(false);
@@ -270,6 +271,7 @@ function InvoiceBusiness({
                 applyServerErrors(form, error);
                 return;
               }
+              setDraftVersion((version) => version + 1);
               editedFields.current.clear();
               setPrintedCustomer("");
               form.reset({
@@ -302,13 +304,11 @@ function InvoiceBusiness({
               aria-labelledby="invoice-upload-title"
             >
               <div className="section-heading">
-                <span className="section-kicker">
-                  Optional · we’ll prefill what we can
-                </span>
-                <h3 id="invoice-upload-title">Start with the invoice</h3>
+                <span className="section-kicker">Optional</span>
+                <h3 id="invoice-upload-title">Upload an invoice</h3>
               </div>
               <InvoicePhotoField
-                key={workspaceId}
+                key={`${workspaceId}:${draftVersion}`}
                 workspaceId={workspaceId}
                 photo={photo}
                 disabled={submitting}

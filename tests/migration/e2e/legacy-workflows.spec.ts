@@ -73,7 +73,9 @@ test("legacy Activity and Assistant photo review keep the selected business", as
   });
   await page.getByRole("link", { name: "Review an invoice photo" }).click();
   await expect(page).toHaveURL(`/invoices?workspaceId=${primary}#new-invoice`);
-  await expect(page.getByLabel("Invoice file", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Choose an invoice file/ }),
+  ).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Business" })).toHaveValue(
     primary,
   );
