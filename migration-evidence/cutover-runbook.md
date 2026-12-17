@@ -10,6 +10,12 @@ Deploy this branch only to the separate `cetld-next` Vercel project from the rep
 
 The `legacy/` folder is a retained source layout for CI. The compatibility runner copies its app, API, package files, middleware and config into the root of a disposable checkout so the shared imports resolve there. CI uses that reconstruction for compatibility testing. A legacy redeploy uses the recorded full source checkout and its original root.
 
+### Assistant release checks
+
+1. Apply the checked-in Drizzle migrations to the pinned candidate Supabase project before deploying the app. Run `npm run db:migrate -- --check --project-ref "$NEXT_SUPABASE_PROJECT_REF"` with the candidate environment loaded, then repeat with `--apply`. For the invoice and Assistant flows, verify migration 0032 has updated the invoice file constraints and migrations 0033 and 0034 have created `public.assistant_insights` and `public.assistant_draft_proposals`.
+2. Set the server-only `ASSISTANT_OPENROUTER_API_KEY` for the Vercel environment that serves the tested hostname and deploy with that configuration. The `cetld-next.vercel.app` alias uses the **Production** target of the separate `cetld-next` project.
+3. Sign in as a test workspace owner. Run a ledger summary, reload to check history, then request a draft with synthetic invoice details and confirm it appears for review. The draft workflow also requires an eligible OpenRouter route under the configured data-collection and retention settings.
+
 ## 1. Prove the fresh install
 
 1. Record the target project, app build SHA, migration journal, admission revision, sender and WABA IDs, webhook destination, signing and challenge configuration references, runner and scheduler IDs, cutover lead, and rollback owner. Check the target project, database, bucket and credentials are distinct from legacy. Keep the production app and outbound, scheduler, reminder, accounting and file-worker flags off throughout this rehearsal.

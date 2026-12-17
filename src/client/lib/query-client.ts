@@ -24,7 +24,10 @@ export function createQueryClient() {
         refetchOnWindowFocus: false,
       },
     },
-    queryCache: new QueryCache({ onError: (error) => handleGlobalError(error) }),
+    queryCache: new QueryCache({
+      onError: (error, query) =>
+        handleGlobalError(error, query.meta?.inlineError !== true),
+    }),
     mutationCache: new MutationCache({
       onError: (error, _variables, _context, mutation) =>
         handleGlobalError(error, mutation.meta?.errorHandledInline !== true),
