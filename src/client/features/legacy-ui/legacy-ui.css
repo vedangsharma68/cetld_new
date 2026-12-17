@@ -895,3 +895,88 @@
 }
 @media(max-width:600px){:where(.legacy-ui){--assistant-fab-bottom:max(76px,calc(env(safe-area-inset-bottom) + 14px))}}
 @media(prefers-reduced-motion:reduce){:where(.legacy-ui) .assistant-fab{transition:none}}
+
+:where(.legacy-ui) .invoice-upload {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+:where(.legacy-ui) .invoice-upload .invoice-dropzone {
+  grid-template-columns: 48px minmax(0, 1fr);
+  display: grid;
+  justify-content: stretch;
+  color: var(--ink);
+}
+:where(.legacy-ui) .invoice-upload-file {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+:where(.legacy-ui) .invoice-upload-file.is-dragging { outline: 2px solid var(--mint); }
+:where(.legacy-ui) .invoice-upload-summary {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+:where(.legacy-ui) .invoice-upload-thumbnail {
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  object-fit: contain;
+}
+:where(.legacy-ui) .invoice-upload-name { display: grid; gap: 3px; overflow-wrap: anywhere; }
+:where(.legacy-ui) .invoice-upload-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+:where(.legacy-ui) .invoice-upload-actions .btn {
+  min-height: 44px;
+  padding-inline: 8px;
+}
+:where(.legacy-ui) .invoice-upload-help,
+:where(.legacy-ui) .invoice-upload small {
+  color: var(--muted);
+  font-size: .79rem;
+  line-height: 1.45;
+}
+:where(.legacy-ui) .invoice-upload-status {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--soft);
+  font-size: .86rem;
+  line-height: 1.4;
+}
+:where(.legacy-ui) .invoice-upload-status span { flex: 1 1 150px; }
+:where(.legacy-ui) .invoice-upload-status small { display: block; margin-top: 3px; }
+:where(.legacy-ui) .invoice-upload-status .icon { flex: 0 0 auto; }
+
+:where(.legacy-ui).dark .invoice-entry-form .form-section :is(input:not([type="file"]), select) {
+  color-scheme: dark;
+  background-color: var(--paper);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:where(.legacy-ui).dark .invoice-entry-form .text-red-600,
+:where(.legacy-ui).dark .invoice-entry-form .text-red-700 { color: #ff9b8c; }
+
+@media (max-width: 800px), (pointer: coarse) {
+  :where(.legacy-ui) .invoice-entry-form .form-section :is(input:not([type="file"]), select) {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+  :where(.legacy-ui) .invoice-entry-form .dialog-foot {
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 360px) {
+  :where(.legacy-ui) .invoice-entry-form .dialog-body { padding-inline: 12px; }
+  :where(.legacy-ui) .invoice-entry-form .form-section { padding: 12px; }
+}

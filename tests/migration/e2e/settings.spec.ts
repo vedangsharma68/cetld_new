@@ -11,6 +11,11 @@ test("edits business settings and keeps settings scoped to the selected workspac
   await signInFixture(page);
   await expect(page).toHaveURL(/customers/);
   await page.getByRole("button", { name: "Open navigation" }).click();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("link", { name: "Business records", exact: true }),
+  ).toHaveCount(0);
   await page
     .getByRole("navigation", { name: "Business settings" })
     .getByRole("link", { name: "Settings", exact: true })
@@ -113,6 +118,11 @@ test("edits business settings and keeps settings scoped to the selected workspac
   await expect(page.getByLabel("Business name", { exact: true })).toHaveValue(
     "Synthetic Business",
   );
+  await page
+    .getByRole("navigation", { name: "Settings sections" })
+    .getByRole("link", { name: "Business records", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/settings#business-records$/);
   const records = page.getByRole("region", {
     name: "Business records",
     exact: true,
@@ -164,4 +174,9 @@ test("edits business settings and keeps settings scoped to the selected workspac
     path: evidencePath("cetld-settings-mobile.png"),
     fullPage: true,
   });
+  await page.goto("/business-records");
+  await expect(page).toHaveURL(/\/settings#business-records$/);
+  await expect(
+    records.getByRole("heading", { name: "Business records" }),
+  ).toBeInViewport();
 });
