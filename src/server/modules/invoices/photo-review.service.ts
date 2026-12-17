@@ -1,6 +1,7 @@
 import "server-only";
 import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
 import { preservePrintedMoney } from "../workers/printed-money";
+import { renderInvoicePdf } from "./render-invoice-pdf";
 import { readInvoiceWithNemotron } from "./nemotron-invoice-reader";
 import {
   invoiceFileSignatureMatches,
@@ -65,17 +66,43 @@ export async function reviewInvoicePhoto(
     }
   }
 
-  let facts: Record<string, unknown>;
-  try {
+  async function readLocally(mimeType: string) {
     signal.throwIfAborted();
-    facts = preservePrintedMoney(
-      await extractInvoiceOffline({
+    try {
+      return await extractInvoiceOffline({
         bytes,
         mimeType,
         signal,
         deadlineAt,
-      }),
-    );
+      });
+    } catch (error) {
+      if (
+        mimeType !== "application/pdf" ||
+        !error ||
+        typeof error !== "object" ||
+        !("code" in error) ||
+        error.code !== "OFFLINE_PDF_NO_TEXT"
+      )
+        throw error;
+      // OCR can safely suggest fields from one page without combining separate invoices.
+      const [page] = await renderInvoicePdf(
+        bytes,
+        AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+        1,
+      );
+      if (!page) throw error;
+      return extractInvoiceOffline({
+        bytes: page,
+        mimeType: "image/jpeg",
+        signal,
+        deadlineAt,
+      });
+    }
+  }
+
+  let facts: Record<string, unknown>;
+  try {
+    facts = preservePrintedMoney(await readLocally(mimeType));
   } catch {
     throw new ConflictError(
       "PHOTO_REVIEW_UNAVAILABLE",

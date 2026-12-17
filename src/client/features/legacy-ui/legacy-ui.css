@@ -956,3 +956,27 @@
 :where(.legacy-ui) .invoice-upload-status span { flex: 1 1 150px; }
 :where(.legacy-ui) .invoice-upload-status small { display: block; margin-top: 3px; }
 :where(.legacy-ui) .invoice-upload-status .icon { flex: 0 0 auto; }
+
+:where(.legacy-ui).dark .invoice-entry-form .form-section :is(input:not([type="file"]), select) {
+  color-scheme: dark;
+  background-color: var(--paper);
+  border-color: var(--line);
+  color: var(--ink);
+}
+:where(.legacy-ui).dark .invoice-entry-form .text-red-600,
+:where(.legacy-ui).dark .invoice-entry-form .text-red-700 { color: #ff9b8c; }
+
+@media (max-width: 800px), (pointer: coarse) {
+  :where(.legacy-ui) .invoice-entry-form .form-section :is(input:not([type="file"]), select) {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+  :where(.legacy-ui) .invoice-entry-form .dialog-foot {
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 360px) {
+  :where(.legacy-ui) .invoice-entry-form .dialog-body { padding-inline: 12px; }
+  :where(.legacy-ui) .invoice-entry-form .form-section { padding: 12px; }
+}

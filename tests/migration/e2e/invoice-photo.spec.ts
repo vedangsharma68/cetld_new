@@ -8,13 +8,16 @@ import { documentWithText } from "../../fixtures/invoice-document.mjs";
 
 const workspace = "22222222-2222-4222-8222-222222222222";
 const owner = "11111111-1111-4111-8111-111111111111";
-async function syntheticInvoice() {
+async function syntheticInvoice(
+  invoiceNumber = "PHOTO-1001",
+  customer = "Example Test Customer",
+) {
   const lines = [
     "SYNTHETIC TEST INVOICE",
-    "Invoice No: PHOTO-1001",
+    `Invoice No: ${invoiceNumber}`,
     "Invoice Date: 2026-01-08",
     "Due Date: 2026-02-08",
-    "Bill To: Example Test Customer",
+    `Bill To: ${customer}`,
     "Currency: INR",
     "Subtotal: INR 4490.00",
     "Tax: INR 0.00",
@@ -46,8 +49,50 @@ const pdfBytes = () =>
     ].join("\n"),
   );
 
+async function scannedPdf() {
+  const image = await sharp(
+    await syntheticInvoice("SCAN-1001", "Scan Example Customer"),
+  )
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  const drawing = "q 700 0 0 362.5 0 0 cm /InvoiceScan Do Q";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 700 362.5] /Contents 4 0 R /Resources << /XObject << /InvoiceScan 5 0 R >> >> >>",
+    `<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`,
+    Buffer.concat([
+      Buffer.from(
+        `<< /Type /XObject /Subtype /Image /Width 1400 /Height 725 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.length} >>\nstream\n`,
+      ),
+      image,
+      Buffer.from("\nendstream"),
+    ]),
+  ];
+  const parts = [Buffer.from("%PDF-1.4\n")];
+  const offsets = ["0000000000 65535 f "];
+  let position = parts[0]!.length;
+  for (const [index, body] of objects.entries()) {
+    offsets.push(`${String(position).padStart(10, "0")} 00000 n `);
+    const object = Buffer.concat([
+      Buffer.from(`${index + 1} 0 obj\n`),
+      Buffer.from(body),
+      Buffer.from("\nendobj\n"),
+    ]);
+    parts.push(object);
+    position += object.length;
+  }
+  parts.push(
+    Buffer.from(
+      `xref\n0 6\n${offsets.join("\n")}\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${position}\n%%EOF`,
+    ),
+  );
+  return Buffer.concat(parts);
+}
+
 const examples = [
   {
+    name: "png",
     extension: "png",
     mimeType: "image/png",
     bytes: syntheticInvoice,
@@ -58,6 +103,7 @@ const examples = [
     viewport: { width: 390, height: 844 },
   },
   {
+    name: "text-pdf",
     extension: "pdf",
     mimeType: "application/pdf",
     bytes: async () => pdfBytes(),
@@ -67,9 +113,20 @@ const examples = [
     customer: "PDF Example Customer",
     viewport: { width: 1280, height: 900 },
   },
+  {
+    name: "scanned-pdf",
+    extension: "pdf",
+    mimeType: "application/pdf",
+    bytes: scannedPdf,
+    invoiceNumber: "SCAN-1001",
+    amount: "4490",
+    currency: "INR",
+    customer: "Scan Example Customer",
+    viewport: { width: 320, height: 664 },
+  },
 ];
 for (const example of examples) {
-  test(`extracts correct ${example.extension} fields, saves an exact draft and retains a private original`, async ({
+  test(`extracts correct ${example.name} fields, saves an exact draft and retains a private original`, async ({
     page,
     request,
   }) => {
@@ -170,15 +227,15 @@ for (const example of examples) {
         .getByRole("button", { name: "New invoice", exact: true })
         .click();
       const file = {
-        name: `synthetic.${example.extension}`,
+        name: `synthetic-${example.name}.${example.extension}`,
         mimeType: example.mimeType,
         buffer: bytes,
       };
-      if (example.extension === "png") {
+      if (example.name !== "text-pdf") {
         await page
           .getByRole("region", { name: "Upload an invoice" })
           .screenshot({
-            path: evidencePath("invoice-upload-picker-mobile.png"),
+            path: evidencePath(`invoice-upload-picker-${example.name}.png`),
           });
         const chooser = page.waitForEvent("filechooser");
         await page
@@ -220,7 +277,7 @@ for (const example of examples) {
           .filter({ hasText: "*" }),
       ).toHaveCount(2);
       await expect(amount).toHaveValue(
-        example.extension === "png" ? /^4490(?:\.00)?$/ : "450.13",
+        example.amount === "4490" ? /^4490(?:\.00)?$/ : example.amount,
         { timeout: 55_000 },
       );
       await expect(
@@ -245,10 +302,10 @@ for (const example of examples) {
         page.getByRole("combobox", { name: "Customer", exact: true }),
       ).toHaveValue("");
       await page.locator("#new-invoice").screenshot({
-        path: evidencePath(`invoice-upload-${example.extension}.png`),
+        path: evidencePath(`invoice-upload-${example.name}.png`),
       });
       await page.getByRole("region", { name: "The essentials" }).screenshot({
-        path: evidencePath(`invoice-upload-${example.extension}-details.png`),
+        path: evidencePath(`invoice-upload-${example.name}-details.png`),
       });
       await page
         .getByRole("combobox", { name: "Customer", exact: true })
@@ -270,7 +327,9 @@ for (const example of examples) {
       ).toBeVisible();
       await expect(page.getByText(file.name, { exact: true })).toBeVisible();
       const savedAmount =
-        example.extension === "png" ? "9007199254740993.01" : example.amount;
+        example.extension === "png"
+          ? "9007199254740993.01"
+          : Number(example.amount).toFixed(2);
       if (example.extension === "png") await amount.fill(savedAmount);
       await page
         .getByRole("button", { name: "Add invoice", exact: true })

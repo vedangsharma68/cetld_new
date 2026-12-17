@@ -166,3 +166,88 @@ test("a touch on the invoice filter chevron reaches the control after scrolling 
     await page.close();
   }
 });
+
+for (const width of [320, 390]) {
+  test(`key screens and the invoice dialog fit a ${width}px touch viewport`, async ({
+    browser,
+  }) => {
+    test.setTimeout(60_000);
+    const page = await browser.newPage({
+      ...devices["iPhone 13"],
+      viewport: { width, height: 664 },
+      screen: { width, height: 664 },
+      deviceScaleFactor: 1,
+      reducedMotion: "reduce",
+    });
+    try {
+      await signInFixture(page);
+      for (const path of [
+        "/app",
+        "/invoices",
+        "/customers",
+        "/assistant",
+        "/conversations",
+        "/payments",
+        "/connections",
+        "/settings",
+      ]) {
+        await page.goto(path);
+        await expect(
+          page.getByRole("main").getByRole("heading", { level: 1 }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("status", { name: "Loading", exact: true }),
+        ).toHaveCount(0);
+        const widths = await page.locator("main .content").evaluate((el) => ({
+          scroll: el.scrollWidth,
+          client: el.clientWidth,
+          document: document.documentElement.scrollWidth,
+        }));
+        expect(widths.scroll, path).toBeLessThanOrEqual(widths.client);
+        expect(widths.document, path).toBeLessThanOrEqual(width);
+        if (path === "/invoices") {
+          if (width === 320)
+            await page.getByRole("button", { name: "Toggle dark mode" }).tap();
+          await page
+            .getByRole("button", { name: "New invoice", exact: true })
+            .tap();
+          await expect(
+            page.getByRole("button", { name: /Choose an invoice file/ }),
+          ).toBeInViewport();
+          const save = page.getByRole("button", {
+            name: "Add invoice",
+            exact: true,
+          });
+          await expect(save).toBeInViewport();
+          const body = page.getByRole("dialog").locator(".dialog-body");
+          expect(
+            await body.evaluate((el) => el.scrollWidth - el.clientWidth),
+          ).toBe(0);
+          const amount = page.getByLabel("Amount", { exact: true });
+          await amount.scrollIntoViewIfNeeded();
+          await expect(amount).toHaveCSS("font-size", "16px");
+          if (width === 320)
+            await expect(amount).toHaveCSS("color-scheme", "dark");
+          if (width === 390) {
+            await page.setViewportSize({ width: 664, height: 390 });
+            await amount.scrollIntoViewIfNeeded();
+            await expect(amount).toBeInViewport();
+            await expect(save).toBeInViewport();
+            await page.setViewportSize({ width, height: 664 });
+          }
+          await expect(
+            page.getByLabel("Amount", { exact: true }),
+          ).toBeInViewport();
+          await expect(save).toBeInViewport();
+          await page.screenshot({
+            path: evidencePath(`invoice-dialog-${width}px.png`),
+          });
+          await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}
