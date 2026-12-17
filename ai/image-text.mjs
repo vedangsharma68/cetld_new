@@ -903,19 +903,37 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
       .toColourspace('b-w').raw().toBuffer({resolveWithObject:true}), timeLeft(deadlineAt,timeoutMs),destroy,signal);
     const encode = pixels => boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
       timeLeft(deadlineAt,timeoutMs),null,signal);
-    if (reviewFieldsOnly) return {
-      bitmap: await encode(data),
-      async unruledBitmap() {
-        const clean=stripRulingLines(data,info.width,info.height,true);
-        return clean===data || clean.equals(data) ? null : encode(clean);
-      },
-    };
+    if (reviewFieldsOnly) {
+      const clean=stripRulingLines(data,info.width,info.height,true);
+      const keepContrast=hasDarkBand(data,info.width,info.height);
+      const first=keepContrast ? data : clean;
+      const second=keepContrast ? clean : data;
+      return {
+        bitmap: await encode(first),
+        async alternateBitmap() {
+          return second===first || second.equals(first) ? null : encode(second);
+        },
+      };
+    }
     return {bitmap:await encode(stripRulingLines(data,info.width,info.height)),dimensions:info};
   } finally { image.destroy(); }
 }
 
 // Long straight rules can cause page segmentation to skip an entire header.
 // Remove only sustained dark runs, leaving short character strokes intact.
+function hasDarkBand(data,width,height) {
+  const runLimit=Math.floor(width*.35);
+  const bandLimit=Math.max(6,Math.ceil(height*.005));
+  let consecutiveRows=0;
+  for (let y=0;y<height;y++) {
+    let run=0;
+    for (let x=0;x<width && run<runLimit;x++) run=data[y*width+x]<150 ? run+1 : 0;
+    consecutiveRows=run>=runLimit ? consecutiveRows+1 : 0;
+    if (consecutiveRows>=bandLimit) return true;
+  }
+  return false;
+}
+
 function stripRulingLines(data,width,height,preserveShading=false) {
   // A thin rule has light pixels on both sides. Dark bands need their
   // background preserved so OCR can still read reversed (light) type.
@@ -1131,7 +1149,7 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
   const effectiveDeadline = Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, Date.now()+timeoutMs);
   const remaining = () => timeLeft(effectiveDeadline,timeoutMs);
   const run = async () => {
-    const {bitmap,dimensions,unruledBitmap} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs,reviewFieldsOnly});
+    const {bitmap,dimensions,alternateBitmap} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs,reviewFieldsOnly});
     let worker;
     const disposeWorker = () => {
       if (worker) terminateWorker(worker);
@@ -1149,13 +1167,13 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
         const parse = data => parseInvoiceText(layoutText(invoiceRows(data.tsv)) || data.text || '',
           {ocrConfidence:data.confidence});
         let parsed = parse(first);
-        // Sparse OCR is fast and preserves reversed text. A separate read
-        // without thin cell rules helps when the first read loses key labels.
-        if ((parsed.total.value==null || parsed.invoiceDate.value==null) && unruledBitmap && remaining()>2200) {
-          const alternate = await unruledBitmap();
+        // Try the alternate contrast treatment only if the first read
+        // appears to have lost a total or issue-date label.
+        if ((parsed.total.value==null || (parsed.invoiceDate.value==null && !/\b(?:date issued|invoice date|issue date)\s*:?\s+[a-z]{3,9}\s+\d{1,2},?\s+\d{4}\b/i.test(parsed.ocr.text))) && alternateBitmap && remaining()>2200) {
+          const alternate = await alternateBitmap();
           if (alternate) {
             try {
-              const candidate=parse(await recognize({tessedit_pageseg_mode:'11'},Math.min(2800,remaining()-200),alternate));
+              const candidate=parse(await recognize({tessedit_pageseg_mode:'11'},Math.min(4500,remaining()-200),alternate));
               const fields=['invoiceNumber','customerName','invoiceDate','dueDate','currency','total'];
               const compatible=fields.every(key=> parsed[key].value==null || candidate[key].value===parsed[key].value);
               if (compatible && fields.some(key=> parsed[key].value==null && candidate[key].value!=null)) parsed=candidate;
