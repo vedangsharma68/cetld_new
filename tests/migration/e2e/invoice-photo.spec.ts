@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { expect, test } from "@playwright/test";
 import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
+import { dollarInvoiceScreenshot } from "./dollar-invoice-fixture";
 import { ruledInvoiceScreenshot } from "./ruled-invoice-fixture";
 import { documentWithText } from "../../fixtures/invoice-document.mjs";
 
@@ -136,6 +137,17 @@ const examples = [
     customer: "PQR",
     viewport: { width: 834, height: 1194 },
   },
+  {
+    name: "dollar-screenshot",
+    extension: "png",
+    mimeType: "image/png",
+    bytes: dollarInvoiceScreenshot,
+    invoiceNumber: "0043",
+    amount: "907.50",
+    currency: "USD",
+    customer: "Example Customer",
+    viewport: { width: 1440, height: 900 },
+  },
 ];
 for (const example of examples) {
   test(`extracts correct ${example.name} fields, saves an exact draft and retains a private original`, async ({
@@ -149,6 +161,7 @@ for (const example of examples) {
       "Access-Control-Allow-Methods": "PUT, GET, OPTIONS",
       "Access-Control-Allow-Headers": "content-type, x-upsert",
     };
+    let rejectedUpload = false;
     const storage = createServer(async (incoming, response) => {
       const url = new URL(incoming.url ?? "", "http://127.0.0.1:54321");
       const match =
@@ -177,6 +190,11 @@ for (const example of examples) {
         endpoint === "/object/upload/sign" &&
         url.searchParams.get("token") === "synthetic-upload"
       ) {
+        if (example.name === "dollar-screenshot" && !rejectedUpload) {
+          rejectedUpload = true;
+          response.writeHead(503, permissions).end();
+          return;
+        }
         const chunks: Buffer[] = [];
         for await (const part of incoming) chunks.push(part);
         objects.set(path, {
@@ -301,10 +319,17 @@ for (const example of examples) {
       const ruled = example.name === "ruled-screenshot";
       const invoiceDate = page.getByLabel("Invoice date", { exact: true });
       const dueDate = page.getByLabel("Due date", { exact: true });
+      const dollar = example.name === "dollar-screenshot";
       await expect(invoiceDate).toHaveValue(
-        ruled ? "2024-07-05" : "2026-01-08",
+        dollar ? "2022-05-15" : ruled ? "2024-07-05" : "2026-01-08",
       );
-      await expect(dueDate).toHaveValue(ruled ? "" : "2026-02-08");
+      await expect(dueDate).toHaveValue(
+        dollar ? "2022-06-15" : ruled ? "" : "2026-02-08",
+      );
+      if (dollar)
+        await expect(
+          page.getByText("6 details found", { exact: true }),
+        ).toBeVisible();
       if (ruled) {
         await expect(
           page.getByText("4 details found", { exact: true }),
@@ -370,7 +395,55 @@ for (const example of examples) {
         .getByRole("row")
         .filter({ hasText: example.invoiceNumber });
       await expect(row).toContainText(`${example.currency} ${savedAmount}`);
+      if (example.name === "dollar-screenshot") {
+        await expect(
+          page
+            .getByRole("status")
+            .filter({
+              hasText:
+                "Draft 0043 was saved, but the original was not attached.",
+            }),
+        ).toBeVisible();
+        await expect(row).toContainText("Pending upload");
+        await row
+          .getByLabel("Original for 0043", { exact: true })
+          .setInputFiles(file);
+        await expect(
+          page.getByText(
+            "Draft 0043 was saved, but the original was not attached.",
+            { exact: false },
+          ),
+        ).toHaveCount(0);
+      }
       await expect(row).toContainText("Uploaded");
+      if (example.name === "dollar-screenshot") {
+        await page.getByRole("button", { name: "Toggle dark mode" }).click();
+        for (const width of [1440, 1024, 390]) {
+          await page.setViewportSize({ width, height: 900 });
+          const list = page.getByRole("region", {
+            name: "Invoice list",
+            exact: true,
+          });
+          await expect(
+            row.getByRole("button", { name: "Record payment", exact: true }),
+          ).toBeVisible();
+          await expect
+            .poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth))
+            .toBe(0);
+          await expect(
+            row.getByRole("button", {
+              name: "Correction history",
+              exact: true,
+            }),
+          ).toBeVisible();
+          if (width !== 1024)
+            await page
+              .getByRole("region", { name: "Invoice ledger", exact: true })
+              .screenshot({
+                path: evidencePath(`invoice-ledger-dark-${width}.png`),
+              });
+        }
+      }
       await row.getByRole("link", { name: example.invoiceNumber }).click();
       await expect(page).toHaveURL(/\/invoices\/[0-9a-f-]{36}$/);
       await expect(

@@ -146,7 +146,7 @@ function InvoiceBusiness({
       resetField("currency", { defaultValue: currency });
     }
   }, [workspaceId, currency, photo, resetField]);
-  const error = create.error ?? upload.error ?? download.error ?? issue.error;
+  const rowError = download.error ?? issue.error;
   const submitting = create.isPending || upload.isPending;
   useEffect(() => {
     function openFromHash() {
@@ -288,9 +288,9 @@ function InvoiceBusiness({
                 setPhoto(null);
                 try {
                   await upload.mutateAsync({ id: invoice.id, file: photo });
-                } catch {
+                } catch (error) {
                   setAttachmentNotice(
-                    `Draft ${invoice.invoiceNumber} was saved. Retry attaching the original from the invoice list.`,
+                    `Draft ${invoice.invoiceNumber} was saved, but the original was not attached. ${toUserMessage(error)} Use Attach original to retry.`,
                   );
                 }
               }
@@ -452,28 +452,35 @@ function InvoiceBusiness({
           </div>
         </form>
       </dialog>
-      {attachmentNotice && <p role="status">{attachmentNotice}</p>}
-      {error && (
-        <p role="alert" className="text-red-700">
-          {toUserMessage(error)}
-        </p>
-      )}
-      <section className="panel" aria-labelledby="invoice-ledger-heading">
+      <section
+        className="panel invoice-ledger-panel"
+        aria-labelledby="invoice-ledger-heading"
+      >
+        {attachmentNotice && (
+          <p className="notice ledger-feedback" role="status">
+            {attachmentNotice}
+          </p>
+        )}
+        {rowError && (
+          <p role="alert" className="error ledger-feedback">
+            {toUserMessage(rowError)}
+          </p>
+        )}
         <div className="panel-head">
           <div>
             <h2 id="invoice-ledger-heading">Invoice ledger</h2>
-            <p>View details · edit · record payment</p>
+            <p>Find an invoice or manage its payments and original file.</p>
           </div>
           <button
             type="button"
-            className="btn small"
+            className="btn ghost ledger-button"
             disabled={csv.isPending || !workspaceId}
             onClick={() => csv.mutate(filters)}
           >
             <LegacyIcon name="download" /> Export
           </button>
         </div>
-        <div className="search-row">
+        <div className="search-row invoice-ledger-toolbar">
           <label className="search">
             <LegacyIcon name="search" />
             <input
@@ -523,7 +530,7 @@ function InvoiceBusiness({
                   role="region"
                   aria-label="Invoice list"
                 >
-                  <table className="responsive-table invoice-table">
+                  <table className="responsive-table invoice-table invoice-ledger-table">
                     <thead>
                       <tr>
                         <th>Client / invoice</th>
@@ -542,10 +549,14 @@ function InvoiceBusiness({
                               className="invoice-open"
                               href={`/invoices/${row.id}`}
                             >
-                              {row.customerName && (
-                                <strong>{row.customerName}</strong>
+                              {row.customerName ? (
+                                <>
+                                  <strong>{row.customerName}</strong>
+                                  <small>{row.invoiceNumber}</small>
+                                </>
+                              ) : (
+                                <strong>{row.invoiceNumber}</strong>
                               )}
-                              <small>{row.invoiceNumber}</small>
                             </Link>
                           </td>
                           <td data-label="Due date">
@@ -581,110 +592,126 @@ function InvoiceBusiness({
                               ? "Uploaded"
                               : "Pending upload"}
                           </td>
-                          <td data-label="Actions" className="space-y-3">
-                            {row.status === "uploaded" ? (
-                              <button
-                                className="underline"
-                                onClick={async () => {
-                                  try {
-                                    const signed = await download.mutateAsync(
-                                      row.id,
-                                    );
-                                    window.open(
-                                      signed.url,
-                                      "_blank",
-                                      "noopener,noreferrer",
-                                    );
-                                  } catch {
-                                    /* Mutation error rendered above */
-                                  }
-                                }}
-                              >
-                                {row.mimeType === "application/pdf"
-                                  ? "Download PDF"
-                                  : "Download original"}
-                              </button>
-                            ) : (
-                              <label className="relative cursor-pointer underline">
-                                Attach original
-                                <input
-                                  aria-label={`Original for ${row.invoiceNumber}`}
-                                  className="sr-only"
-                                  type="file"
-                                  accept="application/pdf,image/jpeg,image/png,image/webp"
-                                  disabled={upload.isPending}
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (file)
-                                      upload.mutate({ id: row.id, file });
-                                  }}
-                                />
-                              </label>
-                            )}
-                            {businesses.find((b) => b.id === workspaceId)
-                              ?.canReadBusinessRecords && (
-                              <CorrectionHistory
-                                workspaceId={workspaceId}
-                                invoiceId={row.id}
-                              />
-                            )}
-                            {canManageLifecycle &&
-                              row.status === "uploaded" &&
-                              row.customerId &&
-                              !row.issuedAt &&
-                              !["void", "cancelled"].includes(
-                                row.financialStatus,
-                              ) && (
+                          <td
+                            data-label="Actions"
+                            className="ledger-actions-cell"
+                          >
+                            <div className="ledger-actions">
+                              {row.status === "uploaded" ? (
                                 <button
-                                  className="underline"
                                   type="button"
-                                  disabled={issue.isPending}
-                                  onClick={() => {
-                                    if (
-                                      window.confirm(
-                                        `Record that invoice ${row.invoiceNumber} was issued to its customer? This makes its status available to the customer.`,
-                                      )
-                                    )
-                                      issue.mutate(row.id);
+                                  className="btn ghost ledger-button"
+                                  onClick={async () => {
+                                    try {
+                                      const signed = await download.mutateAsync(
+                                        row.id,
+                                      );
+                                      window.open(
+                                        signed.url,
+                                        "_blank",
+                                        "noopener,noreferrer",
+                                      );
+                                    } catch {
+                                      /* Mutation error rendered above */
+                                    }
                                   }}
                                 >
-                                  Record issuance
+                                  {row.mimeType === "application/pdf"
+                                    ? "Download PDF"
+                                    : "Download original"}
                                 </button>
+                              ) : (
+                                <label className="btn ghost ledger-button ledger-attach relative cursor-pointer">
+                                  Attach original
+                                  <input
+                                    aria-label={`Original for ${row.invoiceNumber}`}
+                                    className="sr-only"
+                                    type="file"
+                                    accept="application/pdf,image/jpeg,image/png,image/webp"
+                                    disabled={upload.isPending}
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      e.target.value = "";
+                                      setAttachmentNotice("");
+                                      upload.mutate(
+                                        { id: row.id, file },
+                                        {
+                                          onError: (error) =>
+                                            setAttachmentNotice(
+                                              `Could not attach the original to ${row.invoiceNumber}. ${toUserMessage(error)}`,
+                                            ),
+                                        },
+                                      );
+                                    }}
+                                  />
+                                </label>
                               )}
-                            <PaymentForm
-                              id={row.id}
-                              invoiceNumber={row.invoiceNumber}
-                            />
-                            {canManageLifecycle && (
-                              <ReopeningForm
+                              {businesses.find((b) => b.id === workspaceId)
+                                ?.canReadBusinessRecords && (
+                                <CorrectionHistory
+                                  workspaceId={workspaceId}
+                                  invoiceId={row.id}
+                                />
+                              )}
+                              {canManageLifecycle &&
+                                row.status === "uploaded" &&
+                                row.customerId &&
+                                !row.issuedAt &&
+                                !["void", "cancelled"].includes(
+                                  row.financialStatus,
+                                ) && (
+                                  <button
+                                    className="btn ghost ledger-button"
+                                    type="button"
+                                    disabled={issue.isPending}
+                                    onClick={() => {
+                                      if (
+                                        window.confirm(
+                                          `Record that invoice ${row.invoiceNumber} was issued to its customer? This makes its status available to the customer.`,
+                                        )
+                                      )
+                                        issue.mutate(row.id);
+                                    }}
+                                  >
+                                    Record issuance
+                                  </button>
+                                )}
+                              <PaymentForm
                                 id={row.id}
                                 invoiceNumber={row.invoiceNumber}
-                                canReopen={
-                                  (row.amountPaid !== "0" &&
-                                    row.amountPaid !== "0.00") ||
-                                  row.financialStatus === "paid"
-                                }
                               />
-                            )}
-                            <LifecycleForm
-                              key={
-                                row.id +
-                                ":" +
-                                (lifecycle.data?.pending?.invoiceId === row.id
-                                  ? lifecycle.data.pending.id
-                                  : "none")
-                              }
-                              id={row.id}
-                              invoiceNumber={row.invoiceNumber}
-                              initialProposal={
-                                lifecycle.data?.pending?.invoiceId === row.id
-                                  ? lifecycle.data.pending
-                                  : null
-                              }
-                              onDeleted={() => {
-                                void lifecycle.refetch();
-                              }}
-                            />
+                              {canManageLifecycle && (
+                                <ReopeningForm
+                                  id={row.id}
+                                  invoiceNumber={row.invoiceNumber}
+                                  canReopen={
+                                    (row.amountPaid !== "0" &&
+                                      row.amountPaid !== "0.00") ||
+                                    row.financialStatus === "paid"
+                                  }
+                                />
+                              )}
+                              <LifecycleForm
+                                key={
+                                  row.id +
+                                  ":" +
+                                  (lifecycle.data?.pending?.invoiceId === row.id
+                                    ? lifecycle.data.pending.id
+                                    : "none")
+                                }
+                                id={row.id}
+                                invoiceNumber={row.invoiceNumber}
+                                initialProposal={
+                                  lifecycle.data?.pending?.invoiceId === row.id
+                                    ? lifecycle.data.pending
+                                    : null
+                                }
+                                onDeleted={() => {
+                                  void lifecycle.refetch();
+                                }}
+                              />
+                            </div>
                           </td>
                         </tr>
                       ))}

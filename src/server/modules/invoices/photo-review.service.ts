@@ -1,7 +1,8 @@
 import "server-only";
 import { extractInvoiceOffline } from "../../../../ai/extraction.mjs";
 import { preservePrintedMoney } from "../workers/printed-money";
-import { printedReviewTotal } from "./printed-review-total";
+import { printedReviewDates } from "./printed-review-dates";
+import { printedReviewAmount } from "./printed-review-total";
 import { renderInvoicePdf } from "./render-invoice-pdf";
 import { readInvoiceWithNemotron } from "./nemotron-invoice-reader";
 import {
@@ -125,14 +126,31 @@ export async function reviewInvoicePhoto(
       : null;
   }
   const ocr = facts.ocr;
-  const explicitTotal =
+  const imageText =
     facts.model === "tesseract.js-eng-offline" &&
     ocr &&
     typeof ocr === "object" &&
     "text" in ocr &&
     typeof ocr.text === "string"
-      ? printedReviewTotal(ocr.text)
-      : undefined;
+      ? ocr.text
+      : "";
+  const amountRead = printedReviewAmount(imageText);
+  const dates = printedReviewDates(imageText);
+  function reviewedDate(field: string, candidates: Set<string>) {
+    if (
+      Array.isArray(facts.conflictingFields) &&
+      facts.conflictingFields.includes(field)
+    )
+      return null;
+    const existing = value(field);
+    if (typeof existing === "string") candidates.add(existing);
+    return candidates.size === 1 ? [...candidates][0] : null;
+  }
+  const issueDate = reviewedDate("invoiceDate", dates.issueDates);
+  const dueDate = reviewedDate("dueDate", dates.dueDates);
+  const currencyConflicts =
+    Array.isArray(facts.conflictingFields) &&
+    facts.conflictingFields.includes("currency");
   return invoicePhotoReviewSchema.parse({
     invoiceNumber:
       invoicePhotoReviewSchema.shape.invoiceNumber.safeParse(
@@ -141,21 +159,25 @@ export async function reviewInvoicePhoto(
     amount:
       invoicePhotoReviewSchema.shape.amount.safeParse(
         String(
-          (explicitTotal === undefined ? value("total") : explicitTotal) ?? "",
+          (amountRead.amount === undefined
+            ? value("total")
+            : amountRead.amount) ?? "",
         ),
       ).data ?? null,
     currency:
-      invoicePhotoReviewSchema.shape.currency.safeParse(value("currency"))
-        .data ?? null,
+      invoicePhotoReviewSchema.shape.currency.safeParse(
+        value("currency") ?? (currencyConflicts ? null : amountRead.currency),
+      ).data ?? null,
     customerName:
       invoicePhotoReviewSchema.shape.customerName.safeParse(
         value("customerName"),
       ).data ?? null,
     issueDate:
-      invoicePhotoReviewSchema.shape.issueDate.safeParse(value("invoiceDate"))
-        .data ?? null,
-    dueDate:
-      invoicePhotoReviewSchema.shape.dueDate.safeParse(value("dueDate")).data ??
+      invoicePhotoReviewSchema.shape.issueDate.safeParse(issueDate).data ??
       null,
+    dueDate:
+      invoicePhotoReviewSchema.shape.dueDate.safeParse(
+        issueDate && dueDate && dueDate < issueDate ? null : dueDate,
+      ).data ?? null,
   });
 }

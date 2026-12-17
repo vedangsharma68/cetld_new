@@ -1094,3 +1094,101 @@
     min-height: 44px;
   }
 }
+
+:where(.legacy-ui) .invoice-ledger-panel {
+  container-type: inline-size;
+  color-scheme: light;
+}
+:where(.legacy-ui).dark .invoice-ledger-panel { color-scheme: dark; }
+:where(.legacy-ui) .invoice-ledger-toolbar {
+  gap: 14px;
+  padding: 14px 20px;
+}
+:where(.legacy-ui) .invoice-ledger-toolbar .search {
+  flex: 1;
+  max-width: 400px;
+  min-width: 0;
+}
+:where(.legacy-ui) .invoice-ledger-toolbar .filter { min-width: 112px; }
+:where(.legacy-ui) .invoice-ledger-panel .ledger-feedback { margin: 16px 20px 0; }
+:where(.legacy-ui) .invoice-ledger-table {
+  width: 100%;
+  min-width: 0;
+}
+:where(.legacy-ui) .invoice-ledger-table th:first-child { width: 22%; }
+:where(.legacy-ui) .invoice-ledger-table th:nth-child(2) { width: 13%; }
+:where(.legacy-ui) .invoice-ledger-table th:nth-child(3) { width: 13%; }
+:where(.legacy-ui) .invoice-ledger-table th:nth-child(4) { width: 15%; }
+:where(.legacy-ui) .invoice-ledger-table th:nth-child(5) { width: 11%; }
+:where(.legacy-ui) .invoice-ledger-table th:last-child { width: 26%; padding-inline: 16px; }
+:where(.legacy-ui) .invoice-ledger-table :is(th, td) { overflow-wrap: anywhere; }
+:where(.legacy-ui) .invoice-ledger-table .invoice-open strong { color: var(--ink); }
+:where(.legacy-ui) .invoice-ledger-table .invoice-open:hover strong { text-decoration: underline; }
+:where(.legacy-ui) .invoice-ledger-table .ledger-actions-cell { vertical-align: middle; }
+:where(.legacy-ui) .ledger-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  text-align: left;
+}
+:where(.legacy-ui) .ledger-actions > :is(div, section) { margin: 0; min-width: 0; }
+:where(.legacy-ui) .ledger-actions > :empty:not(button) { display: none; }
+:where(.legacy-ui) .ledger-actions > :has(> :is(form, section, div, [role="alert"], [role="status"])) {
+  grid-column: 1 / -1;
+}
+:where(.legacy-ui) .invoice-ledger-panel .ledger-button,
+:where(.legacy-ui) .ledger-actions > :is(div, section) > button:first-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: .78rem;
+  line-height: 1.25;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+  white-space: normal;
+}
+:where(.legacy-ui) .ledger-actions > :is(div, section) > button:first-child { width: 100%; }
+:where(.legacy-ui) .ledger-actions > div > button.text-red-700:first-child { color: #a52e2e; }
+:where(.legacy-ui).dark .ledger-actions > div > button.text-red-700:first-child { color: #ff9b8c; }
+:where(.legacy-ui) .invoice-ledger-panel .ledger-button:hover,
+:where(.legacy-ui) .ledger-actions > :is(div, section) > button:first-child:hover { background: var(--soft); }
+:where(.legacy-ui) .ledger-attach:focus-within { outline: 2px solid var(--mint); outline-offset: 2px; }
+:where(.legacy-ui) .ledger-actions :is(.bg-white, .bg-slate-50, .bg-amber-50) { background-color: var(--paper); }
+:where(.legacy-ui) .ledger-actions :is(.text-slate-600, dt) { color: var(--muted); }
+:where(.legacy-ui) .ledger-actions input:not([type="file"]) { color: var(--ink); border-color: var(--line); }
+@container (max-width: 880px) {
+  :where(.legacy-ui) .invoice-ledger-table { display: block; }
+  :where(.legacy-ui) .invoice-ledger-table thead { display: none; }
+  :where(.legacy-ui) .invoice-ledger-table tbody { display: grid; gap: 12px; padding: 12px; }
+  :where(.legacy-ui) .invoice-ledger-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--white);
+  }
+  :where(.legacy-ui) .invoice-ledger-table td { display: block; padding: 0; border: 0; min-width: 0; text-align: left; }
+  :where(.legacy-ui) .invoice-ledger-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 6px;
+    color: var(--muted);
+    font-size: .68rem;
+    font-weight: 600;
+  }
+  :where(.legacy-ui) .invoice-ledger-table td[data-label="Status"] { grid-column: 1; grid-row: 3; }
+  :where(.legacy-ui) .invoice-ledger-table td[data-label="Original"] { grid-column: 2; grid-row: 3; }
+  :where(.legacy-ui) .invoice-ledger-table td:is(:first-child, .ledger-actions-cell) { grid-column: 1 / -1; }
+  :where(.legacy-ui) .invoice-ledger-table .ledger-actions-cell { border-top: 1px solid var(--line); padding-top: 12px; }
+  :where(.legacy-ui) .invoice-ledger-panel .ledger-button,
+  :where(.legacy-ui) .ledger-actions > :is(div, section) > button:first-child { min-height: 44px; }
+}
