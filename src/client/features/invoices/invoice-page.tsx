@@ -223,6 +223,7 @@ function InvoiceBusiness({
       </label>
       <dialog
         id="dialog"
+        className="new-invoice-dialog"
         ref={draftDialog}
         aria-labelledby="new-invoice-title"
         onCancel={(event) => {

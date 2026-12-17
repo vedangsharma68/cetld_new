@@ -54,7 +54,7 @@ export function SettingsPage() {
   }, []);
   return (
     <>
-      <div className="page-intro">
+      <div className="page-intro settings-intro">
         <div>
           <h1>Settings</h1>
           <p>Your business, your preferences.</p>
@@ -66,29 +66,29 @@ export function SettingsPage() {
           <div className="settings-branch-children">
             <a href="#profile">
               <LegacyIcon name="profile" />
-              Profile
+              <span>Profile</span>
             </a>
             <a href="#follow-up-preferences">
               <LegacyIcon name="clock" />
-              Follow-up
+              <span>Follow-up</span>
             </a>
             <a href="#owner-whatsapp">
               <LegacyIcon name="chat" />
-              WhatsApp &amp; assistant
+              <span>WhatsApp &amp; assistant</span>
             </a>
             {workspace?.canReadBusinessRecords && (
               <a href="#business-records">
                 <LegacyIcon name="records" />
-                Business records
+                <span>Business records</span>
               </a>
             )}
             <a href="#preferences">
               <LegacyIcon name="sliders" />
-              Preferences
+              <span>Preferences</span>
             </a>
             <a href="#account">
               <LegacyIcon name="shield" />
-              Account
+              <span>Account</span>
             </a>
           </div>
         </nav>
@@ -175,15 +175,15 @@ export function SettingsPage() {
               <SignOutButton redirectUrl="/">
                 <button
                   type="button"
-                  className="btn ghost wide"
+                  className="btn ghost"
                   onClick={() => queryClient.clear()}
                 >
                   <LegacyIcon name="logout" /> Sign out
                 </button>
               </SignOutButton>
-              <small>
+              <p className="settings-hint mt-3">
                 Invoices stay private to your business after sign-out.
-              </small>
+              </p>
             </div>
           </section>
         </div>
@@ -238,17 +238,17 @@ function SettingsBusiness({
               ) : view.settings ? (
                 <dl className="space-y-3">
                   <div>
-                    <dt className="text-sm text-slate-600">Business name</dt>
+                    <dt className="text-sm muted">Business name</dt>
                     <dd className="break-words">
                       {view.settings.businessName ?? "Not set"}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-sm text-slate-600">Default currency</dt>
+                    <dt className="text-sm muted">Default currency</dt>
                     <dd>{view.settings.defaultCurrency}</dd>
                   </div>
                   <div>
-                    <dt className="text-sm text-slate-600">Default timezone</dt>
+                    <dt className="text-sm muted">Default timezone</dt>
                     <dd className="break-words">
                       {view.settings.defaultTimezone}
                     </dd>
@@ -266,13 +266,13 @@ function SettingsBusiness({
               {view.aiSettings ? (
                 <dl className="space-y-3">
                   <div>
-                    <dt className="text-sm text-slate-600">Primary model</dt>
+                    <dt className="text-sm muted">Primary model</dt>
                     <dd className="break-words">
                       {view.aiSettings.primaryModel}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-sm text-slate-600">Fallback model</dt>
+                    <dt className="text-sm muted">Fallback model</dt>
                     <dd className="break-words">
                       {view.aiSettings.fallbackModel ?? "None"}
                     </dd>
@@ -283,7 +283,7 @@ function SettingsBusiness({
               )}
             </section>
             {!view.canEdit && (
-              <p className="text-sm text-slate-600">
+              <p className="text-sm muted">
                 Business settings are read-only for your role.
               </p>
             )}

@@ -184,7 +184,10 @@ function FollowUpForm({
       );
   }
   return (
-    <form className="panel-body settings-fields" onSubmit={submit}>
+    <form
+      className="panel-body settings-fields follow-up-form"
+      onSubmit={submit}
+    >
       {!value && (
         <p className="notice">
           Review and save the suggested defaults to replace the imported
@@ -365,19 +368,21 @@ function FollowUpForm({
           />
         </label>
       </fieldset>
-      {feedback.error && (
-        <div className="error" role="alert">
-          {feedback.error}
-        </div>
-      )}
-      {feedback.status && <p role="status">{feedback.status}</p>}
-      <button
-        className="btn primary"
-        type="submit"
-        disabled={feedback.pending || !businessNamed}
-      >
-        Save follow-up preferences
-      </button>
+      <div className="settings-form-actions">
+        {feedback.error && (
+          <div className="error" role="alert">
+            {feedback.error}
+          </div>
+        )}
+        {feedback.status && <p role="status">{feedback.status}</p>}
+        <button
+          className="btn primary"
+          type="submit"
+          disabled={feedback.pending || !businessNamed}
+        >
+          Save follow-up preferences
+        </button>
+      </div>
     </form>
   );
 }
