@@ -980,3 +980,41 @@
   :where(.legacy-ui) .invoice-entry-form .dialog-body { padding-inline: 12px; }
   :where(.legacy-ui) .invoice-entry-form .form-section { padding: 12px; }
 }
+
+:where(.legacy-ui) .invoice-details-section {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+:where(.legacy-ui) :is(.invoice-detail-values, .invoice-detail-dates) {
+  display: grid;
+  grid-column: 1 / -1;
+  align-items: start;
+  gap: 16px;
+}
+:where(.legacy-ui) .invoice-detail-values {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(6rem, .75fr);
+}
+:where(.legacy-ui) .invoice-detail-dates {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+:where(.legacy-ui) .invoice-details-section :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background-color: var(--white);
+  color: var(--ink);
+}
+:where(.legacy-ui) .invoice-details-section select { padding: 9px 32px 9px 12px; }
+:where(.legacy-ui) .invoice-details-section input::-webkit-date-and-time-value { text-align: start; }
+@media (max-width: 560px) {
+  :where(.legacy-ui) .invoice-detail-values {
+    grid-template-columns: minmax(0, 1fr) minmax(6rem, .65fr);
+    gap: 12px;
+  }
+  :where(.legacy-ui) .invoice-reference-field { grid-column: 1 / -1; }
+  :where(.legacy-ui) .invoice-detail-dates { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}

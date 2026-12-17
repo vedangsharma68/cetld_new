@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { expect, test } from "@playwright/test";
 import { fixtureSession, signInFixture } from "./clerk-session";
 import { evidencePath } from "./evidence";
+import { ruledInvoiceScreenshot } from "./ruled-invoice-fixture";
 import { documentWithText } from "../../fixtures/invoice-document.mjs";
 
 const workspace = "22222222-2222-4222-8222-222222222222";
@@ -123,6 +124,17 @@ const examples = [
     currency: "INR",
     customer: "Scan Example Customer",
     viewport: { width: 320, height: 664 },
+  },
+  {
+    name: "ruled-screenshot",
+    extension: "png",
+    mimeType: "image/png",
+    bytes: ruledInvoiceScreenshot,
+    invoiceNumber: "1234",
+    amount: "11800.00",
+    currency: "INR",
+    customer: "PQR",
+    viewport: { width: 834, height: 1194 },
   },
 ];
 for (const example of examples) {
@@ -286,12 +298,32 @@ for (const example of examples) {
       await expect(page.getByLabel("Currency", { exact: true })).toHaveValue(
         example.currency,
       );
-      await expect(
-        page.getByLabel("Invoice date", { exact: true }),
-      ).toHaveValue("2026-01-08");
-      await expect(page.getByLabel("Due date", { exact: true })).toHaveValue(
-        "2026-02-08",
+      const ruled = example.name === "ruled-screenshot";
+      const invoiceDate = page.getByLabel("Invoice date", { exact: true });
+      const dueDate = page.getByLabel("Due date", { exact: true });
+      await expect(invoiceDate).toHaveValue(
+        ruled ? "2024-07-05" : "2026-01-08",
       );
+      await expect(dueDate).toHaveValue(ruled ? "" : "2026-02-08");
+      if (ruled) {
+        await expect(
+          page.getByText("4 details found", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Currency wasn’t read.", { exact: false }),
+        ).toBeVisible();
+        const [issued, due, totalField] = await Promise.all([
+          invoiceDate.boundingBox(),
+          dueDate.boundingBox(),
+          amount.boundingBox(),
+        ]);
+        expect(issued).not.toBeNull();
+        expect(due).not.toBeNull();
+        expect(issued!.x + issued!.width).toBeLessThan(due!.x);
+        expect(totalField).not.toBeNull();
+        expect(issued!.y).toBeGreaterThan(totalField!.y + totalField!.height);
+        expect(totalField!.width).toBeGreaterThan(150);
+      }
       await expect(
         page.getByText("Verify the suggested fields", { exact: false }),
       ).toBeVisible();
@@ -304,7 +336,7 @@ for (const example of examples) {
       await page.locator("#new-invoice").screenshot({
         path: evidencePath(`invoice-upload-${example.name}.png`),
       });
-      await page.getByRole("region", { name: "The essentials" }).screenshot({
+      await page.getByRole("region", { name: "Invoice details" }).screenshot({
         path: evidencePath(`invoice-upload-${example.name}-details.png`),
       });
       await page
@@ -327,10 +359,10 @@ for (const example of examples) {
       ).toBeVisible();
       await expect(page.getByText(file.name, { exact: true })).toBeVisible();
       const savedAmount =
-        example.extension === "png"
+        example.name === "png"
           ? "9007199254740993.01"
           : Number(example.amount).toFixed(2);
-      if (example.extension === "png") await amount.fill(savedAmount);
+      if (example.name === "png") await amount.fill(savedAmount);
       await page
         .getByRole("button", { name: "Add invoice", exact: true })
         .click();

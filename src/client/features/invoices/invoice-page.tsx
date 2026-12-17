@@ -351,12 +351,11 @@ function InvoiceBusiness({
               />
             </section>
             <section
-              className="form-section"
+              className="form-section invoice-details-section"
               aria-labelledby="invoice-basics-title"
             >
               <div className="section-heading">
-                <span className="section-kicker">Invoice details</span>
-                <h3 id="invoice-basics-title">The essentials</h3>
+                <h3 id="invoice-basics-title">Invoice details</h3>
               </div>
               <InvoiceCustomerField
                 key={workspaceId + "-customer"}
@@ -371,50 +370,61 @@ function InvoiceBusiness({
                 }
                 error={form.formState.errors.customerId?.message}
               />
-              <FormField
-                label="Invoice number"
-                {...form.register("invoiceNumber")}
-                error={form.formState.errors.invoiceNumber?.message}
-              />
-              <FormField
-                label="Amount"
-                required
-                inputMode="decimal"
-                {...form.register("amount")}
-                error={form.formState.errors.amount?.message}
-              />
-              <label>
-                Currency{" "}
-                <span aria-hidden="true" className="text-red-600">
-                  *
-                </span>
-                <select
-                  aria-label="Currency"
+              <div className="invoice-detail-values">
+                <div className="invoice-reference-field">
+                  <FormField
+                    label="Invoice number"
+                    {...form.register("invoiceNumber")}
+                    error={form.formState.errors.invoiceNumber?.message}
+                  />
+                </div>
+                <FormField
+                  label="Amount"
                   required
-                  className="mt-2 w-full rounded border p-3"
-                  {...form.register("currency")}
-                >
-                  {createInvoiceSchema.shape.currency.options.map((c) => (
-                    <option key={c}>{c}</option>
-                  ))}
-                </select>
-              </label>
-              <FormField
-                label="Invoice date"
-                type="date"
-                {...form.register("issueDate", {
-                  setValueAs: (value) => value || null,
-                })}
-                error={form.formState.errors.issueDate?.message}
-              />
-              <FormField
-                label="Due date"
-                type="date"
-                {...form.register("dueDate", {
-                  setValueAs: (value) => value || null,
-                })}
-                error={form.formState.errors.dueDate?.message}
-              />
+                  inputMode="decimal"
+                  {...form.register("amount")}
+                  error={form.formState.errors.amount?.message}
+                />
+                <div className="space-y-2">
+                  <label
+                    htmlFor="invoice-currency"
+                    className="block text-sm font-medium"
+                  >
+                    Currency{" "}
+                    <span aria-hidden="true" className="text-red-600">
+                      *
+                    </span>
+                  </label>
+                  <select
+                    id="invoice-currency"
+                    aria-label="Currency"
+                    required
+                    {...form.register("currency")}
+                  >
+                    {createInvoiceSchema.shape.currency.options.map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="invoice-detail-dates">
+                <FormField
+                  label="Invoice date"
+                  type="date"
+                  {...form.register("issueDate", {
+                    setValueAs: (value) => value || null,
+                  })}
+                  error={form.formState.errors.issueDate?.message}
+                />
+                <FormField
+                  label="Due date"
+                  type="date"
+                  {...form.register("dueDate", {
+                    setValueAs: (value) => value || null,
+                  })}
+                  error={form.formState.errors.dueDate?.message}
+                />
+              </div>
             </section>
             {create.error && <p role="alert">{toUserMessage(create.error)}</p>}
           </div>

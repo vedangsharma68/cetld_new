@@ -34,6 +34,7 @@ export function InvoicePhotoField({
   const [error, setError] = useState("");
   const [selectionError, setSelectionError] = useState("");
   const [reading, setReading] = useState(false);
+  const [readingStopped, setReadingStopped] = useState(false);
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(
@@ -46,6 +47,7 @@ export function InvoicePhotoField({
   async function readFile(file: File) {
     const controller = new AbortController();
     active.current = controller;
+    setReadingStopped(false);
     setReading(true);
     onReading(true);
     setError("");
@@ -83,6 +85,7 @@ export function InvoicePhotoField({
     active.current?.abort();
     active.current = null;
     setReading(false);
+    setReadingStopped(false);
     onReading(false);
     setReview(null);
     setError("");
@@ -93,8 +96,9 @@ export function InvoicePhotoField({
   }
 
   const isPdf = photo?.type === "application/pdf";
-  const hasSuggestions =
-    review && Object.values(review).some((value) => value !== null);
+  const filled = review
+    ? Object.values(review).filter((value) => value !== null).length
+    : 0;
 
   return (
     <fieldset
@@ -220,26 +224,48 @@ export function InvoicePhotoField({
             <strong>Reading invoice…</strong>
             <small>You can keep editing while it reads.</small>
           </span>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => {
+              active.current?.abort();
+              active.current = null;
+              setReading(false);
+              onReading(false);
+              setReadingStopped(true);
+            }}
+          >
+            Stop reading
+          </button>
         </div>
+      )}
+      {photo && readingStopped && (
+        <p className="invoice-upload-help" role="status">
+          Reading stopped. Enter the details manually.
+        </p>
       )}
       {photo && review && (
         <div className="invoice-upload-status" role="status">
-          <LegacyIcon name={hasSuggestions ? "check" : "info"} />
+          <LegacyIcon name={filled >= 3 ? "check" : "info"} />
           <span>
             <strong>
-              {hasSuggestions
-                ? "Details ready to review"
+              {filled
+                ? `${filled} ${filled === 1 ? "detail found" : "details found"}`
                 : "Enter the details manually"}
             </strong>
             <small>
-              {hasSuggestions
+              {filled
                 ? "Verify the suggested fields against the original before saving."
                 : "No fields could be read from this file."}
             </small>
-            {hasSuggestions &&
-              (review.amount === null || review.currency === null) && (
-                <small>Check the amount and currency on the original.</small>
-              )}
+            {review.amount === null && (
+              <small>Enter the total from the original.</small>
+            )}
+            {review.currency === null && (
+              <small>
+                Currency wasn’t read. Confirm the selected currency.
+              </small>
+            )}
           </span>
         </div>
       )}
