@@ -12,6 +12,7 @@ test("overview creates an exact draft in the selected business and protects othe
   page,
   request,
 }) => {
+  test.setTimeout(60_000);
   await signInFixture(page, "user_fixture_invoice_overview");
   const overview = (id: string) =>
     page.request.get("/api/v1/invoices/overview?workspaceId=" + id);
@@ -104,10 +105,19 @@ test("overview creates an exact draft in the selected business and protects othe
   ).toBeVisible();
   const ledgerSearch = page.getByRole("textbox", { name: "Search invoices" });
   const ledgerStatus = page.getByLabel("Filter invoice status");
+  const baseline = page.getByText("INVOICE-TEST-BASELINE", { exact: true });
+  await expect(baseline).toBeVisible();
+  const searched = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      isLedgerList(url) &&
+      url.searchParams.get("search") === "DEMO-0001"
+    );
+  });
   await ledgerSearch.fill("DEMO-0001");
-  await expect(
-    page.getByText("INVOICE-TEST-BASELINE", { exact: true }),
-  ).toHaveCount(0);
+  expect((await searched).status()).toBe(200);
+  await expect(baseline).toHaveCount(0);
   await ledgerStatus.selectOption("paid");
   await expect(
     page.getByRole("heading", { name: "No matching invoices" }),

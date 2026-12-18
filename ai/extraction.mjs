@@ -396,7 +396,7 @@ export async function extractInvoiceOffline({bytes, mimeType, signal, deadlineAt
       : localFacts;
   } else {
     result = await imageExtractor({bytes:source.bytes, mimeType:source.detected, signal, deadlineAt,
-      ...(imageReview ? {reviewFieldsOnly:true,timeoutMs:8_000} : {})});
+      ...(imageReview ? {reviewFieldsOnly:true,timeoutMs:12_000} : {})});
     text = result?.ocr?.text || '';
   }
   active();

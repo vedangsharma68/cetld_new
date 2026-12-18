@@ -6,6 +6,8 @@ import {
   AssistantDraftReview,
 } from "./assistant-draft-review";
 import { useEffect, useRef, useState } from "react";
+import { ErrorState } from "@/client/components/common/error-state";
+import { LoadingSkeleton } from "@/client/components/common/loading-skeleton";
 import { QueryBoundary } from "@/client/components/common/query-boundary";
 import { LegacyIcon } from "@/client/features/legacy-ui/legacy-icon";
 import { toUserMessage } from "@/client/lib/errors";
@@ -27,14 +29,11 @@ const suggestions = [
     label: "Today’s priorities",
     key: "priorities",
   },
-  { prompt: "Which invoices are most overdue?", label: "Overdue invoices" },
-  { prompt: "Who owes us the most?", label: "Top balances" },
   {
     prompt: assistantPrompts.monthly_collections,
     label: "Monthly collections",
     key: "monthly_collections",
   },
-  { prompt: "What should I follow up on next?", label: "Next follow-up" },
 ] as const;
 const promptByText = new Map(
   Object.entries(assistantPrompts).map(([key, label]) => [
@@ -118,12 +117,28 @@ function AssistantThread({
   const hasPendingDraft = proposals.data?.some(
     (item) => item.state === "pending",
   );
+  const canAsk = Boolean(workspaceId) && !history.isError;
   const canPlan =
     modelDraftsAvailable && proposals.isSuccess && !hasPendingDraft;
+  const items = [
+    ...(history.data ?? []).map((entry) => ({
+      kind: "summary" as const,
+      entry,
+    })),
+    ...(proposals.data ?? []).map((entry) => ({
+      kind: "review" as const,
+      entry,
+    })),
+  ].sort(
+    (a, b) =>
+      a.entry.createdAt.localeCompare(b.entry.createdAt) ||
+      a.entry.id.localeCompare(b.entry.id),
+  );
   const busy = ask.isPending || plan.isPending;
   const typedPrompt = promptByText.get(
     message.trim().toLowerCase().replace(/[.?]$/, ""),
   );
+  const canSend = Boolean(typedPrompt ? canAsk : canPlan && planText);
   const run = (prompt: AssistantInsightInput["prompt"]) => {
     plan.reset();
     ask.mutate(
@@ -174,82 +189,72 @@ function AssistantThread({
         aria-busy={busy}
       >
         {workspaceId ? (
-          <QueryBoundary query={history}>
-            {(entries) => (
-              <QueryBoundary query={proposals}>
-                {(reviews) => {
-                  const items = [
-                    ...entries.map((entry) => ({
-                      kind: "summary" as const,
-                      entry,
-                    })),
-                    ...reviews.map((entry) => ({
-                      kind: "review" as const,
-                      entry,
-                    })),
-                  ].sort(
-                    (a, b) =>
-                      a.entry.createdAt.localeCompare(b.entry.createdAt) ||
-                      a.entry.id.localeCompare(b.entry.id),
-                  );
-                  return items.length ? (
-                    items.map(({ kind, entry }) =>
-                      kind === "review" ? (
-                        <AssistantDraftReview
-                          key={entry.id}
-                          workspaceId={workspaceId}
-                          proposal={entry}
-                        />
-                      ) : (
-                        <div key={entry.id}>
-                          <article className="assistant-message user">
-                            <div className="assistant-message-label">You</div>
-                            <div className="assistant-bubble">
-                              {assistantPrompts[entry.prompt]}
-                            </div>
-                          </article>
-                          <article className="assistant-message assistant">
-                            <div className="assistant-message-label">Cetld</div>
-                            <div className="assistant-bubble">
-                              {entry.answer.split("\n").map((line, index) => (
-                                <p key={index}>{line}</p>
-                              ))}
-                            </div>
-                          </article>
-                        </div>
-                      ),
-                    )
-                  ) : (
-                    <div className="assistant-empty">
-                      <span className="assistant-mark">
-                        <LegacyIcon name="assistant" />
-                      </span>
-                      <h1>What needs attention?</h1>
-                      <p>
-                        Answers from your invoices, payments &amp; customers.
-                      </p>
-                      <div className="assistant-suggestions">
-                        {suggestions.map((item) => (
-                          <button
-                            type="button"
-                            key={item.prompt}
-                            aria-label={item.prompt}
-                            disabled={!("key" in item) || busy}
-                            onClick={() => {
-                              if ("key" in item) run(item.key);
-                            }}
-                          >
-                            <span>{item.label}</span>
-                            <LegacyIcon name="arrow" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                }}
-              </QueryBoundary>
+          <>
+            {history.isError && (
+              <ErrorState
+                title="Ledger summaries unavailable"
+                message="We couldn’t load your Assistant history."
+                onRetry={() => void history.refetch()}
+              />
             )}
-          </QueryBoundary>
+            {proposals.isError && (
+              <ErrorState
+                title="Invoice drafts unavailable"
+                message="We couldn’t load drafts for this business."
+                onRetry={() => void proposals.refetch()}
+              />
+            )}
+            {(history.isPending || proposals.isPending) && <LoadingSkeleton />}
+            {items.map(({ kind, entry }) =>
+              kind === "review" ? (
+                <AssistantDraftReview
+                  key={entry.id}
+                  workspaceId={workspaceId}
+                  proposal={entry}
+                />
+              ) : (
+                <div key={entry.id}>
+                  <article className="assistant-message user">
+                    <div className="assistant-message-label">You</div>
+                    <div className="assistant-bubble">
+                      {assistantPrompts[entry.prompt]}
+                    </div>
+                  </article>
+                  <article className="assistant-message assistant">
+                    <div className="assistant-message-label">Cetld</div>
+                    <div className="assistant-bubble">
+                      {entry.answer.split("\n").map((line, index) => (
+                        <p key={index}>{line}</p>
+                      ))}
+                    </div>
+                  </article>
+                </div>
+              ),
+            )}
+            {!items.length && history.isSuccess && (
+              <div className="assistant-empty">
+                <span className="assistant-mark">
+                  <LegacyIcon name="assistant" />
+                </span>
+                <h1>What needs attention?</h1>
+                <p>Answers from your invoices, payments &amp; customers.</p>
+                <div className="assistant-suggestions">
+                  {suggestions.map(({ key, prompt, label }) => (
+                    <button
+                      type="button"
+                      key={key}
+                      aria-label={prompt}
+                      disabled={busy}
+                      onClick={() => run(key)}
+                    >
+                      <span>{label}</span>
+                      <LegacyIcon name="arrow" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         ) : (
           <p className="assistant-empty">
             Choose a business you own to access Assistant history.
@@ -257,7 +262,7 @@ function AssistantThread({
         )}
       </div>
       <div className="assistant-compose-wrap">
-        {workspaceId && proposals.data && (
+        {workspaceId && proposals.isSuccess && (
           <AssistantDraftComposer
             workspaceId={workspaceId}
             pending={Boolean(hasPendingDraft) || plan.isPending}
@@ -277,7 +282,7 @@ function AssistantThread({
           className="assistant-composer"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!workspaceId || busy) return;
+            if (!canSend || busy) return;
             if (typedPrompt) run(typedPrompt);
             else if (canPlan && planText) planDraft();
           }}
@@ -305,10 +310,11 @@ function AssistantThread({
             placeholder={
               modelDraftsAvailable
                 ? "Prepare an invoice draft for INR 500.00…"
-                : "Ask Cetld…"
+                : "Ask what needs your attention today…"
             }
             value={message}
-            disabled={!workspaceId || busy}
+            disabled={(!canAsk && !canPlan) || busy}
+            aria-describedby="assistant-compose-note"
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={(event) => {
               if (
@@ -325,17 +331,18 @@ function AssistantThread({
             type="submit"
             className="assistant-send"
             aria-label="Send message"
-            disabled={
-              !workspaceId || busy || (!typedPrompt && !(canPlan && planText))
-            }
+            disabled={busy || !canSend}
           >
             <LegacyIcon name="arrow" />
           </button>
         </form>
-        <div className="assistant-compose-note">
-          {modelDraftsAvailable
+        <div className="assistant-compose-note" id="assistant-compose-note">
+          {canPlan
             ? "Draft requests are sent to OpenRouter. Review and confirm the draft before it is saved."
-            : "Ledger summaries and manual draft review are available."}
+            : hasPendingDraft
+              ? "Confirm or cancel the current draft to prepare another."
+              : canAsk &&
+                "Try “What needs my attention today?” or “Summarize collections this month.”"}
         </div>
       </div>
     </section>

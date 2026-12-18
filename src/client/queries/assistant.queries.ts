@@ -8,6 +8,7 @@ export function useAssistantHistory(workspaceId: string) {
     queryKey: qk.assistant(workspaceId),
     queryFn: () => assistantApi.list(workspaceId),
     enabled: Boolean(workspaceId),
+    meta: { inlineError: true },
   });
 }
 export function useAskAssistant() {
@@ -24,6 +25,7 @@ export function useAssistantProposals(workspaceId: string) {
     queryKey: qk.assistantProposals(workspaceId),
     queryFn: () => assistantApi.proposals(workspaceId),
     enabled: Boolean(workspaceId),
+    meta: { inlineError: true },
   });
 }
 export function useAssistantProposalAction() {

@@ -899,22 +899,60 @@ async function preprocessImage(bytes, preprocessor, {signal, deadlineAt, timeout
   try {
     const normalized = image.autoOrient().resize(Math.max(1, Math.floor(width*scale)),Math.max(1, Math.floor(height*scale)),{kernel:'lanczos3'})
       .flatten({background:'#fff'}).grayscale().normalize();
-    // The web form needs a handful of fields. Sparse OCR on the original
-    // contrast keeps white text in shaded header and total cells intact.
-    if (reviewFieldsOnly) return {bitmap:await boundedOcr(() => normalized.png().toBuffer(),
-      timeLeft(deadlineAt, timeoutMs),destroy,signal)};
-    const {data,info} = await boundedOcr(() => normalized.sharpen().toColourspace('b-w').raw().toBuffer({resolveWithObject:true}),
-    timeLeft(deadlineAt,timeoutMs),destroy,signal);
-    const pixels=stripRulingLines(data,info.width,info.height);
-    const bitmap = await boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
+    const {data,info} = await boundedOcr(() => (reviewFieldsOnly ? normalized : normalized.sharpen())
+      .toColourspace('b-w').raw().toBuffer({resolveWithObject:true}), timeLeft(deadlineAt,timeoutMs),destroy,signal);
+    const encode = pixels => boundedOcr(() => sharp(pixels,{raw:{width:info.width,height:info.height,channels:1}}).png().toBuffer(),
       timeLeft(deadlineAt,timeoutMs),null,signal);
-    return {bitmap,dimensions:info};
+    if (reviewFieldsOnly) {
+      const clean=stripRulingLines(data,info.width,info.height,true);
+      const keepContrast=hasDarkBand(data,info.width,info.height);
+      const first=keepContrast ? data : clean;
+      const second=keepContrast ? clean : data;
+      return {
+        bitmap: await encode(first),
+        async alternateBitmap() {
+          return second===first || second.equals(first) ? null : encode(second);
+        },
+      };
+    }
+    return {bitmap:await encode(stripRulingLines(data,info.width,info.height)),dimensions:info};
   } finally { image.destroy(); }
 }
 
 // Long straight rules can cause page segmentation to skip an entire header.
 // Remove only sustained dark runs, leaving short character strokes intact.
-function stripRulingLines(data,width,height) {
+function hasDarkBand(data,width,height) {
+  const runLimit=Math.floor(width*.35);
+  const bandLimit=Math.max(6,Math.ceil(height*.005));
+  let consecutiveRows=0;
+  for (let y=0;y<height;y++) {
+    let run=0;
+    for (let x=0;x<width && run<runLimit;x++) run=data[y*width+x]<150 ? run+1 : 0;
+    consecutiveRows=run>=runLimit ? consecutiveRows+1 : 0;
+    if (consecutiveRows>=bandLimit) return true;
+  }
+  return false;
+}
+
+function stripRulingLines(data,width,height,preserveShading=false) {
+  // A thin rule has light pixels on both sides. Dark bands need their
+  // background preserved so OCR can still read reversed (light) type.
+  const lightSides=(line,start,end,vertical) => {
+    const limit=vertical ? width : height;
+    const step=vertical ? width : 1;
+    const distance=Math.max(4,Math.ceil(Math.max(width,height)*.003));
+    let samples=0;
+    let darkBefore=0;
+    let darkAfter=0;
+    const stride=Math.max(1,Math.floor((end-start)/40));
+    for (let i=start;i<end;i+=stride) {
+      samples++;
+      const offset=vertical ? i*width : i;
+      if (line>=distance && data[offset+(line-distance)*step]<150) darkBefore++;
+      if (line+distance<limit && data[offset+(line+distance)*step]<150) darkAfter++;
+    }
+    return darkBefore*4 < samples && darkAfter*4 < samples;
+  };
   // A full-width rule distinguishes a ruled table from large typography.
   // Do not touch vertical strokes on unruled letters or invoice numbers.
   let ruled=false;
@@ -937,7 +975,7 @@ function stripRulingLines(data,width,height) {
       const step=vertical?width:1, offset=vertical?line:line*width;
       for (let index=0;index<=length;index++) {
         if (index<length && data[offset+index*step]<150) continue;
-        if (index-start>=cutoff) for (let position=start;position<index;position++) clean[offset+position*step]=255;
+        if (index-start>=cutoff && (!preserveShading || lightSides(line,start,index,vertical))) for (let position=start;position<index;position++) clean[offset+position*step]=255;
         start=index+1;
       }
     }
@@ -1111,7 +1149,7 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
   const effectiveDeadline = Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, Date.now()+timeoutMs);
   const remaining = () => timeLeft(effectiveDeadline,timeoutMs);
   const run = async () => {
-    const {bitmap,dimensions} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs,reviewFieldsOnly});
+    const {bitmap,dimensions,alternateBitmap} = await preprocessImage(data, preprocessor, {signal, deadlineAt:effectiveDeadline,timeoutMs,reviewFieldsOnly});
     let worker;
     const disposeWorker = () => {
       if (worker) terminateWorker(worker);
@@ -1119,16 +1157,32 @@ export async function extractInvoiceFromImage({bytes, mimeType, workerFactory, p
     };
     try {
       worker = await getWorker(workerFactory,remaining(),signal);
-      const recognize = async (options,limit=Infinity) => {
-        const result = await boundedOcr(() => worker.recognize(bitmap,options,{text:true,tsv:true}),
+      const recognize = async (options,limit=Infinity,source=bitmap) => {
+        const result = await boundedOcr(() => worker.recognize(source,options,{text:true,tsv:true}),
           Math.min(limit,remaining()),disposeWorker,signal);
         return result?.data ?? {};
       };
       const first = await recognize(workerFactory ? undefined : {tessedit_pageseg_mode:reviewFieldsOnly ? '11' : '6'});
       if (reviewFieldsOnly) {
-        const text = layoutText(invoiceRows(first.tsv)) || first.text || '';
-        const parsed = parseInvoiceText(text,{ocrConfidence:first.confidence});
-        if (!workerFactory) {
+        const parse = data => parseInvoiceText(layoutText(invoiceRows(data.tsv)) || data.text || '',
+          {ocrConfidence:data.confidence});
+        let parsed = parse(first);
+        // Try the alternate contrast treatment only if the first read
+        // appears to have lost a total or issue-date label.
+        if ((parsed.total.value==null || (parsed.invoiceDate.value==null && !/\b(?:date issued|invoice date|issue date)\s*:?\s+[a-z]{3,9}\s+\d{1,2},?\s+\d{4}\b/i.test(parsed.ocr.text))) && alternateBitmap && remaining()>2200) {
+          const alternate = await alternateBitmap();
+          if (alternate) {
+            try {
+              const candidate=parse(await recognize({tessedit_pageseg_mode:'11'},Math.min(4500,remaining()-200),alternate));
+              const fields=['invoiceNumber','customerName','invoiceDate','dueDate','currency','total'];
+              const compatible=fields.every(key=> parsed[key].value==null || candidate[key].value===parsed[key].value);
+              if (compatible && fields.some(key=> parsed[key].value==null && candidate[key].value!=null)) parsed=candidate;
+            } catch (error) {
+              if (signal?.aborted) throw error;
+            }
+          }
+        }
+        if (!workerFactory && worker) {
           cacheWorker(worker);
           worker = null;
         }

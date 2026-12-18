@@ -190,3 +190,55 @@ test("cancel persists and free-form requests fail closed without a provider", as
   );
   expect((await list.json()).meta.total).toBe(0);
 });
+
+test("draft history failures leave ledger summaries usable in dark mode", async ({
+  page,
+}) => {
+  await signInFixture(page);
+  await page.addInitScript(() => localStorage.setItem("cetld.theme", "dark"));
+  let releaseDraftRequest!: () => void;
+  const requestHeld = new Promise<void>((resolve) => {
+    releaseDraftRequest = resolve;
+  });
+  let draftsAvailable = false;
+  await page.route("**/api/v1/assistant/proposals?*", async (route) => {
+    await requestHeld;
+    if (draftsAvailable) {
+      await route.continue();
+    } else {
+      await route.fulfill({
+        status: 500,
+        json: {
+          success: false,
+          error: { code: "INTERNAL_ERROR", message: "Something went wrong" },
+        },
+      });
+    }
+  });
+  await page.goto(`/assistant?workspaceId=${primary}`);
+  const thread = page.getByRole("log");
+  try {
+    await expect(
+      thread.getByRole("status", { name: "Loading" }).locator("div").first(),
+    ).toHaveCSS("background-color", "rgb(33, 56, 45)");
+  } finally {
+    releaseDraftRequest();
+  }
+
+  const error = thread
+    .getByRole("alert")
+    .filter({ hasText: "Invoice drafts unavailable" });
+  await expect(error).toHaveCSS("background-color", "rgb(23, 39, 33)");
+  const message = page.getByRole("textbox", { name: "Ask Cetld Assistant" });
+  await message.fill("What needs my attention today?");
+  await message.press("Enter");
+  await expect(thread.getByText("Your collections priorities")).toBeVisible();
+  await expect(error).toBeVisible();
+
+  draftsAvailable = true;
+  await error.getByRole("button", { name: "Try again" }).click();
+  await expect(error).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Prepare invoice draft" }),
+  ).toBeVisible();
+});

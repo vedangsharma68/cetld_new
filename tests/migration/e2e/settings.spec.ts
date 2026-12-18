@@ -2,7 +2,7 @@ import { fixtureSession, signInFixture } from "./clerk-session";
 import { test, expect } from "@playwright/test";
 import { evidencePath } from "./evidence";
 const primary = "22222222-2222-4222-8222-222222222222";
-const secondary = "77777777-7777-4777-8777-777777777777";
+const secondary = "f2000000-0000-4000-8000-000000000001";
 test("edits business settings and keeps settings scoped to the selected workspace", async ({
   page,
   request,

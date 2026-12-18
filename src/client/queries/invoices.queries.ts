@@ -56,6 +56,7 @@ export function useUploadInvoice() {
   return useMutation({
     mutationFn: ({ id, file }: { id: string; file: File }) =>
       invoicesApi.upload(id, file),
+    meta: { errorHandledInline: true },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.invoices.all });
     },
